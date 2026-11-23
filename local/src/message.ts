@@ -10,7 +10,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { open, readFile, stat } from 'node:fs/promises';
+import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { copyIntoContentAddressed, exists, withLock } from './fsx.js';
 import { assertSafeId, conversationDir } from './paths.js';
@@ -124,15 +124,73 @@ export async function lastSeq(root: string, conversationId: string): Promise<num
 }
 
 /**
+ * 截断撕裂的物理尾部。
+ *
+ * 取自 DSH `persistence`：「读永不返回撕裂尾部」，而截断发生在写路径、
+ * 下一次 append 之前。撕裂尾部指**文件末尾没有换行结尾的不完整碎片**——
+ * 也就是一次从未完成的 append 留下的残行（换行是行内最后一个字节，
+ * 所以「以换行结尾」等价于「这一行被完整写出」）。
+ *
+ * 边界很关键：
+ * - **只截断没有换行结尾的末段**。以换行结尾但内容非法的行是**真损坏**，
+ *   不是撕裂，不能静默丢弃（交给 readMessages 报告，让人看见）。
+ * - 中间出现的坏行同样报告而不丢弃。
+ *
+ * @returns 是否发生了截断
+ */
+async function repairTornTail(filePath: string): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+  if (raw.length === 0) return false;
+
+  // 以换行结尾 => 末行已完整写出；即使 JSON 非法也属真损坏，保持原样
+  if (raw.endsWith('\n')) return false;
+
+  // 找到最后一个完整行的边界，丢弃其后的残段
+  const lastNewline = raw.lastIndexOf('\n');
+  if (lastNewline < 0) {
+    // 整个文件都是一段残片，没有任何完整记录
+    await writeFile(filePath, '', 'utf8');
+    return true;
+  }
+
+  const kept = raw.slice(0, lastNewline + 1);
+  const tmp = `${filePath}.repair-${process.pid}-${Date.now()}`;
+  await writeFile(tmp, kept, 'utf8');
+  try {
+    await rename(tmp, filePath);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  return true;
+}
+
+/**
  * 追加一条消息，返回落库后的完整记录（含分配的 seq）。
  *
  * 并发安全：单写者假设下用锁保护"读末尾 seq + 追加"，避免两条消息拿到同一 seq。
  * 跨机场景由服务端做唯一写者，本地镜像只追加服务端下发的 seq。
+ *
+ * 持久性分两级（取自 DSH `persistence` 的 append / flush 划分）：
+ * - `append` 成功后消息已**可见**（同实例的读能看到）
+ * - 只有 `durable: true`（默认）或显式 `flushConversation` 才保证**崩溃后仍在**
+ *
+ * 默认 durable=true，因为消息是真相源——"发出去了但崩溃后消失"比慢一点更糟。
+ * 批量写入（如睡眠巩固、镜像同步）可传 durable=false 后统一 flush。
  */
 export async function appendMessage(
   root: string,
   conversationId: string,
   draft: MessageDraft,
+  options: { durable?: boolean } = {},
 ): Promise<MessageRecord> {
   assertSafeId(conversationId, 'conversationId');
   if (!draft.actorId) throw new Error('actorId 不能为空');
@@ -146,10 +204,13 @@ export async function appendMessage(
     }
   }
 
-  const dir = conversationDir(root, conversationId);
   const filePath = messagesPath(root, conversationId);
+  const durable = options.durable ?? true;
 
   return withLock(lockPath(root, conversationId), async () => {
+    // 写路径负责修复撕裂尾部：发生在首次 append 之前，读者永不见到残行
+    await repairTornTail(filePath);
+
     const seq = (await lastSeq(root, conversationId)) + 1;
     const record: MessageRecord = {
       ...draft,
@@ -161,13 +222,37 @@ export async function appendMessage(
     const handle = await open(filePath, 'a');
     try {
       await handle.write(line);
-      // 显式 fsync：消息是真相源，崩溃后不能留下"写了但没落盘"的错觉
-      await handle.sync();
+      if (durable) await handle.sync();
     } finally {
       await handle.close();
     }
     return record;
   });
+}
+
+/**
+ * 持久性屏障：确保该会话所有已确认的 append 落盘。
+ * 对应 DSH 的 `SessionHandle.flush()` —— 唯一承诺"崩溃后仍在"的操作。
+ */
+export async function flushConversation(
+  root: string,
+  conversationId: string,
+): Promise<void> {
+  const filePath = messagesPath(root, conversationId);
+  let handle;
+  try {
+    handle = await open(filePath, 'r+');
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT') {
+      return; // 还没有任何消息，无需 flush
+    }
+    throw error;
+  }
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }
 
 /**

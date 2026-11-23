@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   addAttachment,
   appendMessage,
+  flushConversation,
   lastSeq,
   readMessages,
   verifyAttachment,
@@ -86,17 +87,73 @@ test('replyToSeq 显式引用而不是"回复最后一条"', async () => {
   });
 });
 
-test('损坏行不影响其余消息可读', async () => {
+test('撕裂尾部：下一次 append 前被修复，读者不见残行', async () => {
   await withHome(async (root) => {
     await createConversation(root, 'c5', [{ actorId: 'u1', kind: 'human', role: 'owner' }]);
     await appendMessage(root, 'c5', { actorId: 'u1', kind: 'text', text: '好' });
+
+    // 模拟崩溃：写到一半的残行（无换行）
     const { appendFile } = await import('node:fs/promises');
-    await appendFile(join(root, 'mirror', 'c5', 'messages.ndjson'), '{broken\n', 'utf8');
+    const file = join(root, 'mirror', 'c5', 'messages.ndjson');
+    await appendFile(file, '{"actorId":"u1","kind":"te', 'utf8');
+
+    // 修复前：残行被报告为畸形，但读不会返回撕裂尾部
+    const before = await readMessages(root, 'c5');
+    assert.equal(before.messages.length, 1);
+    assert.equal(before.malformed.length, 1);
+
+    // 下一次 append 触发写路径截断
     await appendMessage(root, 'c5', { actorId: 'u1', kind: 'text', text: '之后' });
 
-    const result = await readMessages(root, 'c5');
+    const after = await readMessages(root, 'c5');
+    assert.equal(after.malformed.length, 0, '撕裂尾部已被截断');
+    assert.deepEqual(after.messages.map((m) => m.text), ['好', '之后']);
+    assert.deepEqual(after.messages.map((m) => m.seq), [1, 2], 'seq 连续，未被残行污染');
+  });
+});
+
+test('中间坏行不被静默丢弃，仍然报畸形', async () => {
+  await withHome(async (root) => {
+    await createConversation(root, 'c5b', [{ actorId: 'u1', kind: 'human', role: 'owner' }]);
+    await appendMessage(root, 'c5b', { actorId: 'u1', kind: 'text', text: '第一条' });
+
+    // 中间插入坏行（带换行，不是撕裂尾部）
+    const { appendFile } = await import('node:fs/promises');
+    const file = join(root, 'mirror', 'c5b', 'messages.ndjson');
+    await appendFile(file, '{"kind":"te\n', 'utf8');
+    await appendMessage(root, 'c5b', { actorId: 'u1', kind: 'text', text: '第三条' });
+
+    const result = await readMessages(root, 'c5b');
+    // 中间坏行属真损坏：报告而不静默丢弃（丢弃会掩盖数据问题）
     assert.equal(result.malformed.length, 1);
-    assert.deepEqual(result.messages.map((m) => m.text), ['好', '之后']);
+    assert.equal(result.malformed[0]?.lineNumber, 2);
+    assert.deepEqual(result.messages.map((m) => m.text), ['第一条', '第三条']);
+  });
+});
+
+test('durable=false 时 append 可见，flush 提供持久性屏障', async () => {
+  await withHome(async (root) => {
+    await createConversation(root, 'c5c', [{ actorId: 'u1', kind: 'human', role: 'owner' }]);
+
+    await appendMessage(
+      root,
+      'c5c',
+      { actorId: 'u1', kind: 'text', text: '缓冲' },
+      { durable: false },
+    );
+    const visible = await readMessages(root, 'c5c');
+    assert.deepEqual(visible.messages.map((m) => m.text), ['缓冲']);
+
+    await flushConversation(root, 'c5c');
+    assert.equal((await readMessages(root, 'c5c')).messages.length, 1);
+  });
+});
+
+test('flush 对空会话是幂等 no-op', async () => {
+  await withHome(async (root) => {
+    await createConversation(root, 'c5d', [{ actorId: 'u1', kind: 'human', role: 'owner' }]);
+    await flushConversation(root, 'c5d');
+    assert.equal((await readMessages(root, 'c5d')).messages.length, 0);
   });
 });
 

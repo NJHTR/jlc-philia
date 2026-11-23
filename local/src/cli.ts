@@ -41,6 +41,7 @@ import { DECLARED_CODES, DictCodes } from './dict-codes.js';
 import {
   addAttachment,
   appendMessage,
+  flushConversation,
   lastSeq,
   readMessages,
 } from './message.js';
@@ -334,8 +335,15 @@ async function main(): Promise<void> {
           print({ conversationId, lastSeq: await lastSeq(root, conversationId) });
           return;
         }
+        case 'flush': {
+          await flushConversation(root, conversationId);
+          print({ conversationId, flushed: true });
+          return;
+        }
         default:
-          throw new Error('用法：jlc conv <create|join|members|send|attach|read|defer|settle|pending|read-upto|last>');
+          throw new Error(
+            '用法：jlc conv <create|join|members|send|attach|read|defer|settle|pending|read-upto|last|flush>',
+          );
       }
     }
 
@@ -369,6 +377,7 @@ function usage(): string {
   jlc conv pending <id> --actor <actorId>
   jlc conv read-upto <id> --actor <actorId> --seq <seq>
   jlc conv last <id>
+  jlc conv flush <id>
 
 环境变量：
   JLC_HOME  覆盖 ~/.jlc
