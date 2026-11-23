@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.chat.mapper.ConversationMapper">
+    <resultMap id="conversationMap" type="com.gdjl.im.chat.entity.ConversationEntity">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="conversationType" column="conversation_type"/>
+        <result property="createdBy" column="created_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+    <resultMap id="summaryMap" type="com.gdjl.im.chat.mapper.row.ConversationSummaryRow">
+        <id property="id" column="id"/>
+        <result property="displayName" column="display_name"/>
+        <result property="conversationType" column="conversation_type"/>
+        <result property="preview" column="preview"/>
+        <result property="latestSenderName" column="latest_sender_name"/>
+        <result property="unreadCount" column="unread_count"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+    <resultMap id="memberMap" type="com.gdjl.im.chat.mapper.row.ConversationMemberRow">
+        <id property="userId" column="user_id"/>
+        <result property="displayName" column="display_name"/>
+        <result property="department" column="department"/>
+        <result property="jobTitle" column="job_title"/>
+        <result property="memberRole" column="member_role"/>
+        <result property="lastReadMessageId" column="last_read_message_id"/>
+    </resultMap>
+    <resultMap id="searchMap" type="com.gdjl.im.chat.mapper.row.ConversationSearchRow">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="preview" column="preview"/>
+    </resultMap>
+    <select id="findForUser" resultMap="summaryMap">
+        SELECT c.id, c.conversation_type, c.updated_at,
+               CASE WHEN c.conversation_type = 'DIRECT' THEN COALESCE((
+                   SELECT u.display_name FROM im_conversation_member cm2
+                   JOIN im_user u ON u.id = cm2.user_id
+                   WHERE cm2.conversation_id = c.id AND cm2.user_id != #{userId} LIMIT 1), '私聊')
+                    ELSE c.name END AS display_name,
+               (SELECT m.content FROM im_message m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS preview,
+               (SELECT u.display_name FROM im_message m JOIN im_user u ON u.id = m.sender_id
+                WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS latest_sender_name,
+               (SELECT COUNT(*) FROM im_message m WHERE m.conversation_id = c.id
+                AND m.id > COALESCE(cm.last_read_message_id, 0) AND m.sender_id != #{userId}) AS unread_count
+        FROM im_conversation c
+        JOIN im_conversation_member cm ON cm.conversation_id = c.id AND cm.user_id = #{userId}
+        ORDER BY c.updated_at DESC
+    </select>
+    <select id="findById" resultMap="conversationMap">
+        SELECT id, name, conversation_type, created_by, created_at, updated_at
+        FROM im_conversation WHERE id = #{id} LIMIT 1
+    </select>
+    <select id="findDirectBetween" resultMap="conversationMap">
+        SELECT c.id, c.name, c.conversation_type, c.created_by, c.created_at, c.updated_at
+        FROM im_conversation c
+        JOIN im_conversation_member a ON a.conversation_id = c.id AND a.user_id = #{userId}
+        JOIN im_conversation_member b ON b.conversation_id = c.id AND b.user_id = #{otherUserId}
+        WHERE c.conversation_type = 'DIRECT' LIMIT 1
+    </select>
+    <select id="findMembers" resultMap="memberMap">
+        SELECT cm.user_id, u.display_name, u.department, u.job_title, cm.member_role, cm.last_read_message_id
+        FROM im_conversation_member cm JOIN im_user u ON u.id = cm.user_id
+        WHERE cm.conversation_id = #{conversationId}
+        ORDER BY cm.member_role = 'OWNER' DESC, cm.joined_at
+    </select>
+    <select id="findMemberIds" resultType="long">
+        SELECT user_id FROM im_conversation_member WHERE conversation_id = #{conversationId}
+    </select>
+    <select id="countMembership" resultType="int">
+        SELECT COUNT(*) FROM im_conversation_member
+        WHERE conversation_id = #{conversationId} AND user_id = #{userId}
+    </select>
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO im_conversation (name, conversation_type, created_by, created_at, updated_at)
+        VALUES (#{name}, #{conversationType}, #{createdBy}, #{createdAt}, #{updatedAt})
+    </insert>
+    <insert id="insertMember">
+        INSERT INTO im_conversation_member (conversation_id, user_id, member_role, joined_at, last_read_message_id)
+        VALUES (#{conversationId}, #{userId}, #{memberRole}, #{joinedAt}, #{lastReadMessageId})
+    </insert>
+    <update id="touch">
+        UPDATE im_conversation SET updated_at = #{updatedAt} WHERE id = #{id}
+    </update>
+    <update id="updateLastRead">
+        UPDATE im_conversation_member
+        SET last_read_message_id = GREATEST(COALESCE(last_read_message_id, 0), #{messageId})
+        WHERE conversation_id = #{conversationId} AND user_id = #{userId}
+    </update>
+    <select id="searchForUser" resultMap="searchMap">
+        SELECT c.id,
+               CASE WHEN c.conversation_type = 'DIRECT' THEN COALESCE((
+                   SELECT u.display_name FROM im_conversation_member cm2
+                   JOIN im_user u ON u.id = cm2.user_id
+                   WHERE cm2.conversation_id = c.id AND cm2.user_id != #{userId} LIMIT 1), '私聊')
+                    ELSE c.name END AS name,
+               (SELECT m.content FROM im_message m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS preview
+        FROM im_conversation c
+        JOIN im_conversation_member cm ON cm.conversation_id = c.id AND cm.user_id = #{userId}
+        WHERE c.name LIKE CONCAT('%', #{query}, '%') OR EXISTS (
+            SELECT 1 FROM im_message m WHERE m.conversation_id = c.id AND m.content LIKE CONCAT('%', #{query}, '%')
+        )
+        ORDER BY c.updated_at DESC LIMIT #{limit}
+    </select>
+    <select id="countUnreadForUser" resultType="int">
+        SELECT COALESCE(SUM((
+            SELECT COUNT(*) FROM im_message m WHERE m.conversation_id = cm.conversation_id
+            AND m.id > COALESCE(cm.last_read_message_id, 0) AND m.sender_id != cm.user_id
+        )), 0)
+        FROM im_conversation_member cm WHERE cm.user_id = #{userId}
+    </select>
+</mapper>

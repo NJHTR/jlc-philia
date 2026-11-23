@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.auth.mapper.UserSessionMapper">
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO im_user_session (user_id, token_hash, expires_at, created_at)
+        VALUES (#{userId}, #{tokenHash}, #{expiresAt}, #{createdAt})
+    </insert>
+    <select id="findActiveUserByTokenHash" resultType="com.gdjl.im.auth.entity.UserEntity">
+        SELECT u.id, u.email, u.display_name, u.password_hash, u.birthday, u.gender, u.role, u.status,
+               u.created_at, u.updated_at
+        FROM im_user_session s JOIN im_user u ON u.id = s.user_id
+        WHERE s.token_hash = #{tokenHash} AND s.revoked_at IS NULL AND s.expires_at &gt; #{now}
+          AND u.status = 'ACTIVE' LIMIT 1
+    </select>
+    <update id="revoke">
+        UPDATE im_user_session SET revoked_at = #{now}
+        WHERE token_hash = #{tokenHash} AND revoked_at IS NULL
+    </update>
+</mapper>

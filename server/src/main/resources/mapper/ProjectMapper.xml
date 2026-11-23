@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.workspace.mapper.ProjectMapper">
+    <resultMap id="projectMap" type="com.gdjl.im.workspace.entity.ProjectEntity">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="category" column="category"/>
+        <result property="location" column="location"/>
+        <result property="projectStatus" column="project_status"/>
+        <result property="progress" column="progress"/>
+        <result property="imageUrl" column="image_url"/>
+        <result property="imageAlt" column="image_alt"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+    <resultMap id="progressMap" type="com.gdjl.im.workspace.mapper.row.ProjectProgressRow">
+        <result property="projectCount" column="project_count"/>
+        <result property="averageProgress" column="average_progress"/>
+    </resultMap>
+    <sql id="columns">id, name, category, location, project_status, progress, image_url, image_alt, updated_at</sql>
+    <select id="findAll" resultMap="projectMap">
+        SELECT <include refid="columns"/> FROM im_project ORDER BY updated_at DESC
+    </select>
+    <select id="findForUser" resultMap="projectMap">
+        SELECT p.id, p.name, p.category, p.location, p.project_status, p.progress, p.image_url, p.image_alt, p.updated_at
+        FROM im_project p JOIN im_project_member pm ON pm.project_id = p.id
+        WHERE pm.user_id = #{userId} ORDER BY p.updated_at DESC
+    </select>
+    <select id="statistics" resultMap="progressMap">
+        SELECT COUNT(*) AS project_count, COALESCE(ROUND(AVG(progress)), 0) AS average_progress
+        FROM im_project
+    </select>
+    <select id="search" resultMap="projectMap">
+        SELECT <include refid="columns"/> FROM im_project
+        WHERE name LIKE CONCAT('%', #{query}, '%') OR category LIKE CONCAT('%', #{query}, '%')
+           OR project_status LIKE CONCAT('%', #{query}, '%')
+        ORDER BY updated_at DESC LIMIT #{limit}
+    </select>
+</mapper>

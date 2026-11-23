@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.workspace.mapper.ActivityMapper">
+    <resultMap id="activityMap" type="com.gdjl.im.workspace.entity.ActivityEntity">
+        <id property="id" column="id"/>
+        <result property="ownerId" column="owner_id"/>
+        <result property="activityAction" column="activity_action"/>
+        <result property="target" column="target"/>
+        <result property="targetView" column="target_view"/>
+        <result property="occurredAt" column="occurred_at"/>
+    </resultMap>
+    <select id="findRecent" resultMap="activityMap">
+        SELECT id, owner_id, activity_action, target, target_view, occurred_at
+        FROM im_activity WHERE owner_id = #{ownerId} ORDER BY occurred_at DESC LIMIT #{limit}
+    </select>
+</mapper>

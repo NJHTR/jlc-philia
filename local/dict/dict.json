@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "code": "im.conversation.visibility",
+      "namespace": "im",
+      "displayName": "会话可见性",
+      "sortOrder": 10,
+      "extensible": false,
+      "items": [
+        { "code": "PRIVATE", "displayName": "私有", "sortOrder": 10 },
+        { "code": "OBSERVABLE", "displayName": "可旁观", "sortOrder": 20 }
+      ]
+    },
+    {
+      "code": "im.member.role",
+      "namespace": "im",
+      "displayName": "成员角色",
+      "sortOrder": 20,
+      "extensible": false,
+      "items": [
+        { "code": "OWNER", "displayName": "拥有者", "sortOrder": 10 },
+        { "code": "MEMBER", "displayName": "成员", "sortOrder": 20 },
+        { "code": "SPECTATOR", "displayName": "旁观者", "sortOrder": 30 }
+      ]
+    },
+    {
+      "code": "im.message.kind",
+      "namespace": "im",
+      "displayName": "消息类型",
+      "sortOrder": 30,
+      "extensible": true,
+      "items": [
+        { "code": "TEXT", "displayName": "文字", "sortOrder": 10 },
+        { "code": "BURST", "displayName": "连发碎片", "sortOrder": 20 },
+        { "code": "MEDIA", "displayName": "媒体", "sortOrder": 30 },
+        { "code": "SYSTEM", "displayName": "系统", "sortOrder": 40 }
+      ]
+    },
+    {
+      "code": "agent.disposition",
+      "namespace": "agent",
+      "displayName": "投递处置",
+      "sortOrder": 40,
+      "extensible": true,
+      "items": [
+        { "code": "PENDING", "displayName": "待处理", "sortOrder": 10 },
+        { "code": "ACCEPTED", "displayName": "已接受", "sortOrder": 20 },
+        { "code": "AGGREGATED", "displayName": "已聚集", "sortOrder": 30 },
+        { "code": "DECLINED", "displayName": "已婉拒", "sortOrder": 40 }
+      ]
+    },
+    {
+      "code": "agent.wake.decision",
+      "namespace": "agent",
+      "displayName": "唤醒决策",
+      "sortOrder": 50,
+      "extensible": true,
+      "items": [
+        { "code": "SPEAK", "displayName": "说话", "sortOrder": 10 },
+        { "code": "BURST", "displayName": "连发", "sortOrder": 20 },
+        { "code": "WAIT", "displayName": "稍后再说", "sortOrder": 30 },
+        { "code": "WATCH", "displayName": "只看不说", "sortOrder": 40 },
+        { "code": "CLAIM", "displayName": "接活", "sortOrder": 50 },
+        { "code": "SLEEP", "displayName": "去睡", "sortOrder": 60 }
+      ]
+    },
+    {
+      "code": "agent.memory.layer",
+      "namespace": "agent",
+      "displayName": "记忆分层",
+      "sortOrder": 60,
+      "extensible": true,
+      "items": [
+        { "code": "EPISODIC", "displayName": "情景记忆", "sortOrder": 10 },
+        { "code": "SEMANTIC", "displayName": "语义记忆", "sortOrder": 20 },
+        { "code": "PROCEDURAL", "displayName": "程序性记忆", "sortOrder": 30 },
+        { "code": "RELATION", "displayName": "关系记忆", "sortOrder": 40 }
+      ]
+    },
+    {
+      "code": "agent.memory.scope",
+      "namespace": "agent",
+      "displayName": "记忆作用域",
+      "sortOrder": 70,
+      "extensible": true,
+      "items": [
+        { "code": "SELF", "displayName": "关于自己", "sortOrder": 10 },
+        { "code": "CONVERSATION", "displayName": "关于会话", "sortOrder": 20 },
+        { "code": "PERSON", "displayName": "关于某人", "sortOrder": 30 },
+        { "code": "TEAM", "displayName": "关于团队", "sortOrder": 40 },
+        { "code": "PROJECT", "displayName": "关于项目", "sortOrder": 50 },
+        { "code": "PROJECT_USER", "displayName": "某人在某项目", "sortOrder": 60 }
+      ]
+    },
+    {
+      "code": "agent.memory.status",
+      "namespace": "agent",
+      "displayName": "记忆状态",
+      "sortOrder": 80,
+      "extensible": false,
+      "items": [
+        { "code": "CANDIDATE", "displayName": "候选", "sortOrder": 10 },
+        { "code": "ACTIVE", "displayName": "生效", "sortOrder": 20 },
+        { "code": "SUPERSEDED", "displayName": "已被取代", "sortOrder": 30 },
+        { "code": "ARCHIVED", "displayName": "已归档", "sortOrder": 40 },
+        { "code": "EXPIRED", "displayName": "已过期", "sortOrder": 50 }
+      ]
+    },
+    {
+      "code": "grant.mode",
+      "namespace": "grant",
+      "displayName": "授权级别",
+      "sortOrder": 90,
+      "extensible": false,
+      "items": [
+        { "code": "READ_ONLY", "displayName": "只读", "sortOrder": 10 },
+        { "code": "WRITE_ASK", "displayName": "可改待审批", "sortOrder": 20 },
+        { "code": "WRITE_AUTO", "displayName": "可改免审批", "sortOrder": 30 },
+        { "code": "FULL_FS_READ", "displayName": "全盘只读", "sortOrder": 40 }
+      ]
+    }
+  ]
+}

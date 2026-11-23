@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.chat.mapper.MessageMapper">
+    <resultMap id="messageRowMap" type="com.gdjl.im.chat.mapper.row.MessageRow">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="senderId" column="sender_id"/>
+        <result property="senderName" column="sender_name"/>
+        <result property="messageType" column="message_type"/>
+        <result property="content" column="content"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+    <resultMap id="searchMap" type="com.gdjl.im.chat.mapper.row.MessageSearchRow">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="conversationName" column="conversation_name"/>
+        <result property="senderName" column="sender_name"/>
+        <result property="content" column="content"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+    <select id="findRecent" resultMap="messageRowMap">
+        SELECT recent.id, recent.conversation_id, recent.sender_id, recent.sender_name,
+               recent.message_type, recent.content, recent.created_at
+        FROM (
+            SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+                   m.message_type, m.content, m.created_at
+            FROM im_message m JOIN im_user u ON u.id = m.sender_id
+            WHERE m.conversation_id = #{conversationId}
+            ORDER BY m.id DESC LIMIT #{limit}
+        ) recent
+        ORDER BY recent.id ASC
+    </select>
+    <select id="findMaxId" resultType="long">
+        SELECT COALESCE(MAX(id), 0) FROM im_message WHERE conversation_id = #{conversationId}
+    </select>
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO im_message (conversation_id, sender_id, message_type, content, created_at)
+        VALUES (#{conversationId}, #{senderId}, #{messageType}, #{content}, #{createdAt})
+    </insert>
+    <select id="searchForUser" resultMap="searchMap">
+        SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+               m.message_type, m.content, m.created_at,
+               CASE WHEN c.conversation_type = 'DIRECT' THEN COALESCE((
+                   SELECT other.display_name FROM im_conversation_member cm2
+                   JOIN im_user other ON other.id = cm2.user_id
+                   WHERE cm2.conversation_id = c.id AND cm2.user_id != #{userId} LIMIT 1), '私聊')
+                    ELSE c.name END AS conversation_name
+        FROM im_message m
+        JOIN im_conversation c ON c.id = m.conversation_id
+        JOIN im_conversation_member cm ON cm.conversation_id = c.id AND cm.user_id = #{userId}
+        JOIN im_user u ON u.id = m.sender_id
+        WHERE m.content LIKE CONCAT('%', #{query}, '%')
+        ORDER BY m.id DESC LIMIT #{limit}
+    </select>
+</mapper>

@@ -1,0 +1,15 @@
+/**
+ * 本地运行时公开入口。
+ *
+ * 分层（设计文档 §3）：本地是"厚"的一层——执行、文件访问、记忆、权限落地。
+ * 服务端只搬消息，git 管项目文件。
+ */
+
+export * from './paths.js';
+export * from './fsx.js';
+export * from './workspace.js';
+export * from './config.js';
+export * from './dict.js';
+export * from './dict-codes.js';
+export * from './message.js';
+export * from './conversation.js';

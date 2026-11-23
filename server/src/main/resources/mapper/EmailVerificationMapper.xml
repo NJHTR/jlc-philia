@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.auth.mapper.EmailVerificationMapper">
+    <resultMap id="verificationMap" type="com.gdjl.im.auth.entity.EmailVerificationEntity">
+        <id property="email" column="email"/>
+        <result property="codeHash" column="code_hash"/>
+        <result property="codeExpiresAt" column="code_expires_at"/>
+        <result property="resendAvailableAt" column="resend_available_at"/>
+        <result property="failedAttempts" column="failed_attempts"/>
+        <result property="verifiedTokenHash" column="verified_token_hash"/>
+        <result property="verifiedTokenExpiresAt" column="verified_token_expires_at"/>
+    </resultMap>
+    <select id="findByEmailForUpdate" resultMap="verificationMap">
+        SELECT email, code_hash, code_expires_at, resend_available_at, failed_attempts,
+               verified_token_hash, verified_token_expires_at
+        FROM auth_email_verification WHERE email = #{email} FOR UPDATE
+    </select>
+    <select id="findByVerifiedTokenForUpdate" resultMap="verificationMap">
+        SELECT email, code_hash, code_expires_at, resend_available_at, failed_attempts,
+               verified_token_hash, verified_token_expires_at
+        FROM auth_email_verification WHERE verified_token_hash = #{tokenHash} FOR UPDATE
+    </select>
+    <insert id="insertIfAbsent">
+        INSERT IGNORE INTO auth_email_verification (email, created_at, updated_at)
+        VALUES (#{email}, #{now}, #{now})
+    </insert>
+    <insert id="upsertCode">
+        INSERT INTO auth_email_verification
+            (email, code_hash, code_expires_at, resend_available_at, failed_attempts, verified_token_hash,
+             verified_token_expires_at, created_at, updated_at)
+        VALUES (#{email}, #{codeHash}, #{expiresAt}, #{resendAt}, 0, NULL, NULL, #{now}, #{now})
+        ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), code_expires_at = VALUES(code_expires_at),
+            resend_available_at = VALUES(resend_available_at), failed_attempts = 0,
+            verified_token_hash = NULL, verified_token_expires_at = NULL, updated_at = VALUES(updated_at)
+    </insert>
+    <update id="incrementFailedAttempts">
+        UPDATE auth_email_verification
+        SET failed_attempts = failed_attempts + 1,
+            code_hash = IF(failed_attempts + 1 &gt;= #{maxAttempts}, NULL, code_hash),
+            code_expires_at = IF(failed_attempts + 1 &gt;= #{maxAttempts}, NULL, code_expires_at)
+        WHERE email = #{email}
+    </update>
+    <update id="setVerifiedToken">
+        UPDATE auth_email_verification
+        SET code_hash = NULL, code_expires_at = NULL, failed_attempts = 0,
+            verified_token_hash = #{tokenHash}, verified_token_expires_at = #{expiresAt}, updated_at = #{now}
+        WHERE email = #{email}
+    </update>
+    <update id="consumeVerifiedToken">
+        UPDATE auth_email_verification
+        SET verified_token_hash = NULL, verified_token_expires_at = NULL, updated_at = #{now}
+        WHERE verified_token_hash = #{tokenHash} AND verified_token_expires_at &gt; #{now}
+    </update>
+    <delete id="deleteByEmail">DELETE FROM auth_email_verification WHERE email = #{email}</delete>
+    <insert id="increaseIpRequestCount">
+        INSERT INTO auth_request_rate_limit (ip_hash, window_started_at, request_count, created_at)
+        VALUES (#{ipHash}, #{now}, 1, #{now})
+        ON DUPLICATE KEY UPDATE
+            request_count = CASE
+                WHEN window_started_at &lt;= #{windowStartedAt} THEN 1
+                ELSE request_count + 1
+            END,
+            window_started_at = CASE
+                WHEN window_started_at &lt;= #{windowStartedAt} THEN #{now}
+                ELSE window_started_at
+            END
+    </insert>
+    <select id="getIpRequestCount" resultType="int">
+        SELECT request_count FROM auth_request_rate_limit WHERE ip_hash = #{ipHash}
+    </select>
+</mapper>

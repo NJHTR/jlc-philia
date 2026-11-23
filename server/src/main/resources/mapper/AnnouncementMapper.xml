@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.workspace.mapper.AnnouncementMapper">
+    <resultMap id="announcementMap" type="com.gdjl.im.workspace.entity.AnnouncementEntity">
+        <id property="id" column="id"/>
+        <result property="title" column="title"/>
+        <result property="body" column="body"/>
+        <result property="publishedAt" column="published_at"/>
+        <result property="createdBy" column="created_by"/>
+    </resultMap>
+    <select id="findLatest" resultMap="announcementMap">
+        SELECT id, title, body, published_at, created_by FROM im_announcement
+        ORDER BY published_at DESC LIMIT #{limit}
+    </select>
+</mapper>

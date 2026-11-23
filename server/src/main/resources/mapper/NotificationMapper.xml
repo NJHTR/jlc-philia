@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.workspace.mapper.NotificationMapper">
+    <resultMap id="notificationMap" type="com.gdjl.im.workspace.entity.NotificationEntity">
+        <id property="id" column="id"/>
+        <result property="ownerId" column="owner_id"/>
+        <result property="notificationType" column="notification_type"/>
+        <result property="title" column="title"/>
+        <result property="summary" column="summary"/>
+        <result property="targetView" column="target_view"/>
+        <result property="targetId" column="target_id"/>
+        <result property="readAt" column="read_at"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO im_notification (owner_id, notification_type, title, summary, target_view, target_id, read_at, created_at)
+        VALUES (#{ownerId}, #{notificationType}, #{title}, #{summary}, #{targetView}, #{targetId}, #{readAt}, #{createdAt})
+    </insert>
+    <select id="findByOwner" resultMap="notificationMap">
+        SELECT id, owner_id, notification_type, title, summary, target_view, target_id, read_at, created_at
+        FROM im_notification WHERE owner_id = #{ownerId} ORDER BY created_at DESC LIMIT #{limit}
+    </select>
+    <select id="countUnread" resultType="int">
+        SELECT COUNT(*) FROM im_notification WHERE owner_id = #{ownerId} AND read_at IS NULL
+    </select>
+    <update id="markRead">
+        UPDATE im_notification SET read_at = COALESCE(read_at, #{now})
+        WHERE id = #{id} AND owner_id = #{ownerId}
+    </update>
+    <update id="markAllRead">
+        UPDATE im_notification SET read_at = #{now} WHERE owner_id = #{ownerId} AND read_at IS NULL
+    </update>
+</mapper>

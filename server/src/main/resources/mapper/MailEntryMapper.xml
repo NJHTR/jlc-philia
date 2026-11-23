@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.mail.mapper.MailEntryMapper">
+    <resultMap id="entryMap" type="com.gdjl.im.mail.entity.MailEntryEntity">
+        <id property="id" column="id"/>
+        <result property="mailId" column="mail_id"/>
+        <result property="ownerId" column="owner_id"/>
+        <result property="folder" column="folder"/>
+        <result property="readAt" column="read_at"/>
+        <result property="starredAt" column="starred_at"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+    <resultMap id="summaryMap" type="com.gdjl.im.mail.mapper.row.MailSummaryRow">
+        <id property="entryId" column="entry_id"/>
+        <result property="mailId" column="mail_id"/>
+        <result property="senderId" column="sender_id"/>
+        <result property="senderName" column="sender_name"/>
+        <result property="senderEmail" column="sender_email"/>
+        <result property="subject" column="subject"/>
+        <result property="body" column="body"/>
+        <result property="preview" column="preview"/>
+        <result property="sentAt" column="sent_at"/>
+        <result property="readAt" column="read_at"/>
+        <result property="starredAt" column="starred_at"/>
+        <result property="folder" column="folder"/>
+    </resultMap>
+    <resultMap id="searchMap" type="com.gdjl.im.mail.mapper.row.MailSearchRow">
+        <id property="mailId" column="mail_id"/>
+        <result property="subject" column="subject"/>
+        <result property="body" column="body"/>
+        <result property="preview" column="preview"/>
+        <result property="senderName" column="sender_name"/>
+    </resultMap>
+    <resultMap id="recipientSuggestionMap" type="com.gdjl.im.mail.mapper.row.MailRecipientSuggestionRow">
+        <id property="id" column="user_id"/>
+        <result property="displayName" column="display_name"/>
+        <result property="email" column="email"/>
+        <result property="department" column="department"/>
+        <result property="jobTitle" column="job_title"/>
+        <result property="avatarColor" column="avatar_color"/>
+        <result property="sentCount" column="sent_count"/>
+        <result property="lastSentAt" column="last_sent_at"/>
+    </resultMap>
+    <sql id="summaryColumns">
+        e.id AS entry_id, m.id AS mail_id, m.sender_id, u.display_name AS sender_name, u.email AS sender_email,
+        m.subject, LEFT(m.body, 160) AS preview, m.sent_at, e.read_at, e.starred_at, e.folder
+    </sql>
+    <sql id="recipientHistoryFrom">
+        FROM im_mail_entry sent_entry
+        JOIN im_mail m ON m.id = sent_entry.mail_id AND m.sender_id = sent_entry.owner_id
+        JOIN im_mail_entry recipient_entry ON recipient_entry.mail_id = m.id
+            AND recipient_entry.owner_id != sent_entry.owner_id
+        JOIN im_user u ON u.id = recipient_entry.owner_id AND u.status = 'ACTIVE'
+        WHERE sent_entry.owner_id = #{ownerId} AND sent_entry.folder = 'SENT'
+            AND m.sent_at >= #{since}
+    </sql>
+    <select id="countStarred" resultType="int">
+        SELECT COUNT(*) FROM im_mail_entry WHERE owner_id = #{ownerId} AND starred_at IS NOT NULL AND folder != 'TRASH'
+    </select>
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO im_mail_entry (mail_id, owner_id, folder, read_at, starred_at, created_at, updated_at)
+        VALUES (#{mailId}, #{ownerId}, #{folder}, #{readAt}, #{starredAt}, #{createdAt}, #{updatedAt})
+    </insert>
+    <select id="findOwned" resultMap="entryMap">
+        SELECT id, mail_id, owner_id, folder, read_at, starred_at, created_at, updated_at
+        FROM im_mail_entry WHERE mail_id = #{mailId} AND owner_id = #{ownerId} LIMIT 1
+    </select>
+    <select id="findDetail" resultMap="summaryMap">
+        SELECT e.id AS entry_id, m.id AS mail_id, m.sender_id, u.display_name AS sender_name, u.email AS sender_email,
+               m.subject, m.body, LEFT(m.body, 160) AS preview, m.sent_at, e.read_at, e.starred_at, e.folder
+        FROM im_mail_entry e JOIN im_mail m ON m.id = e.mail_id JOIN im_user u ON u.id = m.sender_id
+        WHERE e.mail_id = #{mailId} AND e.owner_id = #{ownerId} LIMIT 1
+    </select>
+    <select id="findByFolder" resultMap="summaryMap">
+        SELECT <include refid="summaryColumns"/>
+        FROM im_mail_entry e JOIN im_mail m ON m.id = e.mail_id JOIN im_user u ON u.id = m.sender_id
+        WHERE e.owner_id = #{ownerId} AND e.folder = #{folder}
+        ORDER BY COALESCE(m.sent_at, e.updated_at) DESC LIMIT #{limit}
+    </select>
+    <select id="findStarred" resultMap="summaryMap">
+        SELECT <include refid="summaryColumns"/>
+        FROM im_mail_entry e JOIN im_mail m ON m.id = e.mail_id JOIN im_user u ON u.id = m.sender_id
+        WHERE e.owner_id = #{ownerId} AND e.starred_at IS NOT NULL AND e.folder != 'TRASH'
+        ORDER BY e.starred_at DESC LIMIT #{limit}
+    </select>
+    <select id="findFrequentRecipients" resultMap="recipientSuggestionMap">
+        SELECT u.id AS user_id, u.display_name, u.email, u.department, u.job_title, u.avatar_color,
+               COUNT(DISTINCT m.id) AS sent_count, MAX(m.sent_at) AS last_sent_at
+        <include refid="recipientHistoryFrom"/>
+        GROUP BY u.id, u.display_name, u.email, u.department, u.job_title, u.avatar_color
+        HAVING COUNT(DISTINCT m.id) >= 2
+        ORDER BY sent_count DESC, last_sent_at DESC
+        LIMIT #{limit}
+    </select>
+    <select id="findRecentRecipients" resultMap="recipientSuggestionMap">
+        SELECT u.id AS user_id, u.display_name, u.email, u.department, u.job_title, u.avatar_color,
+               COUNT(DISTINCT m.id) AS sent_count, MAX(m.sent_at) AS last_sent_at
+        <include refid="recipientHistoryFrom"/>
+        GROUP BY u.id, u.display_name, u.email, u.department, u.job_title, u.avatar_color
+        ORDER BY last_sent_at DESC
+        LIMIT #{limit}
+    </select>
+    <select id="countFolder" resultType="int">
+        SELECT COUNT(*) FROM im_mail_entry WHERE owner_id = #{ownerId} AND folder = #{folder}
+    </select>
+    <select id="countUnreadInbox" resultType="int">
+        SELECT COUNT(*) FROM im_mail_entry
+        WHERE owner_id = #{ownerId} AND folder = 'INBOX' AND read_at IS NULL
+    </select>
+    <update id="markRead">
+        UPDATE im_mail_entry SET read_at = COALESCE(read_at, #{now}), updated_at = #{now}
+        WHERE mail_id = #{mailId} AND owner_id = #{ownerId}
+    </update>
+    <update id="setStarred">
+        UPDATE im_mail_entry SET starred_at = #{starredAt}, updated_at = #{now}
+        WHERE mail_id = #{mailId} AND owner_id = #{ownerId}
+    </update>
+    <update id="move">
+        UPDATE im_mail_entry SET folder = #{folder}, updated_at = #{now}
+        WHERE mail_id = #{mailId} AND owner_id = #{ownerId}
+    </update>
+    <select id="search" resultMap="searchMap">
+        SELECT m.id AS mail_id, m.subject, LEFT(m.body, 160) AS preview, u.display_name AS sender_name
+        FROM im_mail_entry e JOIN im_mail m ON m.id = e.mail_id JOIN im_user u ON u.id = m.sender_id
+        WHERE e.owner_id = #{ownerId} AND (m.subject LIKE CONCAT('%', #{query}, '%') OR m.body LIKE CONCAT('%', #{query}, '%'))
+        ORDER BY COALESCE(m.sent_at, e.updated_at) DESC LIMIT #{limit}
+    </select>
+</mapper>

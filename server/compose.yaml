@@ -1,0 +1,23 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: jl-im-mysql
+    restart: unless-stopped
+    env_file:
+      - mysql.env
+    environment:
+      MYSQL_DATABASE: jl_im
+      MYSQL_USER: jl_im
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - jl-im-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  jl-im-mysql-data:
+    name: jl-im-mysql-data

@@ -1,0 +1,11 @@
+{
+  "name": "jlc-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "本地运行时：工作区别名、会话镜像、字典校验",
+  "main": "dist/src/index.js",
+  "bin": {
+    "jlc": "dist/src/cli.js"
+  }
+}

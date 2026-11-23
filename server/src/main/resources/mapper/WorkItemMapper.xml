@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.gdjl.im.workspace.mapper.WorkItemMapper">
+    <resultMap id="workItemMap" type="com.gdjl.im.workspace.entity.WorkItemEntity">
+        <id property="id" column="id"/>
+        <result property="ownerId" column="owner_id"/>
+        <result property="itemType" column="item_type"/>
+        <result property="title" column="title"/>
+        <result property="detail" column="detail"/>
+        <result property="itemStatus" column="item_status"/>
+        <result property="dueAt" column="due_at"/>
+        <result property="moduleKey" column="module_key"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+    <sql id="columns">id, owner_id, item_type, title, detail, item_status, due_at, module_key, created_at, updated_at</sql>
+    <select id="findOpenByOwner" resultMap="workItemMap">
+        SELECT <include refid="columns"/> FROM im_work_item
+        WHERE owner_id = #{ownerId} AND item_status = 'OPEN'
+        ORDER BY due_at IS NULL, due_at, updated_at DESC LIMIT #{limit}
+    </select>
+    <select id="findByOwner" resultMap="workItemMap">
+        SELECT <include refid="columns"/> FROM im_work_item
+        WHERE owner_id = #{ownerId}
+        ORDER BY item_status = 'OPEN' DESC, due_at IS NULL, due_at, updated_at DESC LIMIT #{limit}
+    </select>
+    <select id="findOpenByOwnerAndModule" resultMap="workItemMap">
+        SELECT <include refid="columns"/> FROM im_work_item
+        WHERE owner_id = #{ownerId} AND module_key = #{moduleKey} AND item_status = 'OPEN'
+        ORDER BY due_at IS NULL, due_at, updated_at DESC LIMIT #{limit}
+    </select>
+    <select id="countOpenByOwner" resultType="int">
+        SELECT COUNT(*) FROM im_work_item WHERE owner_id = #{ownerId} AND item_status = 'OPEN'
+    </select>
+    <select id="countDoneByOwner" resultType="int">
+        SELECT COUNT(*) FROM im_work_item WHERE owner_id = #{ownerId} AND item_status = 'DONE'
+    </select>
+    <select id="countOpenByOwnerAndModule" resultType="int">
+        SELECT COUNT(*) FROM im_work_item
+        WHERE owner_id = #{ownerId} AND module_key = #{moduleKey} AND item_status = 'OPEN'
+    </select>
+    <select id="countDoneByOwnerAndModule" resultType="int">
+        SELECT COUNT(*) FROM im_work_item
+        WHERE owner_id = #{ownerId} AND module_key = #{moduleKey} AND item_status = 'DONE'
+    </select>
+    <update id="complete">
+        UPDATE im_work_item SET item_status = 'DONE', updated_at = #{now}
+        WHERE id = #{id} AND owner_id = #{ownerId} AND item_status = 'OPEN'
+    </update>
+</mapper>

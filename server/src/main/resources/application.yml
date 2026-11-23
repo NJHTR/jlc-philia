@@ -1,0 +1,70 @@
+spring:
+  config:
+    import: optional:file:./.env[.properties],optional:file:./server/.env[.properties]
+  application:
+    name: collaboration-server
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3307/jl_im?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SPRING_DATASOURCE_USERNAME:jl_im}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:${SENDER_EMAIL:}}
+    password: ${SMTP_PASSWORD:${SENDER_PASS:}}
+    default-encoding: UTF-8
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:false}
+      mail.smtp.ssl.enable: ${SMTP_SSL:false}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:false}
+      mail.smtp.connectiontimeout: 3000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+  jackson:
+    default-property-inclusion: non_null
+
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: never
+
+mybatis:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+im:
+  auth:
+    otp-hmac-secret: ${IM_AUTH_OTP_SECRET:local-only-change-this-secret-before-deploying}
+    mail-from: ${SMTP_FROM:${SENDER_EMAIL:noreply@guangjian.local}}
+    registration-code-ttl: ${REGISTRATION_CODE_TTL:10m}
+    registration-resend-delay: ${REGISTRATION_RESEND_DELAY:60s}
+    verified-token-ttl: ${REGISTRATION_VERIFIED_TOKEN_TTL:10m}
+    rate-limit-window: ${REGISTRATION_RATE_LIMIT_WINDOW:15m}
+    max-code-requests-per-ip: ${REGISTRATION_MAX_CODES_PER_IP:10}
+    max-code-attempts: ${REGISTRATION_MAX_CODE_ATTEMPTS:5}
+    session-ttl: ${SESSION_TTL:12h}
+    allowed-origins:
+      - ${WEB_ORIGIN:http://localhost:5173}
+      - http://127.0.0.1:5173
+      - http://localhost:5174
+      - http://127.0.0.1:5174
+
+management:
+  health:
+    mail:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true

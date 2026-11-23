@@ -1,0 +1,286 @@
+/**
+ * 会话消息流：append-only ndjson。
+ *
+ * 设计文档 §5 / §13.2：
+ * - 一条消息一行，grep 天然可用，追加天然安全，损坏只损失一行
+ * - seq 是会话内的全序（由单写者分配，见 §12）
+ * - burst：一次发言的多条碎片，共享 burstId
+ * - refs 只放引用，不放内容；附件按 sha256 内容寻址
+ * - 没有"打断"语义，没有优先级：插话就是追加一条消息（§8.3）
+ */
+
+import { createHash } from 'node:crypto';
+import { open, readFile, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { copyIntoContentAddressed, exists, withLock } from './fsx.js';
+import { assertSafeId, conversationDir } from './paths.js';
+
+export const MESSAGES_FILENAME = 'messages.ndjson';
+export const ATTACHMENT_DIRNAME = 'attachment';
+
+export type MessageKind = 'text' | 'burst' | 'media' | 'system';
+
+export interface MessageRef {
+  /** 内容哈希，去重与完整性校验的依据 */
+  sha256: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+  /** 会话内相对路径，形如 attachment/<sha256>-<name> */
+  path?: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+  lang?: string;
+  /** 缩略图/预览帧的 sha256 */
+  thumbSha256?: string;
+}
+
+export interface MessageRecord {
+  seq: number;
+  /** ISO 8601 */
+  ts: string;
+  actorId: string;
+  kind: MessageKind;
+  text?: string;
+  /** 同一次发言的多条碎片共享 */
+  burstId?: string;
+  /** 显式引用它回的那条；不用"回复最后一条"（§5.6） */
+  replyToSeq?: number;
+  refs?: MessageRef[];
+  meta?: Record<string, unknown>;
+}
+
+export type MessageDraft = Omit<MessageRecord, 'seq' | 'ts'> & { ts?: string };
+
+export interface ReadOptions {
+  /** 只返回 seq > afterSeq 的消息 */
+  afterSeq?: number;
+  limit?: number;
+}
+
+export interface MalformedLine {
+  lineNumber: number;
+  raw: string;
+  reason: string;
+}
+
+export interface ReadResult {
+  messages: MessageRecord[];
+  malformed: MalformedLine[];
+}
+
+export function messagesPath(root: string, conversationId: string): string {
+  return join(conversationDir(root, conversationId), MESSAGES_FILENAME);
+}
+
+export function attachmentDir(root: string, conversationId: string): string {
+  return join(conversationDir(root, conversationId), ATTACHMENT_DIRNAME);
+}
+
+function lockPath(root: string, conversationId: string): string {
+  return join(conversationDir(root, conversationId), '.messages.lock');
+}
+
+/**
+ * 读取文件尾部若干字节，用于快速取最后一条的 seq。
+ * 避免每次追加都全量读文件（消息多了会变慢）。
+ */
+async function readTail(filePath: string, bytes: number): Promise<string> {
+  const info = await stat(filePath);
+  const start = Math.max(0, info.size - bytes);
+  const length = info.size - start;
+  if (length <= 0) return '';
+  const handle = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, start);
+    return buffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/** 取当前最大 seq；空文件返回 0。 */
+export async function lastSeq(root: string, conversationId: string): Promise<number> {
+  const filePath = messagesPath(root, conversationId);
+  if (!(await exists(filePath))) return 0;
+
+  const tail = await readTail(filePath, 64 * 1024);
+  const lines = tail.split('\n');
+  // 尾部可能截断了最后一行，从后往前找第一个能解析出 seq 的
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      const seq = parsed['seq'];
+      if (typeof seq === 'number' && Number.isInteger(seq) && seq >= 0) return seq;
+    } catch {
+      // 截断的残行，继续往前找
+    }
+  }
+  return 0;
+}
+
+/**
+ * 追加一条消息，返回落库后的完整记录（含分配的 seq）。
+ *
+ * 并发安全：单写者假设下用锁保护"读末尾 seq + 追加"，避免两条消息拿到同一 seq。
+ * 跨机场景由服务端做唯一写者，本地镜像只追加服务端下发的 seq。
+ */
+export async function appendMessage(
+  root: string,
+  conversationId: string,
+  draft: MessageDraft,
+): Promise<MessageRecord> {
+  assertSafeId(conversationId, 'conversationId');
+  if (!draft.actorId) throw new Error('actorId 不能为空');
+  if (draft.kind === 'text' && !draft.text?.trim()) {
+    throw new Error('text 类型消息的内容不能为空');
+  }
+  if (draft.text !== undefined) {
+    const max = 64 * 1024;
+    if (draft.text.length > max) {
+      throw new Error(`单条消息超过 ${max} 字符上限`);
+    }
+  }
+
+  const dir = conversationDir(root, conversationId);
+  const filePath = messagesPath(root, conversationId);
+
+  return withLock(lockPath(root, conversationId), async () => {
+    const seq = (await lastSeq(root, conversationId)) + 1;
+    const record: MessageRecord = {
+      ...draft,
+      seq,
+      ts: draft.ts ?? new Date().toISOString(),
+    } satisfies MessageRecord;
+
+    const line = `${JSON.stringify(record)}\n`;
+    const handle = await open(filePath, 'a');
+    try {
+      await handle.write(line);
+      // 显式 fsync：消息是真相源，崩溃后不能留下"写了但没落盘"的错觉
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    return record;
+  });
+}
+
+/**
+ * 读取消息。
+ * 畸形行不抛出、不丢弃整文件，而是收集进 malformed 返回给调用方——
+ * 一条坏行不该让整个会话不可读。
+ */
+export async function readMessages(
+  root: string,
+  conversationId: string,
+  options: ReadOptions = {},
+): Promise<ReadResult> {
+  const filePath = messagesPath(root, conversationId);
+  const messages: MalformedLine[] = [];
+  const records: MessageRecord[] = [];
+
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT') {
+      return { messages: [], malformed: [] };
+    }
+    throw error;
+  }
+
+  const afterSeq = options.afterSeq ?? 0;
+  const lines = raw.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      const record = toMessageRecord(parsed);
+      if (record.seq > afterSeq) records.push(record);
+    } catch (error) {
+      messages.push({
+        lineNumber: i + 1,
+        raw: line,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  records.sort((a, b) => a.seq - b.seq);
+  const limited = options.limit && options.limit > 0 ? records.slice(-options.limit) : records;
+  return { messages: limited, malformed: messages };
+}
+
+function toMessageRecord(parsed: Record<string, unknown>): MessageRecord {
+  const seq = parsed['seq'];
+  const ts = parsed['ts'];
+  const actorId = parsed['actorId'];
+  const kind = parsed['kind'];
+  if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) {
+    throw new Error('seq 必须是正整数');
+  }
+  if (typeof ts !== 'string' || !ts) throw new Error('ts 缺失');
+  if (typeof actorId !== 'string' || !actorId) throw new Error('actorId 缺失');
+  if (kind !== 'text' && kind !== 'burst' && kind !== 'media' && kind !== 'system') {
+    throw new Error(`kind 非法：${String(kind)}`);
+  }
+
+  const record: MessageRecord = { seq, ts, actorId, kind };
+  if (typeof parsed['text'] === 'string') record.text = parsed['text'];
+  if (typeof parsed['burstId'] === 'string') record.burstId = parsed['burstId'];
+  if (typeof parsed['replyToSeq'] === 'number') record.replyToSeq = parsed['replyToSeq'];
+  if (Array.isArray(parsed['refs'])) record.refs = parsed['refs'] as MessageRef[];
+  if (typeof parsed['meta'] === 'object' && parsed['meta'] !== null) {
+    record.meta = parsed['meta'] as Record<string, unknown>;
+  }
+  return record;
+}
+
+/**
+ * 把外部文件复制进会话的附件区，返回引用（内容寻址、天然去重）。
+ * 消息里只存 ref，不存内容（§5.5）。
+ */
+export async function addAttachment(
+  root: string,
+  conversationId: string,
+  sourcePath: string,
+  options: { mime?: string } = {},
+): Promise<MessageRef> {
+  const info = await stat(sourcePath).catch(() => null);
+  if (!info || !info.isFile()) throw new Error(`附件不存在或不是文件：${sourcePath}`);
+
+  const data = await readFile(sourcePath);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const original = basename(sourcePath);
+  const safeName = original.replace(/[\\/:*?"<>|]/g, '_');
+  const relative = `${ATTACHMENT_DIRNAME}/${sha256}-${safeName}`;
+  const target = join(attachmentDir(root, conversationId), `${sha256}-${safeName}`);
+
+  await copyIntoContentAddressed(sourcePath, target);
+
+  const ref: MessageRef = { sha256, name: original, size: info.size, path: relative };
+  if (options.mime) ref.mime = options.mime;
+  return ref;
+}
+
+/** 校验附件是否与记录的哈希一致（防止镜像损坏）。 */
+export async function verifyAttachment(
+  root: string,
+  conversationId: string,
+  ref: MessageRef,
+): Promise<boolean> {
+  const target = join(attachmentDir(root, conversationId), ref.path?.replace(`${ATTACHMENT_DIRNAME}/`, '') ?? '');
+  if (!ref.path) return false;
+  try {
+    const data = await readFile(target);
+    return createHash('sha256').update(data).digest('hex') === ref.sha256;
+  } catch {
+    return false;
+  }
+}
