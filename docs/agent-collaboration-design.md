@@ -55,6 +55,7 @@
 | 文件 | 视角 | 回答什么 |
 |---|---|---|
 | 本文 `agent-collaboration-design.md` | **协作体系** | 本地 + 服务端 + git 怎么组成一个协作系统 |
+| [`agent-runtime-design.md`](./agent-runtime-design.md) | **运行时** | Agent 怎么跑起来：任务板、唤醒、一次 turn、上下文装配、记忆账本 |
 | [`agent-page-paradigm.md`](./agent-page-paradigm.md) | **页面范式** | 一个新页面怎么把 Agent 接进来（可跨产品复用） |
 
 ### 1.1 与现有产品的差别
@@ -1105,12 +1106,51 @@ public final class DictCodes {
 | **Agent 目录与在线状态** | 服务端 | 跨机要能找到对方 |
 | **字典** | 服务端 + 本地缓存 | 需跨端一致 |
 | **工作区别名 → 路径** | **本地**（`~/.jlc/workspaces.json`） | 路径是本地事实，不该上传 |
-| **Agent 记忆与账本** | **本地**（SQLite / 文件） | 纯私有，只属于它的 owner |
+| **Agent 记忆** | **本地** | 纯私有，只属于它的 owner |
 | **Agent 工位** | **本地** | 同上 |
+| **任务板** | **本地**（含租约） | 单机协作的状态 |
 | **项目文件** | **git** | 版本、合并、审计 |
 | **Agent 策略** | 本地 + 服务端覆盖 | 需热更新 |
 
-**〔为什么记忆在本地〕** 因为记忆**只属于一个 Agent 和它的 owner**，永远不跨机共享。既然不共享，就没有"服务端权威"的必要。用本地 SQLite 或文件即可——这也是为什么"本地优先"能成立。
+**〔为什么记忆在本地〕** 因为记忆**只属于一个 Agent 和它的 owner**，永远不跨机共享。既然不共享，就没有"服务端权威"的必要——这也是"本地优先"能成立的根本原因。
+
+### 12.1 按域选介质，不是一个库装所有东西
+
+本地数据用什么介质，**不是一个全局决定，而是每个域各自的选择**。
+
+这条结论来自对四个同类项目的核对：
+
+| 项目 | 会话/事件日志 | 结构化元数据 | 记忆正文 | 队列/租约 |
+|---|---|---|---|---|
+| **Claude Code** | JSONL | 无数据库 | 文件（`CLAUDE.md` / `MEMORY.md`，200 行索引） | 无 |
+| **Codex** | JSONL；DB 只存 `rollout_path TEXT NOT NULL` | SQLite `threads` | SQLite `memories` | SQLite `goals` |
+| **EasyCode** | JSONL（DB 为真相，文件是重建出的视图） | SQLite `stage1_outputs` | SQLite + 文件视图 | **SQLite `jobs`，带 lease** |
+| **DSH** | JSONL + zstd | **双后端**：`json` 或 `sqlite`，**按域各自选** | storage domain | `jobs` 包 |
+
+**三条可复用的结论：**
+
+1. **会话事件日志永远是 append-only 文件。** 四个项目无一例外，没有一个把它塞进数据库。Codex 的 `threads` 表甚至只存 `rollout_path`（路径），正文在文件里。
+2. **数据库只装"小而频繁更新、需要按状态批量查"的东西**——线程元数据、记忆行、任务队列。
+3. **一个域一套迁移**，不是一个库装所有东西。Codex 与 EasyCode 的 `state` crate 都是 `migrations/`、`logs_migrations/`、`memory_migrations/`、`goals_migrations/` 分开的。
+
+DSH 把这件事讲得最清楚：
+
+> json 后端"为每个 unit 整文件重新发布一份**人类可读文件**"；sqlite 后端"在单个数据库中每行存储一份文档，**用于频繁更新的数据**"。
+>
+> 而且——"哪个后端服务哪个消费方**由该消费方自己的配置决定**，绝不是枢纽全局的选择。"
+
+**〔所以我们的选择是〕**
+
+| 域 | 介质 | 触发升级的条件 |
+|---|---|---|
+| 消息流 | **文件**（已实现） | 永不升级——append-only 是硬约束 |
+| 工作区 / 字典 / 配置 | **文件**（已实现） | 永不升级——小、人类可读、改动少 |
+| 记忆 | **文件**（`MEMORY.md` 索引 + 详情文件） | 按 `status` / `expires_at` 批量扫超过几千条时 |
+| 任务板 | **文件 + 单写者内存索引** | 出现**跨进程并发认领**、需要租约接管时 |
+
+**〔为什么现在不上数据库〕** 我们的架构里 `jlc serve` 是**唯一写者**（§12 单写实例），所以任务认领只是内存里的一次 CAS，崩溃后从文件重建即可。**引入数据库是为了解决并发写，而单写者已经解决了这个问题**——先加依赖是过度工程。
+
+**〔但架构上要预留〕** 业务代码只依赖"账本"这个抽象（`record` / `query` / `transition`），而不是直接读写某个具体文件或表。这样将来只给**任务板**换 SQLite 时，不用改业务逻辑。**换的是介质，不是接口。**
 
 **〔服务端的表因此变得很小〕**
 
@@ -1125,16 +1165,17 @@ im_agent                                                                       -
 
 **注意：没有 `im_message`，没有附件表。** 服务端不存任何对话内容的结构化字段——消息是 append-only 文件，附件是内容寻址文件。
 
-**〔本地账本（SQLite）〕**
+**〔本地账本的逻辑结构〕**（具体介质见 §12.1，这里只列"有哪些域"）
 
 ```text
-memory_item    -- 记忆：layer, scope, canonical_text, status, confidence,
-               --       provenance, evidence, supersedes_id, expires_at
-memory_variant -- 同义/旧说法
-memory_use     -- 注入记账：rank, relevance, outcome
-memory_review  -- 人工评审
-agent_wake     -- 唤醒记录（含"选择沉默"）
-agent_trace    -- 内部轨迹
+memory_item    记忆：layer, scope, canonical_text, status, confidence,
+                      provenance, evidence, supersedes_id, expires_at
+memory_variant 同义/旧说法
+memory_use     注入记账：rank, relevance, outcome
+memory_review  人工评审
+agent_wake     唤醒记录（含"选择沉默"）
+agent_trace    内部轨迹
+job            任务认领与租约（见 agent-runtime-design.md §4）
 ```
 
 **〔命名与取值约定来自 EasyCode 的借鉴〕**
@@ -1334,6 +1375,11 @@ git diff a-2001~5..a-2001                 # 改了哪些文件
 | 23 | **破坏性压缩（摘要替换原文）** | 原文必须留在日志里，摘要只遮蔽视图（§5.8）。否则"几天前的任务"真的会丢 |
 | 24 | **预先给 agent 分配角色来解决冲突** | 角色是静态的，一定会过时。用任务板 CAS + 写范围警告 + 说话协商（§9.8.1） |
 | 25 | **靠超长上下文硬扛记忆** | 会稀释（lost in the middle）、会变慢变贵，而且仍然不是持久的 |
+| 26 | **全局一个数据库装所有本地数据** | 四项目都是按域选介质（§12.1）。消息永远文件；DB 只装"小而频繁更新、要按状态批量查"的域 |
+| 27 | **任务板变更时唤醒相关 Agent** | 会造出隐式调度器，而路由表必然过时。想让它看任务，发消息（运行时 §1、§3.1） |
+| 28 | **用"心跳存活检测"判断 agent 是否崩溃** | 需要额外心跳通道和超时判定。租约是同一件事的更简形式：不续期就自然失效（运行时 §4.4） |
+| 29 | **运行时按内容改判模型决策** | 变成"第二个决策者"，且比模型笨。只校验形状与权限（运行时 §2.3） |
+| 30 | **删掉中断的消息** | 用户可能已看到流式输出的前半段。标记失败比消失更诚实（运行时 §8.2） |
 
 ---
 
