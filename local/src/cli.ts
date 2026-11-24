@@ -54,6 +54,8 @@ import {
   markRead,
   settle,
 } from './conversation.js';
+import { readSelf, writeSelf } from './identity.js';
+import { serve } from './serve.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -128,6 +130,59 @@ async function main(): Promise<void> {
     case 'init': {
       const layout = await ensureLayout(root);
       process.stdout.write(`已初始化：${layout.root}\n`);
+
+      // 可选：同时设置本地身份（本地优先产品不需要注册登录）
+      const name = args.flags['name'];
+      if (name) {
+        const actorId = args.flags['id'] ?? `local-${root.split(/[\\/]/).pop() ?? 'me'}`;
+        await writeSelf(root, { actorId, displayName: name });
+        process.stdout.write(`本地身份：${name}（actorId: ${actorId}）\n`);
+      } else {
+        process.stdout.write('提示：运行 `jlc init --name <你的名字>` 设置本地身份后即可使用 serve。\n');
+      }
+      return;
+    }
+
+    case 'identity': {
+      const sub = args.positional[0];
+      switch (sub) {
+        case 'set': {
+          await ensureLayout(root);
+          const name = requireFlag(args, 'name');
+          const actorId = args.flags['id'] ?? `local-${root.split(/[\\/]/).pop() ?? 'me'}`;
+          await writeSelf(root, { actorId, displayName: name });
+          print({ actorId, displayName: name });
+          return;
+        }
+        case 'show': {
+          const self = await readSelf(root);
+          if (!self) throw new Error('尚未设置本地身份。运行 `jlc identity set --name <名字>`。');
+          print(self);
+          return;
+        }
+        default:
+          throw new Error('用法：jlc identity <set|show>');
+      }
+    }
+
+    case 'serve': {
+      await ensureLayout(root);
+      const portRaw = args.flags['port'];
+      const port = portRaw === undefined ? 0 : Number(portRaw);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error('--port 必须是 0..65535 的整数');
+      }
+      const handle = await serve({ root, port });
+      process.stdout.write(`本地守护进程已启动：${handle.url}\n`);
+      process.stdout.write(`令牌：${handle.token}\n`);
+      process.stdout.write('按 Ctrl+C 停止。\n');
+      const shutdown = () => {
+        void handle.close().then(() => process.exit(0));
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+      // 保持进程存活
+      await new Promise<void>(() => undefined);
       return;
     }
 

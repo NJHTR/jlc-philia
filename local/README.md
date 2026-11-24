@@ -1,9 +1,10 @@
-# local/ —— 本地运行时（P0）
+# local/ —— 本地运行时
 
 对应 [`../docs/agent-collaboration-design.md`](../docs/agent-collaboration-design.md) 的 **P0 地基**：
-本地目录约定、工作区别名、字典表、启动校验。
+本地目录约定、工作区别名、字典表、启动校验、会话消息流、**本地守护进程**。
 
-**当前状态：P0 已完成并通过 31 个测试。** 没有网络、没有模型调用——那些是 P1/P2。
+**当前状态：P0 + 本地守护进程完成，56 个测试（55 通过 + 1 条件跳过）。**
+仍然没有模型调用——那是 P2。
 
 ---
 
@@ -13,24 +14,164 @@
 # 编译
 pnpm run local:build
 
-# 测试（31 个）
+# 测试（56 个）
 pnpm run local:test
 
+# 初始化 + 设置本地身份（本地优先产品不需要注册登录）
+node local/dist/src/cli.js init --name "林晓" --id u-a
+
 # 试一试
-node local/dist/src/cli.js init
 node local/dist/src/cli.js dict check
 node local/dist/src/cli.js workspace add jl .
-node local/dist/src/cli.js conv create grp-001 --actor u-a --kind human --name "项目群"
-node local/dist/src/cli.js conv join grp-001 --actor a-easycode --kind agent
-node local/dist/src/cli.js conv send grp-001 --actor u-a --text "@easyCode 看下架构"
-node local/dist/src/cli.js conv read grp-001
+node local/dist/src/cli.js conv create q1 --actor u-a --kind human --name "项目群"
+node local/dist/src/cli.js conv join q1 --actor a-easycode --kind agent
+node local/dist/src/cli.js conv send q1 --actor u-a --text "@easyCode 看下架构"
+node local/dist/src/cli.js conv read q1
+
+# 启动本地守护进程（给界面用）
+node local/dist/src/cli.js serve --port 18099
 ```
 
 `JLC_HOME` 可覆盖 `~/.jlc`（测试与多实例隔离都靠它）。
 
 ---
 
+## 本地守护进程（`jlc serve`）
+
+**为什么需要它**：浏览器和渲染进程读不了本地文件，必须经由一个进程。它同时也是"界面 → 本地运行时"的唯一通道。
+
+**关键设计：路径与字段名和旧后端一致**（`/api/v1/chat/*`），所以界面几乎不用改就能跑在本地运行时上——先验证架构，再谈 Electron。
+
+```text
+GET  /api/v1/chat/conversations            会话列表（只含我参与的）
+GET  /api/v1/chat/conversations/:id        详情（成员 + 消息）
+GET  /api/v1/chat/conversations/:id/read-states
+POST /api/v1/chat/conversations/:id/messages
+POST /api/v1/chat/conversations/:id/read
+GET  /api/v1/chat/contacts                 候选参与者（来自我的会话）
+GET  /api/v1/health
+```
+
+实测：
+
+```text
+1. 未授权           -> 401
+2. 会话列表         -> 200 [{"id":"q1","name":"项目群","unreadCount":2,"group":true,…}]
+3. 会话详情         -> 200 成员 2 消息 2
+   消息: 1:我:@easyCode 看下架构 | 2:a-easycode:好，我看下
+4. 发消息           -> 201 {"id":"3","senderName":"林晓","own":true,…}
+5. 外部 Origin      -> 403
+6. 回环 Origin      -> 200 http://localhost:5173
+```
+
+### 安全（不能省的三条）
+
+本地 HTTP 服务是**真实攻击面**——任何本机进程、任何网页都可能来敲门。
+
+| 措施 | 防什么 |
+|---|---|
+| **只绑 `127.0.0.1`** | 不暴露到局域网 |
+| **必须带 `Bearer <token>`**，token 每次启动随机生成 | 其他本机进程、其他网页读你的会话 |
+| **校验 `Origin` 只允许回环** | DNS rebinding：外部网页把自己的域名解析到 127.0.0.1 来打你的守护进程 |
+
+**〔为什么不能只靠"绑 127.0.0.1"〕** 因为浏览器里任何一个网页都能向 127.0.0.1 发请求。没有 Origin 校验和令牌，`evil.com` 就能读你的全部对话。
+
+### 身份
+
+本地优先产品**打开就能用**，不需要注册。身份只是"我是谁"，用于给消息署名：
+
+```json
+// ~/.jlc/config.json
+{ "self": { "actorId": "u-a", "displayName": "林晓" } }
+```
+
+没设置身份时 `serve` **拒绝启动**——静默生成随机 id 会让消息署名不可预期。
+
+---
+
+## 与旧前端的关系
+
+`../src/` 是**界面原型**，不是产品。评估结论：
+
+| 部分 | 行数 | 处置 |
+|---|---|---|
+| `styles/app.css` | 595 | ✅ 全留（真设计系统：`--shell-gap`、`--panel-radius`、clamp 响应式、玻璃遮罩） |
+| `layouts/MainLayout.vue` | 458 | ✅ 留（玻璃渲染编排，很贵） |
+| `components/*` | 338 | ✅ 留 |
+| `views/MessagesView` `MailView` `WorkbenchView` `ModuleView` | 938 | ✅ 留骨架，改数据源 |
+| `views/AuthView` | **1390** | ⚠️ **最大单文件，但最不需要**——本地单机不该有注册/验证码/密码找回 |
+| `api/` + `auth/` + `types/` | 517 | 🔧 替换为本地运行时客户端 |
+| `../server/`（Spring 4459 行） | — | ❌ 按新架构退役（MySQL 方案与设计相反） |
+
+**占比：86% 是界面（可复用），12% 是数据层（要换）。**
+
+**唯一的硬冲突**：界面的 `id` 是 `number`，会话 id 是字符串（`q1`、`grp-001`）。类型要改，`MessagesView` 里几处 `Number(...)` 也要改。
+
+---
+
+## 目标结构
+
+```text
+local/     核心运行时（已完成 P0 + serve）   Node、文件为真相
+ui/        界面（从 src/ 迁入）              Vue，对接本地守护进程
+desktop/   Electron 外壳（最后做）           包装 ui/ + local/
+service/   薄服务（跨机协作）                Node + SQLite，只搬消息
+```
+
+**顺序**：先把 `ui/` 接上 `serve` 跑起来 → 再包 Electron → 最后做跨机薄服务。
+
+---
+
 ## 目录结构
+
+```text
+local/
+├─ src/
+│  ├─ fsx.ts           原子写 / 锁 / 内容寻址复制
+│  ├─ paths.ts         ~/.jlc 布局、路径穿越防护
+│  ├─ workspace.ts     别名注册表（路径永不上传）
+│  ├─ config.ts        用户级 → 项目级 → 项目本地级 分层合并
+│  ├─ dict.ts          字典解析、稳定排序、启动契约校验
+│  ├─ dict-codes.ts    代码侧声明（常量只做引用）
+│  ├─ message.ts       ndjson 消息流、seq、burst、附件
+│  ├─ conversation.ts  会话 meta + 两个指针
+│  ├─ identity.ts      本地身份
+│  ├─ serve.ts         本地守护进程（HTTP）
+│  ├─ cli.ts           命令行
+│  └─ index.ts         barrel
+├─ dict/dict.json      随包字典（9 类型 / 38 个声明项）
+└─ test/               56 个测试（node:test）
+```
+
+运行时的磁盘产物：
+
+```text
+~/.jlc/
+├─ config.json                self 身份
+├─ workspaces.json            别名 → 本地路径
+└─ mirror/<conversationId>/
+   ├─ meta.json               参与者（人/Agent 同构）
+   ├─ messages.ndjson         一条消息一行
+   ├─ cursors/<actorId>.json  两个指针
+   └─ attachment/<sha256>-<name>
+```
+
+---
+
+## 几个刻意不"简化"的地方
+
+| 点 | 做法 | 为什么不能简化 |
+|---|---|---|
+| **原子写** | 临时文件 + rename | 消息流是真相源，撕裂写入会让整条记录不可解析 |
+| **加锁** | 独占锁文件，超时抛错 | 分配 seq 需要"读末尾 + 追加"的临界区；静默降级会写出重复 seq |
+| **两级持久性** | `append` 可见 / `flush` 落盘 | 批量写入不必每条 fsync，但调用方能明确知道何时安全 |
+| **撕裂尾部修复** | 写路径在首次 append 前截断 | 残行会永久留在文件里，每次读都报错 |
+| **损坏行隔离** | 畸形行收集进 `malformed` | 一条坏行不该让整个会话不可读；但**不静默丢弃** |
+| **锁与数据分离** | 游标锁是 `.a1.lock`，数据是 `a1.json` | 早期版本共用路径，锁文件被当成游标读 |
+| **字典启动校验** | 缺失即拒绝启动，错误聚合全部缺失项 | 运行时拼写错误会写出脏数据 |
+| **路径穿越防护** | `assertSafeId` 拒绝 `/`、`..`、Windows 非法字符 | 架构禁区 #1 的前置校验 |
+| **稳定排序** | `(sortOrder, 原始下标)` | 只按 sortOrder 时并列顺序不确定 |
+| **守护进程令牌 + Origin 校验** | 见上文 | 本地 HTTP 是真实攻击面 |
 
 ```text
 local/
@@ -61,21 +202,6 @@ local/
    ├─ cursors/<actorId>.json  两个指针
    └─ attachment/<sha256>-<name>
 ```
-
----
-
-## 几个刻意不"简化"的地方
-
-| 点 | 做法 | 为什么不能简化 |
-|---|---|---|
-| **原子写** | 临时文件 + rename | 消息流是真相源，撕裂写入会让整条记录不可解析 |
-| **加锁** | 独占锁文件，超时抛错 | 分配 seq 需要"读末尾 + 追加"的临界区；静默降级会写出重复 seq |
-| **fsync** | 追加后显式 `handle.sync()` | 崩溃后不能留下"写了但没落盘"的错觉 |
-| **损坏行隔离** | 畸形行收集进 `malformed`，不影响其余消息 | 一条坏行不该让整个会话不可读 |
-| **锁与数据分离** | 游标锁是 `.a1.lock`，数据是 `a1.json` | 早期版本共用路径，锁文件被当成游标读，表现为"游标损坏" |
-| **字典启动校验** | 缺失即拒绝启动，错误聚合全部缺失项 | 运行时拼写错误会写出脏数据，排查成本远高于启动失败 |
-| **路径穿越防护** | `assertSafeId` 拒绝 `/`、`..`、Windows 非法字符 | 架构禁区 #1 的前置校验 |
-| **稳定排序** | `(sortOrder, 原始下标)` | 只按 sortOrder 时并列顺序不确定，列表会抖动 |
 
 ---
 

@@ -1,0 +1,408 @@
+/**
+ * 本地守护进程：把本地运行时暴露成 HTTP。
+ *
+ * 为什么需要它：
+ * - 浏览器/渲染进程读不了本地文件（沙箱），必须经由一个进程
+ * - 保持与旧后端**相同的路径与字段名**（`/api/v1/chat/*`），
+ *   这样界面几乎不用改就能跑在本地运行时上——先验证架构，再谈 Electron
+ *
+ * 安全（本地 HTTP 服务是真实攻击面，不能省）：
+ * - 只绑 127.0.0.1，不绑 0.0.0.0
+ * - 必须带 `Authorization: Bearer <token>`；token 每次启动随机生成
+ * - 校验 `Origin` 只允许回环地址（防 DNS rebinding：外部网页解析到 127.0.0.1）
+ * - 不提供任何静态文件服务，避免把守护进程变成 Web 服务器
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { layout } from './paths.js';
+import { appendMessage, lastSeq, readMessages } from './message.js';
+import {
+  hasHuman,
+  loadCursor,
+  loadMeta,
+  markRead,
+  type ConversationMeta,
+  type Participant,
+} from './conversation.js';
+import { requireSelf, type SelfIdentity } from './identity.js';
+import { listWorkspaces } from './workspace.js';
+
+export interface ServeOptions {
+  root: string;
+  host?: string;
+  port?: number;
+  /** 显式指定 token（默认随机生成）。测试用。 */
+  token?: string;
+  /** 允许的 Origin 前缀；默认仅回环。 */
+  allowedOrigins?: string[];
+}
+
+export interface ServeHandle {
+  url: string;
+  port: number;
+  token: string;
+  close(): Promise<void>;
+}
+
+const ALLOWED_ORIGIN_DEFAULT = [
+  'http://127.0.0.1',
+  'http://localhost',
+  'http://[::1]',
+];
+
+export async function serve(options: ServeOptions): Promise<ServeHandle> {
+  const root = options.root;
+  const host = options.host ?? '127.0.0.1';
+  const token = options.token ?? randomBytes(24).toString('base64url');
+  const allowedOrigins = options.allowedOrigins ?? ALLOWED_ORIGIN_DEFAULT;
+
+  // 启动即校验身份：没有身份的消息署名不可预期
+  const self = await requireSelf(root);
+
+  const server = createServer((req, res) => {
+    handle(req, res, root, self, token, allowedOrigins).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      writeJson(res, 500, { code: 'INTERNAL', message });
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.port ?? 0, host, () => resolve());
+  });
+
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+
+  return {
+    url: `http://${host}:${port}`,
+    port,
+    token,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  root: string,
+  self: SelfIdentity,
+  token: string,
+  allowedOrigins: readonly string[],
+): Promise<void> {
+  // --- Origin 校验（防 DNS rebinding）---
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin !== '') {
+    if (!allowedOrigins.some((allowed) => origin === allowed || origin.startsWith(`${allowed}:`))) {
+      writeJson(res, 403, { code: 'ORIGIN_FORBIDDEN', message: 'Origin 不被允许' });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  // --- 令牌校验 ---
+  const authorization = req.headers.authorization ?? '';
+  const presented = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+  if (presented !== token) {
+    writeJson(res, 401, { code: 'UNAUTHORIZED', message: '缺少或错误的令牌' });
+    return;
+  }
+
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+  const path = url.pathname;
+  const method = req.method ?? 'GET';
+
+  // GET /api/v1/chat/conversations
+  if (method === 'GET' && path === '/api/v1/chat/conversations') {
+    writeJson(res, 200, await listConversations(root, self));
+    return;
+  }
+
+  // GET /api/v1/chat/contacts
+  if (method === 'GET' && path === '/api/v1/chat/contacts') {
+    writeJson(res, 200, await listContacts(root, self));
+    return;
+  }
+
+  const detailMatch = /^\/api\/v1\/chat\/conversations\/([^/]+)$/.exec(path);
+  if (method === 'GET' && detailMatch) {
+    writeJson(res, 200, await conversationDetail(root, self, decodeURIComponent(detailMatch[1]!)));
+    return;
+  }
+
+  const readStatesMatch = /^\/api\/v1\/chat\/conversations\/([^/]+)\/read-states$/.exec(path);
+  if (method === 'GET' && readStatesMatch) {
+    const meta = await requireMeta(root, decodeURIComponent(readStatesMatch[1]!));
+    writeJson(res, 200, await memberViews(root, meta, self));
+    return;
+  }
+
+  const messagesMatch = /^\/api\/v1\/chat\/conversations\/([^/]+)\/messages$/.exec(path);
+  if (method === 'POST' && messagesMatch) {
+    const conversationId = decodeURIComponent(messagesMatch[1]!);
+    await requireMeta(root, conversationId);
+    const body = await readJsonBody(req);
+    const content = typeof body['content'] === 'string' ? body['content'].trim() : '';
+    if (!content) {
+      writeJson(res, 400, { code: 'INVALID_MESSAGE', message: '内容不能为空' });
+      return;
+    }
+    const record = await appendMessage(
+      root,
+      conversationId,
+      { actorId: self.actorId, kind: 'text', text: content },
+      { durable: true },
+    );
+    writeJson(res, 201, {
+      id: String(record.seq),
+      senderId: self.actorId,
+      senderName: self.displayName,
+      content: record.text ?? '',
+      createdAt: record.ts,
+      own: true,
+      system: false,
+      kind: record.kind,
+      burstId: record.burstId ?? null,
+      replyToSeq: record.replyToSeq ?? null,
+    });
+    return;
+  }
+
+  const readMatch = /^\/api\/v1\/chat\/conversations\/([^/]+)\/read$/.exec(path);
+  if (method === 'POST' && readMatch) {
+    const conversationId = decodeURIComponent(readMatch[1]!);
+    await requireMeta(root, conversationId);
+    const latest = await lastSeq(root, conversationId);
+    if (latest > 0) await markRead(root, conversationId, self.actorId, latest);
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  if (method === 'GET' && path === '/api/v1/health') {
+    writeJson(res, 200, { ok: true, actorId: self.actorId });
+    return;
+  }
+
+  writeJson(res, 404, { code: 'NOT_FOUND', message: `未知路径：${method} ${path}` });
+}
+
+// ---------------------------------------------------------------- 读模型
+
+interface ConversationSummaryDto {
+  id: string;
+  name: string;
+  avatarText: string;
+  preview: string;
+  latestSenderName: string | null;
+  updatedAt: string;
+  unreadCount: number;
+  group: boolean;
+}
+
+async function listConversations(root: string, self: SelfIdentity): Promise<ConversationSummaryDto[]> {
+  const mirrorDir = layout(root).mirrorDir;
+  let entries: string[];
+  try {
+    const dirs = await readdir(mirrorDir, { withFileTypes: true });
+    entries = dirs.filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  }
+
+  const summaries: ConversationSummaryDto[] = [];
+  for (const conversationId of entries) {
+    const meta = await loadMeta(root, conversationId);
+    if (!meta) continue;
+    // 只列出我参与的会话——成员关系就是本地可见性边界
+    if (!meta.participants.some((p) => p.actorId === self.actorId)) continue;
+
+    const { messages } = await readMessages(root, conversationId);
+    const last = messages[messages.length - 1];
+    const cursor = await loadCursor(root, conversationId, self.actorId);
+    const latest = last?.seq ?? 0;
+
+    summaries.push({
+      id: conversationId,
+      name: displayName(meta, self.actorId),
+      avatarText: initial(displayName(meta, self.actorId)),
+      preview: last ? `${last.actorId === self.actorId ? '我' : last.actorId}：${last.text ?? '[附件]'}` : '暂无消息',
+      latestSenderName: last?.actorId ?? null,
+      updatedAt: last?.ts ?? meta.createdAt,
+      unreadCount: Math.max(0, latest - cursor.lastReadSeq),
+      group: meta.participants.length > 2 || (meta.participants.length === 2 && hasHuman(meta)),
+    });
+  }
+
+  summaries.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  return summaries;
+}
+
+async function conversationDetail(root: string, self: SelfIdentity, conversationId: string) {
+  const meta = await requireMeta(root, conversationId);
+  const { messages } = await readMessages(root, conversationId);
+  return {
+    id: conversationId,
+    name: displayName(meta, self.actorId),
+    group: meta.participants.length > 2,
+    members: await memberViews(root, meta, self),
+    messages: messages.map((m) => ({
+      id: String(m.seq),
+      senderId: m.actorId,
+      senderName: m.actorId === self.actorId ? self.displayName : m.actorId,
+      content: m.text ?? '',
+      createdAt: m.ts,
+      own: m.actorId === self.actorId,
+      system: m.kind === 'system',
+      kind: m.kind,
+      burstId: m.burstId ?? null,
+      replyToSeq: m.replyToSeq ?? null,
+      refs: m.refs ?? [],
+    })),
+  };
+}
+
+async function memberViews(root: string, meta: ConversationMeta, self: SelfIdentity) {
+  const result: Array<Record<string, unknown>> = [];
+  for (const p of meta.participants) {
+    const cursor = await loadCursor(root, meta.id, p.actorId);
+    result.push({
+      id: p.actorId,
+      name: p.actorId === self.actorId ? self.displayName : p.actorId,
+      initial: initial(p.actorId),
+      kind: p.kind,
+      role: p.role,
+      department: null,
+      jobTitle: null,
+      lastReadMessageId: cursor.lastReadSeq,
+      lastReadSeq: cursor.lastReadSeq,
+      pendingCount: cursor.pendingSet.length,
+    });
+  }
+  return result;
+}
+
+async function listContacts(root: string, self: SelfIdentity) {
+  // 本地没有"通讯录"概念：候选项来自我在的会话里出现过的参与者
+  const seen = new Map<string, { id: string; displayName: string; kind: string }>();
+  const mirrorDir = layout(root).mirrorDir;
+  let entries: string[] = [];
+  try {
+    const dirs = await readdir(mirrorDir, { withFileTypes: true });
+    entries = dirs.filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return [];
+  }
+  for (const conversationId of entries) {
+    const meta = await loadMeta(root, conversationId);
+    if (!meta) continue;
+    if (!meta.participants.some((p) => p.actorId === self.actorId)) continue;
+    for (const p of meta.participants) {
+      if (p.actorId === self.actorId || seen.has(p.actorId)) continue;
+      seen.set(p.actorId, { id: p.actorId, displayName: p.actorId, kind: p.kind });
+    }
+  }
+  return [...seen.values()].map((c) => ({
+    id: c.id,
+    displayName: c.displayName,
+    initial: initial(c.displayName),
+    email: null,
+    department: null,
+    jobTitle: null,
+    avatarColor: null,
+    kind: c.kind,
+  }));
+}
+
+async function requireMeta(root: string, conversationId: string): Promise<ConversationMeta> {
+  const meta = await loadMeta(root, conversationId);
+  if (!meta) throw new Error(`会话不存在：${conversationId}`);
+  return meta;
+}
+
+function displayName(meta: ConversationMeta, selfId: string): string {
+  if (meta.name) return meta.name;
+  const others = meta.participants.filter((p: Participant) => p.actorId !== selfId);
+  return others.map((p) => p.actorId).join('、') || '私聊';
+}
+
+function initial(value: string): string {
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 1).toUpperCase() : '?';
+}
+
+// ---------------------------------------------------------------- HTTP 工具
+
+const MAX_BODY = 1024 * 1024;
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > MAX_BODY) throw new Error('请求体过大');
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('请求体不是合法 JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('请求体必须是对象');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function writeJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}
+
+/** 供测试：列出镜像里的会话目录（不含细节）。 */
+export async function listMirrorConversations(root: string): Promise<string[]> {
+  try {
+    const dirs = await readdir(layout(root).mirrorDir, { withFileTypes: true });
+    return dirs.filter((d) => d.isDirectory()).map((d) => d.name).sort();
+  } catch {
+    return [];
+  }
+}
+
+/** 供测试：确认路径是非目录（避免误用）。 */
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 供测试与诊断：把工作区列表也暴露出来（界面暂不消费）。 */
+export async function workspacesForPanel(root: string) {
+  return listWorkspaces(root);
+}
+
+export { join };

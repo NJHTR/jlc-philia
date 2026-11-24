@@ -13,3 +13,5 @@ export * from './dict.js';
 export * from './dict-codes.js';
 export * from './message.js';
 export * from './conversation.js';
+export * from './identity.js';
+export * from './serve.js';
