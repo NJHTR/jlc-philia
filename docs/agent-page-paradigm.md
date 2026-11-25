@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v1.0 |
 | 日期 | 2026-11-23 |
-| 配套文档 | [`agent-collaboration-design.md`](./agent-collaboration-design.md) |
+| 配套文档 | [`agent-collaboration-design.md`](./agent-collaboration-design.md)（体系）· [`agent-runtime-design.md`](./agent-runtime-design.md)（运行时）· [`agent-a2a-design.md`](./agent-a2a-design.md)（跨机） |
 | 适用范围 | 广建协同，以及任何要把 Agent 接进页面的产品 |
 
 > **这份文档是可复用部分。** 它只讲"一个页面怎么把 Agent 接进来"，不依赖具体产品，可以搬到别的项目。

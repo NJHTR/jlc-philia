@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v0.1 |
 | 日期 | 2026-11-24 |
-| 配套 | [`agent-collaboration-design.md`](./agent-collaboration-design.md)（体系）· [`agent-page-paradigm.md`](./agent-page-paradigm.md)（页面） |
+| 配套 | [`agent-collaboration-design.md`](./agent-collaboration-design.md)（体系）· [`agent-a2a-design.md`](./agent-a2a-design.md)（跨机）· [`agent-page-paradigm.md`](./agent-page-paradigm.md)（页面） |
 | 状态 | 设计草案，对应分期 P2 |
 
 > **这份文档回答一个问题：Agent 怎么跑起来。**
