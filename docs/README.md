@@ -5,10 +5,21 @@
 ## 命名约定
 
 ```text
-<主体>-<视角>-<类型>.md
+设计文档：  agent-<视角>-design.md      （+ paradigm 例外：agent-page-paradigm.md）
+决策记录：  <主题>.md                    （如 tech-stack.md）
+索引：      README.md
 ```
 
-看到文件名就能判断该不该打开，不必先读内容。
+看到文件名就能判断该不该打开、以及是哪一类。
+
+**两大类，不要混：**
+
+| 类别 | 回答 | 写法 |
+|---|---|---|
+| **设计文档** | 系统**是什么**、为什么这么设计 | 叙述 + 表格 + 伪代码，按章编号 |
+| **决策记录** | 用什么**实现**、代价是什么 | ADR 风格，按 `D{n}` 编号追加 |
+
+**〔为什么要分开〕** 因为设计相对稳定（半年一变），而技术选型会随版本、依赖、环境频繁变。混在一起会让"设计"看起来很易变，实际上变的只是选型。
 
 | 文件 | 主体 | 视角 | 回答什么问题 |
 |---|---|---|---|
@@ -17,8 +28,9 @@
 | [`agent-memory-design.md`](./agent-memory-design.md) | Agent | **memory（记忆）** | Agent 记住什么、怎么忘、第二天为什么更聪明：账本、巩固、consolidationLevel、睡眠算法 |
 | [`agent-a2a-design.md`](./agent-a2a-design.md) | Agent | **a2a（跨机）** | 两台机器上的 Agent 怎么对话：发现、授权握手、传输、消息格式、上下文边界、审计 |
 | [`agent-page-paradigm.md`](./agent-page-paradigm.md) | Agent | **paradigm（横向）** | 一个页面怎么把 Agent 接进来：六层结构、PageAdapter、反模式清单 |
+| [`tech-stack.md`](./tech-stack.md) | — | **tech（决策记录）** | 实现前的技术选择：语言、依赖策略、测试、构建、桌面壳、存储介质，每条带证据与代价 |
 
-## 〔为什么是五份〕
+## 〔为什么是五份设计 + 一份决策记录〕
 
 因为它们回答**五个不同层次**的问题，变化频率和复用范围都不同：
 
@@ -34,6 +46,8 @@
 **记忆单独一份**，因为它是一个完整子系统（322 行，占原运行时 37%），有自己的介质、状态机、算法、参数与有效性指标；而它与运行时是**单向弱耦合**——上下文装配只提到记忆 1 次，记忆反过来引用上下文 8 次。
 **跨机单独一份**，因为它只在多机时才相关，而绝大多数使用是单机的。
 
+**`tech-stack.md` 不是设计文档**，是 ADR 风格的决策记录——它回答"用什么实现"，不回答"系统是什么"。所以单独一类，按决策编号（D1、D2…）追加，每条写证据、代价和"什么时候改"。
+
 ## 阅读路径
 
 | 你要做什么 | 读哪份 |
@@ -42,6 +56,7 @@
 | **动手实现 Agent 逻辑** | [`agent-runtime-design.md`](./agent-runtime-design.md)，从 §4 任务板开始 |
 | **做记忆与睡眠巩固** | [`agent-memory-design.md`](./agent-memory-design.md)，从 §1.6 抽取契约开始 |
 | **做多人 / 多机协作** | [`agent-a2a-design.md`](./agent-a2a-design.md)，从 §2 三条边界开始 |
+| **写代码前定技术栈** | [`tech-stack.md`](./tech-stack.md)，从 §3 决策总览开始 |
 | 接一个新页面 | [`agent-page-paradigm.md`](./agent-page-paradigm.md)，用 §10 的 checklist 过一遍 |
 | 决定数据放哪 | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §12 存储分布 |
 | 想知道"为什么不做某个方案" | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §17 被否决的设计 |

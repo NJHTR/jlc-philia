@@ -21,11 +21,24 @@
 需要 Node.js 20.19+ 或 22.12+：
 
 ```powershell
-npm install
-npm run dev -- --host 127.0.0.1 --port=5173
+pnpm install
+pnpm run dev -- --host 127.0.0.1 --port=5173
 ```
 
 浏览器打开 `http://127.0.0.1:5173/`。Vite 会把 `/api` 代理到 `http://localhost:8080`，可通过 `VITE_API_TARGET` 覆盖。
+
+### 本地运行时（`local/`）
+
+零依赖，编译后直接用 Node 跑：
+
+```powershell
+pnpm run local:build        # tsc
+pnpm run local:test         # 56 个测试
+node local/dist/src/cli.js init --name "你的名字"
+node local/dist/src/cli.js serve --port 18099
+```
+
+技术选型与决策依据见 [`docs/tech-stack.md`](docs/tech-stack.md)。
 
 ### Java 服务
 
