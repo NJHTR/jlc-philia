@@ -192,15 +192,86 @@ sandboxing/            ← 抽象层（SandboxManager、SandboxType）
 
 ## 5. 落地路径
 
-| 阶段 | 做什么 | 验收 |
+**〔上一版的分期有个硬错误〕** 原来把"S1 令牌"和"S2 ACL"分开，且 S1 的验收是"写 `C:\Windows` 被拒"。
+
+两个问题：
+
+| 问题 | 说明 |
+|---|---|
+| **S1 无法单独验收** | `WRITE_RESTRICTED` 令牌本身不等于"只能写工作区"——它只是**降低了令牌权限**。要让"只能写工作区"成立，必须有 ACL 授予工作区写权限。**所以令牌和 ACL 是同一件事的两半。** |
+| **`C:\Windows` 是假阳性** | 普通用户本来就写不了 `C:\Windows`。**不管有没有沙箱都会 ACCESS_DENIED**——这个验收测不出任何东西。 |
+
+**〔正确的验收原则〕** 反例必须满足：**不沙箱时"能写"，沙箱后"不能写"**。
+
+```text
+✅ 正确目标：C:\Users\<自己>\Documents\sandbox-probe.txt
+   （普通用户能写；沙箱后应被拒）
+
+❌ 错误目标：C:\Windows\test.txt
+   （普通用户本来就写不了，测不出差别）
+```
+
+### 修正后的分期
+
+| 阶段 | 做什么 | 验收（必须能区分有无沙箱） |
 |---|---|---|
-| **S1** | Windows 受限令牌 + `run_command` 套壳 | agent 执行 `echo x > C:\Windows\test.txt` 被 OS 拒绝（ACCESS_DENIED），而非我们拦截 |
-| **S2** | deny-write ACE：工作区外只读 | agent 能读全盘，但只能写工作区 |
-| **S3** | 违规事件上报（`record_sandbox_violation`） | 每次被拒都有记录，进审计链 |
+| **S1** | 受限令牌 **+ ACL 授予工作区写权限**（两者不可分） | 同一命令跑两次：<br>**无沙箱** → 能写 `~\Documents\probe.txt`<br>**有沙箱** → 被拒（ACCESS_DENIED） |
+| **S2** | 违规事件上报（`record_sandbox_violation`） | 每次被拒都有结构化记录，进审计链 |
+| **S3** | 敏感目录 deny（`.jlc/agents/*/memory` 等） | 沙箱内连自己工作区里的 `.jlc` 私密子目录也写不了 |
 | **S4** | Linux Landlock | 同上，Linux 上通过 |
 | **S5** | 网络过滤（WFP / netns） | agent 无法访问未授权域名 |
 
-**〔S1 是所有的基础〕** 做完 S1，`READ_ONLY` 就从"我们检查后拒绝"变成"OS 拒绝"。
+**〔为什么 S1 必须是"令牌 + ACL"一起〕** 因为只有令牌没有 ACL 时，工作区**也会**写不进去——因为令牌权限降低了但没人授予写权限。**那不是沙箱，那是把 agent 关死。**
+
+---
+
+## 5.1 ACL 策略：白名单，不是黑名单
+
+**〔上一版写错了〕** 我原来写"给 `C:\Windows`、`C:\Program Files` 加 deny-write ACE"。
+
+**这是黑名单思路，永远列不完。** 而且会污染系统目录的 ACL（影响其他程序）。
+
+**〔codex 的实际做法（读源码确认）〕**
+
+```rust
+// workspace_acl.rs
+pub unsafe fn protect_workspace_codex_dir(cwd: &Path, psid: *mut c_void) -> Result<bool> {
+    protect_workspace_subdir(cwd, psid, ".codex")
+}
+// → add_deny_write_ace(&cwd.join(".codex"), psid)
+```
+
+`add_deny_ace` 的 trustee 是**受限令牌的 SID**：
+
+```rust
+let trustee = TRUSTEE_W {
+    TrusteeForm: TRUSTEE_IS_SID,
+    ptstrName: psid,          // ← 受限令牌的 SID，不是 Everyone
+};
+explicit.grfAccessMode = DENY_ACCESS;
+```
+
+**所以真实策略是三层：**
+
+| 做什么 | 针对谁 | 针对哪个路径 |
+|---|---|---|
+| **① 降低令牌权限** | `WRITE_RESTRICTED \| LUA_TOKEN` | — |
+| **② 授予工作区写权限** | 受限 SID | 工作区根 |
+| **③ 拒绝写敏感子目录** | 受限 SID | 工作区内的 `.jlc`、`.git` 等 |
+
+**〔为什么这是白名单〕** 因为**没有第 ② 步的授权，受限令牌什么都写不了**。所以"能写工作区"是显式授予的，其余默认不可写。
+
+**〔我们不需要给 `C:\Windows` 加 deny〕** 因为受限令牌本来就没有管理员组权限——**它写不进去是默认状态，不是我们额外拦的**。
+
+**〔这带来一个重要的实现简化〕** 我们只需要：
+
+```text
+1. 创建受限令牌
+2. 给受限 SID 授予工作区写权限（GRANT_ACCESS）
+3. 在敏感子目录上加 DENY_ACCESS
+```
+
+**不需要枚举"哪些目录不能写"。**
 
 ---
 

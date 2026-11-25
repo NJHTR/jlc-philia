@@ -449,44 +449,54 @@ DSH 的 `compaction` 子系统（`docs/subsystems/compaction.md`）用的正是�
 
 **〔为什么〕** 因为如果不这样，"给一次全权"就等于"永久全权"。三元组让每一次授权都是独立的、可回收的。
 
-### 7.2 两个正交旋钮，不是一级阶梯
+### 7.2 三个正交旋钮
 
-**〔上一版的错误〕** 原来写成五级阶梯 `READ_ONLY → WRITE_ASK → WRITE_AUTO → FULL_FS_READ → FULL_FS_WRITE`。
+**〔两次修正的历史〕**
 
-**这是把两件正交的事压成一条线。** 后果很具体：**无法表达"只读 + 免审批"**——而这恰恰是最常见的场景（看架构不该弹窗）。
+| 版本 | 做法 | 错在哪 |
+|---|---|---|
+| v1 | 五级阶梯 `READ_ONLY → … → FULL_FS_WRITE` | 一维，压掉了正交性 |
+| v2 | 两旋钮 `read_scope` × `approval` | **丢了"能不能写"这一维** |
+| **v3（当前）** | **`read_scope` × `write_scope` × `approval`** | — |
 
-正确做法是**两个独立旋钮**：
+**〔v2 的具体 bug〕** 它把 `READ_ONLY` 和 `WRITE_AUTO` 都展开成 `workspace + auto`——**两个名字、同一份配置**。`READ_ONLY` 名下没有任何东西限制写。
+
+**根因：** "能看多大"和"能写多大"是**两件事**。我给读加了范围，却忘了给写加。
+
+#### 三个旋钮
 
 | 旋钮 | 取值 | 管什么 |
 |---|---|---|
 | **`read_scope`** | `workspace` / `fs` | **能看多大范围** |
+| **`write_scope`** | `none` / `workspace` / `fs` | **能改多大范围** |
 | **`approval`** | `auto` / `ask` / `never` | **改之前要不要问** |
 
-组合示例：
+**〔为什么读和写必须分开〕** 因为最常见的安全配置恰是"能看很多、只能改一点"——比如排查线上问题时，需要读全盘但只在工作区写。
 
-| 组合 | 含义 | 典型场景 |
-|---|---|---|
-| `workspace` + `auto` | 只看工作区，改也不问 | 信任的 Agent 日常干活 |
-| `workspace` + `ask` | 只看工作区，改要审批 | **默认推荐** |
-| `fs` + `ask` | 能看全盘，改要审批 | 排查跨项目问题 |
-| `fs` + `auto` | 能看全盘且随意改 | **禁止** |
+#### 预设展开
 
-**〔`fs` + `auto` 为什么禁止〕** 因为它让 Agent 能改系统文件、配置、其他项目。一旦出错不可逆，而且它自己判断不了"这个文件该不该动"。
+| 预设名 | read | write | approval | 面向谁 |
+|---|---|---|---|---|
+| `READ_ONLY` | `workspace` | **`none`** | `auto` | 人看架构、只读分析 |
+| `WRITE_ASK` | `workspace` | `workspace` | `ask` | **默认** |
+| `WRITE_AUTO` | `workspace` | `workspace` | `auto` | 信任 Agent |
+| `FULL_FS_READ` | `fs` | **`none`** | `auto` | 排查跨项目问题 |
 
-**〔`workspace` + `auto` 才等于原来的 `WRITE_AUTO`〕** 原来的三级其实是这个二维空间里的三个点，其余组合表达不出来。
+**〔`write_scope: none` 为什么配 `approval: auto`〕** 因为**没有可写的操作，审批就没有触发点**。这不是"跳过审批"，而是"没有需要审批的事"。
 
-#### 预设名保留，但底下是两个旋钮
+#### 被禁止的组合
 
-| 预设名 | 展开为 | 面向谁 |
-|---|---|---|
-| `READ_ONLY` | `workspace` + `auto`（只读意味着无写操作，审批无意义） | 人看架构 |
-| `WRITE_ASK` | `workspace` + `ask` | 默认 |
-| `WRITE_AUTO` | `workspace` + `auto` | 信任 Agent |
-| `FULL_FS_READ` | `fs` + `ask` | 极慎重 |
+| 组合 | 为什么禁止 |
+|---|---|
+| `write_scope: fs` + `approval: auto` | Agent 能改系统文件、配置、其他项目，且无人把关 |
+| `write_scope: fs` + 任何 approval | **建议整体禁止** `write_scope: fs`——它自己判断不了"这个文件该不该动"，而写系统文件出错不可逆 |
 
-**〔为什么保留预设名〕** 因为人做选择时不该面对两个维度的笛卡尔积。预设名是**给人用的入口**，两个旋钮是**给系统用的表达**。
+> **`write_scope` 的最高值是 `workspace`，没有 `fs`。**
+> 这与 §7.6 的物理边界一致：Agent 只该动自己工作区里的东西。
 
-**〔取自 DSH `permission-presets`〕** 它的做法正是把 `sandbox/mode` 与 `approval/policy` 两个 knob 捆绑成具名预设。
+**〔为什么保留预设名〕** 因为人做选择时不该面对三维空间的笛卡尔积。预设名是**给人用的入口**，三个旋钮是**给系统用的表达**。
+
+**〔取自 DSH `permission-presets`〕** 它把 `sandbox/mode`（管写）与 `approval/policy`（管问）捆成预设——注意它的 `sandbox/mode` 就是写范围，**读范围 DSH 压根不管**（因为它承认 unelevated 挡不住读，见 §7.2 的两层防线）。
 
 #### ★ 两层防线，强度完全不同
 

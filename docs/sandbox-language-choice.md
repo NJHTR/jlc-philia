@@ -207,10 +207,9 @@ jlc-sandbox.exe --policy <policy.json> -- <command...>
 
 policy.json:
 {
-  "read_scope": "workspace",
   "write_scope": "workspace",
   "workspace": "C:\\dev\\jl",
-  "deny_write": ["C:\\Windows", "C:\\Program Files"],
+  "protect_subdirs": [".jlc", ".git"],   // 工作区内也要保护
   "network": "allow"
 }
 
@@ -218,7 +217,7 @@ policy.json:
   0      命令成功
   非 0   命令的退出码
   125    沙箱自身失败（无法创建令牌等）
-  126    命令无法执行（权限拒绝——这是我们要的"真拦截"）
+  126    被沙箱拒绝（权限错误）—— 这是我们要的"真拦截"
 ```
 
 **〔为什么 126 单独一个码〕** 让调用方能区分"命令自己失败"和"被沙箱拒绝"。
