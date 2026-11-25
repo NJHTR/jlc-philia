@@ -511,6 +511,8 @@ turn_end       turn 结束（触发巩固检查）
 | 用 `run_command` 直接写 | ❌ **拦不住** | ✅ OS 拒绝 |
 | 调外部程序写 | ❌ **拦不住** | ✅ OS 拒绝 |
 
+**实现形态（已实测）：** 沙箱是**独立 exe**，不是 N-API 插件——Node 用 `spawn` 调它。**语言用 Rust**（本机实测创建出受限令牌）。详见 [`sandbox-language-choice.md`](./sandbox-language-choice.md)。
+
 **具体做法：** 见 [`sandbox-feasibility.md`](./sandbox-feasibility.md)。分层：
 
 ```text
@@ -525,7 +527,7 @@ S5  网络过滤（WFP / netns）
 
 | 代价 | 说明 |
 |---|---|
-| **引入原生模块** | 破 D2"零依赖"——但这是**自己写**的，非第三方，供应链风险仍为零 |
+| **引入独立 exe** | 破的是"Node 零依赖"——沙箱是独立二进制，**不进 Node 依赖树**，Node 侧仍零依赖 |
 | **构建复杂度** | 要编译，或预编译多平台二进制 |
 | **unelevated 只能防写不能防读** | `read_scope: workspace` **不是安全边界**，只是工具层便利约束 |
 

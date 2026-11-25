@@ -17,6 +17,43 @@
 
 先看清楚"真沙箱"的规模，再判断我们能不能承担。
 
+### ★ 先纠正一个架构前提：不是 N-API 插件
+
+**〔上一版的假设是错的〕** 我默认"要给 Node 写原生模块"，于是开始纠结 C++ 还是 Rust 的 N-API 绑定。
+
+查了三个项目的实际做法：**沙箱是独立可执行文件，不是 in-process 插件。**
+
+| 证据 | 内容 |
+|---|---|
+| `codex-rs/linux-sandbox/src/main.rs` | 只有 3 行：`fn main() -> ! { codex_linux_sandbox::run_main() }` |
+| `codex-rs/linux-sandbox/Cargo.toml` | 有 `[[bin]] name = "codex-linux-sandbox"` |
+| `codex-rs/windows-sandbox-rs/Cargo.toml` | 同样有 `[[bin]]` |
+| `codex-rs/apply-patch/src/standalone_executable.rs` | 连补丁工具都是独立 exe |
+
+**所以架构是：**
+
+```text
+Node (jlc serve)
+  └─ spawn  →  jlc-sandbox.exe  --policy policy.json -- <real command>
+                 │
+                 ├─ 创建受限令牌
+                 ├─ 设置 ACL
+                 └─ CreateProcessAsUser(真实命令)
+```
+
+**〔这个纠正改变了什么〕**
+
+| | N-API 插件（上一版的假设） | 独立 exe（实际做法） |
+|---|---|---|
+| ABI 耦合 | 有（Node 升级要重编译） | **无**（只是 argv + 退出码） |
+| 调试 | 难（崩在 Node 里） | **独立可跑、可测** |
+| 崩溃影响 | **拖垮 Node 主进程** | 只影响这次命令 |
+| 语言选择 | 必须能产 N-API | **任何语言** |
+
+**结论：语言选择的问题从"哪个能写 N-API"变成"哪个能写出好的独立 exe"——这简单得多。**
+
+**〔语言选型见 [`sandbox-language-choice.md`](./sandbox-language-choice.md)，已实测：Rust 跑通。〕**
+
 ### Codex：一个抽象 + 三套平台后端
 
 ```text
@@ -58,8 +95,8 @@ sandboxing/            ← 抽象层（SandboxManager、SandboxType）
 |---|---|
 | 需要的 API | `CreateRestrictedToken`、`SetEntriesInAclW`、`SetNamedSecurityInfoW` — 全是标准 Win32，**不需要驱动** |
 | 需要管理员吗 | **不需要**（WRITE_RESTRICTED 令牌模式） |
-| 本机前置条件 | MSVC 已装（`C:\Program Files\Microsoft Visual Studio`）、Node 22 支持 N-API |
-| 代价 | 要写一个 **N-API 原生模块**（C++ 或 Rust），约 **400~800 行** |
+| 本机前置条件 | **rustc 1.95 已装**（实测可编译）；MSVC 14.44 也已装 |
+| 代价 | 写一个**独立 exe**（Rust），约 **500 行**——**不是 N-API 插件** |
 
 **〔可实现的最小版本〕**
 
@@ -109,7 +146,7 @@ sandboxing/            ← 抽象层（SandboxManager、SandboxType）
 
 ```text
 覆盖：Windows（主力平台）
-成本：约 400~800 行原生代码 + N-API 绑定
+成本：约 500 行 Rust（独立 exe，无 N-API 绑定）
 收益：真正的 OS 级写保护
 ```
 
@@ -119,7 +156,7 @@ sandboxing/            ← 抽象层（SandboxManager、SandboxType）
 
 ```text
 覆盖：两个平台
-成本：方案 A + 约 200 行 Linux 绑定（libc 直调，无需原生模块）
+成本：方案 A + 约 200 行 Linux 分支（同一份 Rust 代码）
 收益：跨平台一致
 ```
 
@@ -173,7 +210,7 @@ sandboxing/            ← 抽象层（SandboxManager、SandboxType）
 
 | 代价 | 说明 |
 |---|---|
-| **引入原生模块** | 破了 D2 的"零依赖"——但这是**自己写**的原生模块，不是第三方依赖。供应链风险仍是零 |
+| **引入独立 exe** | 破了 D2 的"Node 零依赖"——但沙箱是独立二进制，**不进 Node 的依赖树**；Node 侧仍零依赖。供应链风险仍是零（自己写 + 微软官方 crate） |
 | **构建复杂度** | 用户装的时候要编译，或者我们预编译多平台二进制 |
 | **平台差异** | Windows 用令牌，Linux 用 Landlock，macOS 用 Seatbelt——三套实现行为不完全一致 |
 | **调试变难** | 沙箱内的失败可能是权限问题，错误信息不如我们自己的清晰 |
