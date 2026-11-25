@@ -21,3 +21,6 @@ test-results/
 check-*.png
 *-check.png
 slider-settings-check.png
+
+# 本地工具产物（不是项目的一部分）
+.workbuddy/

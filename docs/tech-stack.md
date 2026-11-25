@@ -21,7 +21,7 @@
 3. [决策总览](#3-决策总览)
 4. [逐条决策](#4-逐条决策)
 5. [还没定的](#5-还没定的)
-6. [参考项目的技术选择对照](#6-参考项目的技术选择对照)
+6. [四个项目的设计对比（取长补短）](#6-四个项目的设计对比取长补短)
 
 ---
 
@@ -102,6 +102,11 @@ local/          10 个源文件，零外部依赖（只用 node:* 内置）
 | D13 | 包管理 | **pnpm** | ✅ 已定 |
 | D14 | 桌面壳的具体方案 | Tauri v2 vs 自建 webview | ⚠️ 待定 |
 | D15 | 分发/自动更新 | — | ⚠️ 待定 |
+| D16 | 文件写入 | **只走结构化补丁 `apply_patch`**，无 `write_file` | ✅ 新定 |
+| D17 | 上下文预算 | **`Retention` 三态**（Required / Historical / Optional），百分比只作初始分配 | ✅ 新定 |
+| D18 | 任务板隔离 | **可选 worktree**，默认 none | ✅ 新定 |
+| D19 | 生命周期钩子 | **4 个事件 + 脚本**（pre_tool / post_tool / session_start / turn_end） | ✅ 新定 |
+| D20 | 压缩后 | **重放 Required 段**（配合 `shadowedSeqs`） | ✅ 新定 |
 
 ---
 
@@ -355,6 +360,144 @@ POST /embeddings              （暂不需要，见 D11）
 
 **（这一条还没定，见 §5）**
 
+
+### D16 文件写入：只走结构化补丁（`apply_patch`）
+
+**证据：** codex 与 easyCode 的 `apply-patch` crate（`lib.rs` 1582 行 + `parser.rs` 623 行 + `seek_sequence.rs` 152 行）；Claude Code 用 `Edit`/`Write` 工具 + `PreToolUse` 拦截。
+
+**为什么：**
+
+| 如果 agent 直接写文件 | 走补丁 |
+|---|---|
+| 无法审查改了哪几行 | 补丁本身就是 diff，可读 |
+| 无"改之前"状态 | 反向补丁可回滚 |
+| 两人改同文件互相覆盖 | 补丁带上下文定位，冲突可检测 |
+| 写完才知道错 | 应用前可校验 |
+
+**具体做法：**
+
+```text
+工具集里没有 write_file。
+唯一的写入入口是 apply_patch(path, hunks)。
+```
+
+补丁格式沿用 unified diff 风格 + 上下文锚点；定位算法处理"上下文漂移"（原文件已经变了，但按附近几行仍能定位）。
+
+**放弃了什么：** 模型要生成补丁而不是整段内容。**对长文件这是优势（省 token），对新建文件是负担**——所以新建文件允许 `apply_patch` 的 "add file" 形式，仍然是补丁。
+
+**什么时候改：** 不会改。这是写入的基础方式，改等于推翻整个审计模型。
+
+---
+
+### D17 上下文预算：`Retention` 三态，不是百分比
+
+**证据：** easyCode `guardian-context` 的 `enforcement.rs`：
+
+```rust
+enum Retention {
+    Required,                  // 绝不驱逐
+    Historical,                // 同优先级里老的先走
+    Optional(BudgetPriority),  // 按优先级
+}
+```
+
+而我们原来只有百分比（指针 ≤8%、摘要 ≤15%…）。
+
+**为什么百分比不够：** 它只能回答"给多少"，不能回答"不够时先砍谁"。且数字是拍脑袋的，换模型就该变。
+
+**具体做法：**
+
+```text
+每段内容带 Retention：
+  Required           —— 系统约束、工具清单、被 @ 的那条
+  Historical         —— 对话历史
+  Optional(priority) —— 摘要、记忆索引、背景资料
+
+驱逐顺序：Optional(low) → Optional(mid) → Historical → 绝不驱逐 Required
+```
+
+**放弃了什么：** 百分比作为"初始分配"仍保留，但**不再是裁剪依据**。多了一个字段要维护。
+
+**什么时候改：** 不会改，除非换成完全不同的上下文模型。
+
+---
+
+### D18 任务板支持 worktree 隔离
+
+**证据：** easyCode `worktree` crate（`lib.rs` 380 行 + `git.rs` 213 行）；DSH 只有 `writeScopes` 提示。
+
+**为什么：** 我们 §9.8.4 说"冲突靠 CAS + 说话协商"。但**协商解决不了文件级冲突**——两个 agent 都改了同一行，话说完还是得合并。
+
+**具体做法：**
+
+```text
+任务认领时可选：
+  isolation: none       —— 直接改（默认，快）
+  isolation: worktree   —— 分配独立 git worktree，完成后合并
+```
+
+worktree 要带 `keep_count` 自动清理（easyCode 默认 15 个）。
+
+**放弃了什么：** worktree 有磁盘与 git 操作成本。所以**默认仍是 none**，只在检测到写范围重叠时建议升级。
+
+**什么时候改：** 如果 worktree 的原生 `git worktree` 在 Windows 上表现不佳，改为整目录复制。
+
+---
+
+### D19 生命周期钩子：4 个事件 + 脚本
+
+**证据：** Claude Code 有 14+ 事件、四种 hook 类型（`command` / `prompt` / `agent` / `http`），且 `deny` 在任何权限模式下都生效。
+
+**为什么只做 4 个：** Claude Code 的 14 个事件覆盖 IDE 集成、配置变更、配额恢复等场景；我们是新应用，**先做"能拦、能记、能注入"三件事**。
+
+**具体做法：**
+
+```text
+pre_tool       工具执行前，可拦（禁区在这里）
+post_tool      执行后（格式化、记录）
+session_start  会话开始（注入指针）
+turn_end       turn 结束（触发巩固检查）
+```
+
+配套两条 Claude Code 的细节：
+
+| 机制 | 为什么抄 |
+|---|---|
+| `Stop` hook 阻断上限 8 次 + `stop_hook_active` 标志 | 防 hook 无限循环（真实的坑） |
+| `onFailure: block` 可配置 | 默认不阻断；关键 hook 才阻断 |
+
+**放弃了什么：** `prompt` / `agent` 类型 hook（要额外模型调用）。
+
+**什么时候改：** 需要"用模型判断要不要拦"时加 `prompt` 类型。
+
+---
+
+### D20 压缩后重放 Required 段
+
+**证据：** Claude Code 的 `SessionStart(compact)` hook 允许压缩后重新注入关键上下文；DSH 的 `shadowedSeqs` 保证原文可回读。
+
+**为什么两个都要：**
+
+| 机制 | 解决什么 |
+|---|---|
+| `shadowedSeqs` | 「想找回原文」 |
+| 压缩后重放 Required | 「不用找回也知道关键约束」 |
+
+**具体做法：**
+
+```text
+压缩完成后：
+  1. 生成摘要（遮蔽 shadowedSeqs）
+  2. 立即重放所有 Retention::Required 的内容
+  3. 记录本次重放了哪些
+```
+
+**放弃了什么：** 压缩后上下文会比"纯摘要"大一些。这是**有意为之**——省 token 不如保证不丢约束。
+
+**什么时候改：** 不会改。
+
+---
+
 ---
 
 ## 5. 还没定的
@@ -406,31 +549,259 @@ POST /embeddings              （暂不需要，见 D11）
 
 ---
 
-## 6. 参考项目的技术选择对照
+## 6. 四个项目的设计对比（取长补短）
 
-| 维度 | DSH | Codex | EasyCode | Claude Code | **我们** |
-|---|---|---|---|---|---|
-| 语言 | TypeScript | Rust | Rust | TypeScript | **TypeScript** |
-| Node | 24+ | — | — | — | **22.17** |
-| 包管理 | pnpm | pnpm(工具) | pnpm(工具) | — | **pnpm** |
-| 构建 | tsdown + tsc | cargo + bazel | cargo + bazel | — | **tsc** |
-| 测试 | vitest | cargo test | cargo test | — | **node:test** |
-| Lint | oxlint | clippy | clippy | — | **无**（暂不做） |
-| schema | zod | serde | serde | — | **手写** |
-| 存储 | json / sqlite 双后端 | SQLite(sqlx) | SQLite(sqlx) | 文件 | **文件**（sqlite 预留） |
-| 会话日志 | JSONL + zstd | JSONL | JSONL | JSONL | **ndjson** |
-| 桌面 | Electron | — | — | — | **Tauri（待定）** |
-| 插件体系 | cordis | — | — | — | **无** |
+**〔先纠正上一版的错误〕** 上一版只比了**语言和库**（TS vs Rust、zod vs 手写），那是在比"用什么写"，不是比"怎么写"。真正该比的是**架构做法**。
 
-**〔三处我们刻意与参考项目不同〕**
+下面八个维度，每个都说明：**四个项目怎么做 → 谁的做法最好 → 我们取谁、怎么改**。
 
-| 差异 | 为什么 |
+---
+
+### 6.1 会话日志
+
+| 项目 | 做法 |
 |---|---|
-| **不用 zod** | 零依赖是硬约束；手写校验的错误信息更友好 |
-| **不用 vitest** | 本项目测试不需要快照/覆盖率；`node:test` 更快更轻 |
-| **Node 22 而非 24** | 本机环境；D2 的零依赖策略让版本差异影响变小（不用新语法） |
+| 全部四个 | **append-only JSONL/ndjson**，无一例外 |
 
-**〔一处必须注意的版本风险〕** DSH 要求 Node 24+，可能用了 24 才有的 API。**我们不能照抄它的代码**——只能照抄设计。这也是为什么本文档反复强调"抄模式不抄实现"。
+**取：全部一致，无争议。** 已实现。
+
+---
+
+### 6.2 权限：正交旋钮 vs 分级阶梯 ★
+
+| 项目 | 做法 |
+|---|---|
+| **DSH** | **两个正交 knob**：`sandbox/mode`（read-only / workspace-write / danger-full-access）× `approval/policy`（ask / never）；再用 `permission-presets` 把两者**捆绑成具名预设**给人选 |
+| **codex / easyCode** | **`execpolicy` 策略语言**（Starlark）：`prefix_rule(pattern, decision, justification, match, not_match)`，decision = `allow / prompt / forbidden` |
+| **Claude Code** | `permissions.deny` 规则 + hook 返回 `deny`，**在任何权限模式下都生效**（连 `bypassPermissions` 也绕不过） |
+
+**〔我们原来怎么做的〕** 五级阶梯 `READ_ONLY → WRITE_ASK → WRITE_AUTO → FULL_FS_READ → FULL_FS_WRITE`。**问题：这是一维阶梯，把两件正交的事压成一条线。**
+
+**取长补短：**
+
+| 抄谁 | 什么 | 改成什么 |
+|---|---|---|
+| **DSH** | 两旋钮正交 | 拆成 `read_scope`（workspace / fs）× `approval`（auto / ask / never） |
+| **DSH** | 预设捆绑 | 保留 `READ_ONLY / WRITE_ASK / WRITE_AUTO` 作为**预设名**，底下是两个旋钮 |
+| **codex** | 策略即数据 | 禁区 #1（读未授权）用**规则表**表达，不用 if |
+| **codex** | 三态决策 | `allow / prompt / forbidden`，不是布尔 |
+| **codex** | `match` / `not_match` | 每条策略带**加载时校验的例子**（等于策略自带单元测试） |
+| **Claude Code** | `deny` 不可绕过 | 禁区级别的 deny **优先级高于任何权限模式** |
+| **DSH** | fail-closed | 审批结果 `unavailable` → **拒绝**，不是放行 |
+
+**〔为什么这是改进〕** 一维阶梯无法表达"只读 + 免审批"这种组合——而这恰恰是最常见的场景（看架构不用问）。
+
+---
+
+### 6.3 文件修改：结构化补丁 ★★
+
+| 项目 | 做法 |
+|---|---|
+| **codex / easyCode** | **`apply-patch`**：agent 提交补丁（unified diff 风格 + 上下文定位），由 `ExecutorFileSystem` 在**沙箱上下文**里校验后应用 |
+| **Claude Code** | `Edit` / `Write` 工具，`PreToolUse` hook 可拦截 |
+| **我们原来** | **完全没设计这一层**——假设 agent 直接写文件 |
+
+**这是我们设计里最大的空洞。** 直接写文件的问题：
+
+```text
+❌ 无法审查（不知道它改了哪几行）
+❌ 无法回滚（没有"改之前"）
+❌ 无法并发（两个人改同一文件互相覆盖）
+❌ 无法校验（写完才知道错）
+```
+
+**取长补短：**
+
+| 抄谁 | 什么 |
+|---|---|
+| **codex** | **补丁是唯一的写入方式**：`apply_patch(path, hunks)`，不是 `write_file(path, content)` |
+| **codex** | 补丁有自己的**解析器 + 定位算法**（`seek_sequence` 处理上下文漂移） |
+| **codex** | 应用前在**受控文件系统**里校验 |
+| **Claude Code** | 应用前后各一个 hook 点（`PreToolUse` / `PostToolUse`） |
+
+**〔改成什么〕** 我们的工具集里应该是：
+
+```text
+read_file / grep / list      读
+apply_patch                  写（唯一写入口）
+run_command                  执行
+```
+
+**没有 `write_file`。** 所有修改都走补丁——可审查、可回滚、可并发。
+
+---
+
+### 6.4 生命周期钩子 ★
+
+| 项目 | 做法 |
+|---|---|
+| **Claude Code** | **14+ 事件**（`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionEnd` / `ConfigChange` / `FileChanged`…），**四种类型**：`command`（shell）/ `prompt`（一次模型判断）/ `agent`（子代理验证）/ `http`（外部服务） |
+| **DSH** | `cordis` 插件体系（依赖注入 + 事件总线） |
+| **我们原来** | 只有 7 条写死的检查 |
+
+**取长补短：**
+
+| 抄谁 | 什么 |
+|---|---|
+| **Claude Code** | **事件点 + 脚本钩子**的形式 |
+| **Claude Code** | `Stop` hook 有**阻断次数上限**（8 次），防无限循环；带 `stop_hook_active` 标志位 |
+| **Claude Code** | hook 失败可以**配置为阻断**（`onFailure: "block"`），默认不阻断 |
+| **不抄** | `prompt` / `agent` 类型的 hook（要额外模型调用，我们暂不需要） |
+
+**〔改成什么〕** 先只做 **4 个事件**，够用且不做重：
+
+```text
+pre_tool      执行工具前（可拦，禁区在这里）
+post_tool     执行后（格式化、记录）
+session_start 会话开始（注入指针）
+turn_end      turn 结束（触发巩固检查）
+```
+
+**〔为什么只做 4 个〕** Claude Code 的 14 个事件是因为它要覆盖 IDE 集成、配置变更、文件监听、配额恢复等场景。我们是个新应用，**先把"能拦、能记、能注入"三件事做对**，其余等真需要再加。
+
+---
+
+### 6.5 上下文预算：百分比 vs 保留策略 ★★
+
+| 项目 | 做法 |
+|---|---|
+| **easyCode** | `guardian-context`：每段内容带 **`Retention` 三态**——`Required`（绝不驱逐）/ `Historical`（老先驱逐）/ `Optional(BudgetPriority)`（按优先级）；`BudgetPriority` 是 `Ord` 枚举（ToolDescription / Commentary / Tool / Image） |
+| **我们原来** | **百分比预算**：指针 ≤8%、摘要 ≤15%、近 N 条 ≤50%、被 @ 的 ≤20% |
+
+**〔为什么百分比不够〕** 因为百分比只能回答"给多少"，不能回答"**不够时先砍谁**"。而且 8% 和 15% 是拍脑袋的数字，换个模型就该变。
+
+**取长补短：**
+
+```text
+每段内容标注：Retention
+  Required              —— 绝不驱逐（被 @ 的那条、系统约束、工具清单）
+  Historical            —— 同优先级里老的先驱逐（对话历史）
+  Optional(priority)    —— 按优先级驱逐（摘要、背景资料、记忆索引）
+```
+
+**〔改成什么〕** 保留百分比作为**初始分配**，但补上**驱逐顺序**：
+
+```text
+超出预算时按此顺序驱逐：
+  1. Optional(low)   —— 记忆索引的次要条目
+  2. Optional(mid)   —— 摘要
+  3. Historical      —— 最老的对话
+  4. 绝不驱逐 Required
+```
+
+**〔为什么这是关键改进〕** 它把"预算不够怎么办"从**隐式行为**变成**显式规则**。我们 §5.2 现在只说"先砍近 N 条保住被 @ 的"——那就是个粗糙版的 Retention，但只针对一个特例。
+
+---
+
+### 6.6 压缩后如何不丢关键信息 ★
+
+| 项目 | 做法 |
+|---|---|
+| **Claude Code** | 压缩后触发 `SessionStart(compact)` hook，**允许把关键上下文重新注入**（脚本 stdout 直接进上下文） |
+| **DSH** | 压缩记 `shadowedSeqs`，原文留在日志里，可回读 |
+| **我们** | 有 `shadowedSeqs`（抄 DSH），但**没有"压缩后重新注入"机制** |
+
+**取长补短：**
+
+| 抄谁 | 什么 |
+|---|---|
+| **DSH** | `shadowedSeqs` 权威地址表（已有） |
+| **Claude Code** | **压缩后重放 Required 段**——系统约束、当前任务、被 @ 的那条 |
+
+**〔改成什么〕** 压缩完成后：
+
+```text
+1. 生成摘要（遮蔽 shadowedSeqs）
+2. 立即重放所有 Required 的内容
+3. 记录本次重放了哪些
+```
+
+**〔为什么这个组合最好〕** DSH 保证"原文可取回"，Claude Code 保证"不用取回也知道关键约束"。**两个机制解决的是不同问题，都要有。**
+
+---
+
+### 6.7 并发改同一项目：警告 vs 物理隔离 ★
+
+| 项目 | 做法 |
+|---|---|
+| **DSH** | `writeScopes` 是**提示性路径前缀，不是锁**——重叠只产生警告 |
+| **easyCode** | **`worktree`**：每个会话可分配独立 git worktree（`head_sha` / `source_root` / `keep_count=15` 自动清理） |
+| **我们** | 只有 `writeScopes` 警告（抄 DSH） |
+
+**取长补短：**
+
+| 场景 | 用什么 |
+|---|---|
+| 两个 agent 改**不同文件** | `writeScopes` 警告即可（DSH） |
+| 两个 agent 改**同一文件** | 光警告不够——需要 **worktree 隔离**（easyCode） |
+
+**〔改成什么〕** 任务认领时可选隔离模式：
+
+```text
+isolation: none        —— 直接在原 worktree 改（默认，快）
+isolation: worktree    —— 分配独立 git worktree，完成后 merge 回主干
+```
+
+**〔为什么这是改进〕** 我们 §9.8.4 说"冲突靠 CAS + 说话协商"。但**协商解决不了文件级冲突**——两个 agent 都改了同一行，只能靠 git 合并或物理隔离。**easyCode 的 worktree 是这个问题唯一的工程解。**
+
+---
+
+### 6.8 存储：按域分介质
+
+| 项目 | 做法 |
+|---|---|
+| **DSH** | `json` / `sqlite` **双后端**，按域各自选，不是全局决定 |
+| **codex / easyCode** | `state` crate：`sqlx` + **分域迁移**（`migrations/` / `logs_migrations/` / `memory_migrations/` / `goals_migrations/`） |
+| **我们** | 已抄（按域选介质，先文件） |
+
+**取：无改动。**
+
+---
+
+### 6.9 汇总：八个维度各抄谁
+
+| 维度 | 抄谁 | 为什么是它 |
+|---|---|---|
+| 会话日志 | 全部一致 | 无争议 |
+| **权限模型** | **DSH（正交旋钮）+ codex（策略语言）** | 正交解决表达力，策略语言解决可配置 |
+| **文件修改** | **codex `apply-patch`** | 唯一能做到"可审查 + 可回滚 + 可并发"的方式 |
+| **生命周期钩子** | **Claude Code** | 事件 + 脚本是最小可用的确定性控制 |
+| **上下文预算** | **easyCode `Retention`** | 百分比答不了"先砍谁" |
+| **压缩后重注** | **DSH + Claude Code 组合** | 一个保证可回读，一个保证不丢约束 |
+| **并发改同一文件** | **easyCode `worktree`** | 协商解决不了文件级冲突 |
+| 存储 | DSH + codex 一致 | 按域分介质 |
+
+**〔关键发现〕** 我们原来抄得最多的是 DSH，但**真正缺的是 codex 和 easyCode 的那三块**。
+
+三个最该补的，按重要性：
+
+```text
+1. apply-patch          我们完全没有，而它是最基础的写入方式
+2. Retention 驱逐策略    我们只有粗糙的百分比
+3. worktree 隔离         我们只有警告，解决不了真冲突
+```
+
+---
+
+### 6.10 不抄的
+
+| 项目 | 不抄什么 | 为什么 |
+|---|---|---|
+| DSH | `cordis` 插件框架 | 依赖注入体系，对只有一个产品的我们太重 |
+| DSH | `boot` 子系统（38KB 文档） | 覆盖多宿主启动编排，我们只有一个宿主 |
+| codex/easyCode | `codex-mode` / `ptc-runtime`（JS 运行时沙箱） | 需要内嵌 JS 引擎，成本极高 |
+| codex/easyCode | 平台级沙箱（landlock / Seatbelt / Windows ACL） | 需 Rust + 平台 API；我们用进程内路径校验起步 |
+| Claude Code | `prompt` / `agent` 类型 hook | 要额外模型调用，收益待验证 |
+| Claude Code | 14+ 事件全量 | 新应用先做 4 个 |
+
+**〔关于平台级沙箱这一条要特别说明〕** 我们 `READ_ONLY` 现在只是**路径前缀校验**——不是真沙箱。codex/easyCode 用的是 OS 级（landlock / Seatbelt / Windows ACL 受限令牌），DSH 也有 `sandbox-local` 提供这三种后端。
+
+**我们现在做不到 OS 级隔离**，因为要平台原生代码。**这是已知的安全缺口**，缓解手段：
+- 进程内路径校验 + 出站过滤
+- 不可逆操作强制人工确认（禁区 #4）
+- 不在 `danger-full-access` 下运行不可信内容
+
+**〔什么时候必须补〕** 当允许 agent 在多用户机器上跑，或处理不可信输入（外部文件、网络内容）时。
 
 ---
 
