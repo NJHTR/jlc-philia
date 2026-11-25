@@ -29,8 +29,9 @@
 | [`agent-a2a-design.md`](./agent-a2a-design.md) | Agent | **a2a（跨机）** | 两台机器上的 Agent 怎么对话：发现、授权握手、传输、消息格式、上下文边界、审计 |
 | [`agent-page-paradigm.md`](./agent-page-paradigm.md) | Agent | **paradigm（横向）** | 一个页面怎么把 Agent 接进来：六层结构、PageAdapter、反模式清单 |
 | [`tech-stack.md`](./tech-stack.md) | — | **tech（决策记录）** | 实现前的技术选择：语言、依赖策略、测试、构建、桌面壳、存储介质，每条带证据与代价 |
+| [`sandbox-feasibility.md`](./sandbox-feasibility.md) | — | **security（可行性评估）** | 真沙箱能不能做、每个平台怎么做、代价是什么、哪一层先做 |
 
-## 〔为什么是五份设计 + 一份决策记录〕
+## 〔为什么是五份设计 + 两份工程文档〕
 
 因为它们回答**五个不同层次**的问题，变化频率和复用范围都不同：
 
@@ -48,6 +49,8 @@
 
 **`tech-stack.md` 不是设计文档**，是 ADR 风格的决策记录——它回答"用什么实现"，不回答"系统是什么"。所以单独一类，按决策编号（D1、D2…）追加，每条写证据、代价和"什么时候改"。
 
+**`sandbox-feasibility.md` 是可行性评估**——回答"某件事能不能做、代价多少、先做哪层"。它不是设计（不定义系统是什么），也不是决策（结论是"分层做"而不是"选 A 不选 B"）。
+
 ## 阅读路径
 
 | 你要做什么 | 读哪份 |
@@ -57,6 +60,7 @@
 | **做记忆与睡眠巩固** | [`agent-memory-design.md`](./agent-memory-design.md)，从 §1.6 抽取契约开始 |
 | **做多人 / 多机协作** | [`agent-a2a-design.md`](./agent-a2a-design.md)，从 §2 三条边界开始 |
 | **写代码前定技术栈** | [`tech-stack.md`](./tech-stack.md)，从 §3 决策总览开始 |
+| **评估安全隔离能做到什么程度** | [`sandbox-feasibility.md`](./sandbox-feasibility.md)，先看 §2 逐平台评估 |
 | 接一个新页面 | [`agent-page-paradigm.md`](./agent-page-paradigm.md)，用 §10 的 checklist 过一遍 |
 | 决定数据放哪 | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §12 存储分布 |
 | 想知道"为什么不做某个方案" | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §17 被否决的设计 |

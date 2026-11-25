@@ -107,6 +107,7 @@ local/          10 个源文件，零外部依赖（只用 node:* 内置）
 | D18 | 任务板隔离 | **可选 worktree**，默认 none | ✅ 新定 |
 | D19 | 生命周期钩子 | **4 个事件 + 脚本**（pre_tool / post_tool / session_start / turn_end） | ✅ 新定 |
 | D20 | 压缩后 | **重放 Required 段**（配合 `shadowedSeqs`） | ✅ 新定 |
+| D21 | 真沙箱 | **分层做**：先给 `run_command` 套 Windows 受限令牌（S1） | ✅ 新定 |
 
 ---
 
@@ -498,6 +499,40 @@ turn_end       turn 结束（触发巩固检查）
 
 ---
 
+### D21 真沙箱：分层做，先给 `run_command` 套受限令牌
+
+**证据：** codex `windows-sandbox-rs` 的 `token.rs`（480 行）用 `CreateRestrictedToken(WRITE_RESTRICTED | LUA_TOKEN | DISABLE_MAX_PRIVILEGE)` + `acl.rs` 的 `SetEntriesInAclW(DENY_ACCESS)`；`linux-sandbox/src/landlock.rs` 用 Landlock。**不需要管理员权限**。
+
+**为什么必须做：** 我们现在的 `READ_ONLY` 只是**进程内路径校验**。而 agent 有 `run_command` 工具——它可以跑 `echo x > C:\Windows\test.txt` **绕过所有校验**。
+
+| | 现在 | 受限令牌后 |
+|---|---|---|
+| 走我们的工具写文件 | ✅ 拦得住 | ✅ 拦得住 |
+| 用 `run_command` 直接写 | ❌ **拦不住** | ✅ OS 拒绝 |
+| 调外部程序写 | ❌ **拦不住** | ✅ OS 拒绝 |
+
+**具体做法：** 见 [`sandbox-feasibility.md`](./sandbox-feasibility.md)。分层：
+
+```text
+S1  Windows 受限令牌套 run_command   ← 先做这个
+S2  deny-write ACE（工作区外只读）
+S3  违规事件上报
+S4  Linux Landlock
+S5  网络过滤（WFP / netns）
+```
+
+**放弃了什么（三样，都要诚实接受）：**
+
+| 代价 | 说明 |
+|---|---|
+| **引入原生模块** | 破 D2"零依赖"——但这是**自己写**的，非第三方，供应链风险仍为零 |
+| **构建复杂度** | 要编译，或预编译多平台二进制 |
+| **unelevated 只能防写不能防读** | `read_scope: workspace` **不是安全边界**，只是工具层便利约束 |
+
+**〔第三条最重要〕** 它意味着我们必须诚实修改文档：不能宣称"只读工作区"是隔离的——**agent 仍能读全盘**（用 `run_command` 跑 `type C:\Users\...\.ssh\id_rsa`）。
+
+**什么时候改：** S1 做完后评估 S2-S5。**不需要一次做到 Codex 那样（约 1 万行）。**
+
 ---
 
 ## 5. 还没定的
@@ -790,18 +825,30 @@ isolation: worktree    —— 分配独立 git worktree，完成后 merge 回主
 | DSH | `cordis` 插件框架 | 依赖注入体系，对只有一个产品的我们太重 |
 | DSH | `boot` 子系统（38KB 文档） | 覆盖多宿主启动编排，我们只有一个宿主 |
 | codex/easyCode | `codex-mode` / `ptc-runtime`（JS 运行时沙箱） | 需要内嵌 JS 引擎，成本极高 |
-| codex/easyCode | 平台级沙箱（landlock / Seatbelt / Windows ACL） | 需 Rust + 平台 API；我们用进程内路径校验起步 |
+| codex/easyCode | 平台级沙箱（landlock / Seatbelt / Windows ACL） | **可做，见 D21 与 [`sandbox-feasibility.md`](./sandbox-feasibility.md)** |
 | Claude Code | `prompt` / `agent` 类型 hook | 要额外模型调用，收益待验证 |
 | Claude Code | 14+ 事件全量 | 新应用先做 4 个 |
 
-**〔关于平台级沙箱这一条要特别说明〕** 我们 `READ_ONLY` 现在只是**路径前缀校验**——不是真沙箱。codex/easyCode 用的是 OS 级（landlock / Seatbelt / Windows ACL 受限令牌），DSH 也有 `sandbox-local` 提供这三种后端。
+**〔关于平台级沙箱：上一版结论有误，已纠正〕**
 
-**我们现在做不到 OS 级隔离**，因为要平台原生代码。**这是已知的安全缺口**，缓解手段：
-- 进程内路径校验 + 出站过滤
-- 不可逆操作强制人工确认（禁区 #4）
-- 不在 `danger-full-access` 下运行不可信内容
+上一版写"**我们现在做不到 OS 级隔离**，因为要平台原生代码"——**这句话不准确**。
 
-**〔什么时候必须补〕** 当允许 agent 在多用户机器上跑，或处理不可信输入（外部文件、网络内容）时。
+正确结论：**能做**，而且 Windows 上比想象中容易。详见 [`sandbox-feasibility.md`](./sandbox-feasibility.md)。
+
+| 平台 | 机制 | 需要管理员 | 规模 |
+|---|---|---|---|
+| **Windows** | `CreateRestrictedToken` + ACL deny ACE | **不需要** | 约 400~800 行 |
+| **Linux** | Landlock（无需 root）或 bubblewrap | 不需要 | 约 200 行绑定 |
+| **macOS** | Seatbelt（私有 API） | 需 entitlement | 约 700 行 |
+
+**〔最重要的两个发现〕**
+
+1. **Windows 受限令牌不需要管理员权限**——`WRITE_RESTRICTED | LUA_TOKEN | DISABLE_MAX_PRIVILEGE` 三个 flag 就够了。
+2. **但 unelevated 只能防写不能防读**——所以 `read_scope: workspace` **不是安全边界**，只是工具层的便利约束。这一点必须在文档里诚实写明。
+
+**〔当前真正的缺口〕** 不是"没有沙箱"，而是 **`run_command` 完全不受限**——agent 可以直接跑 `echo x > C:\Windows\test.txt`，绕过我们所有的路径校验。
+
+**所以第一件事是给 `run_command` 套受限令牌（S1），不是做完整沙箱。**
 
 ---
 
