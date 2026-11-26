@@ -22,11 +22,14 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const repo = process.argv[2];
-if (!repo) {
+const repoArg = process.argv[2];
+if (!repoArg) {
   console.error('用法: node b1.cjs <repoPath>');
   process.exit(1);
 }
+// 必须解析成绝对路径：下面用 require() 加载编译产物，
+// 相对路径会被当成"相对于本脚本"解析，导致模块找不到。
+const repo = path.resolve(repoArg);
 
 const fail = [];
 const ok = [];

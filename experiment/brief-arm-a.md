@@ -30,6 +30,7 @@
 - 覆盖边界：空输入、非法输入、重复调用等
 - 涉及文件系统的测试用 fs.mkdtemp 建临时目录，测完清理
 - 用 node:test + node:assert/strict，风格参考现有的 local/test/message.test.ts
+- 每个用例用顶层 `test(...)` 声明，不要用 `describe` / `it`（验收按 `test(` 计数）
 - 不要修改现有测试；现有 56 个测试必须继续通过
 - 如果发现源码有真 bug，修掉并在注释里说明
 
@@ -56,6 +57,7 @@
   *** End Patch
 
 行前缀含义：空格=上下文行，-=删除行，+=新增行，@@ =可选锚点。
+没有 @@ 行时，*** Update File: 之后的第一个内容行隐式开启一个 anchor=null 的 hunk。
 
 返回结构：
   PatchHunk {
@@ -74,7 +76,8 @@
 在文件内容里找到这个 hunk 该应用的位置：
 - 有 anchor：先找包含 anchor 的那一行，再从那行向后匹配 context+removed 序列
 - 无 anchor：从文件开头顺序扫描，找第一处匹配 context+removed 序列的位置
-- 匹配成功返回该位置的行号（0-based），失败返回 null
+- 匹配成功返回匹配到的**第一行**（context 首行）的行号（0-based），不是 anchor 所在行；失败返回 null
+- 行与行比较时**忽略行首尾空白**（补丁里的上下文行剥掉一个空格前缀后不带缩进，而文件里同一行通常有缩进）
 
 错误处理：解析失败抛 Error，message 必须包含下列关键字之一：
 - 没有 *** Begin Patch 开头 -> message 含 "Begin Patch"
@@ -89,7 +92,7 @@
 - 导出 PatchHunk 和 ParsedPatch 两个类型
 - 现有 56 个测试必须继续通过
 
-验收：pnpm local:test 全绿，且 8 个用例（解析 4 个、定位 3 个、畸形输入 5 种分别抛错）
+验收：pnpm local:test 全绿；另有验收脚本编译后直接 require 编译产物跑 8 个用例（解析 4 个、定位 3 个、畸形输入 1 组共 5 种分别抛错），脚本自带用例，不需要另写测试文件
 
 ===== 完成后 =====
 
