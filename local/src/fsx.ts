@@ -23,19 +23,55 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-/** 原子替换文件内容。先写同目录临时文件，再 rename 覆盖。 */
+/**
+ * 临时文件名的进程内序号。
+ *
+ * **修复的 bug**：原先临时名只用 `${pid}-${Date.now()}`，同一毫秒内并发写同一路径
+ * 会生成**相同**的临时文件名 —— 两个写者互相覆盖同一个临时文件，先 rename的一方把
+ * 它移走后，后 rename 的一方拿到 ENOENT。实测 50 个并发写有 42 个失败。
+ *
+ * `writeFileAtomic` 是对外暴露的原语，`identity.writeSelf` 就直接并发调用它（无锁），
+ * 所以这里必须自己保证唯一，不能指望调用方串行。
+ */
+let tmpSeq = 0;
+
+/** rename 遇到瞬时占用时的重试次数。 */
+const RENAME_ATTEMPTS = 6;
+
+/**
+ * 原子替换文件内容。先写同目录临时文件，再 rename 覆盖。
+ *
+ * Windows 上并发 rename 到同一目标会短暂报 EPERM/EBUSY（目标仍被另一个 rename 的
+ * 句柄占着）。这是平台行为，不是数据问题，退避重试即可；ENOENT 之类的真错误立即抛。
+ */
 export async function writeFileAtomic(
   filePath: string,
   content: string,
 ): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  tmpSeq += 1;
+  const unique = `${process.pid}-${Date.now()}-${tmpSeq}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = `${filePath}.tmp-${unique}`;
   await writeFile(tmp, content, 'utf8');
   try {
-    await rename(tmp, filePath);
+    await renameWithRetry(tmp, filePath);
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
+  }
+}
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const transient =
+        isErrnoCode(error, 'EPERM') || isErrnoCode(error, 'EBUSY') || isErrnoCode(error, 'EACCES');
+      if (!transient || attempt >= RENAME_ATTEMPTS) throw error;
+      await sleep(attempt * 2);
+    }
   }
 }
 
