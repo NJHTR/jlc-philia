@@ -18,3 +18,4 @@ export * from './serve.js';
 export * from './patch.js';
 export * from './taskboard.js';
 export * from './turn.js';
+export * from './wake.js';

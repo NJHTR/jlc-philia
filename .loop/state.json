@@ -1,50 +1,43 @@
 {
   "goal": "G1–G4 最小可用：唤醒→说话、任务板抢占、补丁写入、上下文不溢出",
-  "iteration": 3,
+  "iteration": 4,
   "currentTask": null,
-  "completed": ["patch", "R0", "R2"],
+  "completed": ["patch", "R0", "R2", "R1"],
   "history": [
     {
-      "n": 1,
-      "task": "patch",
-      "title": "patch.ts 解析 + 定位",
-      "outcome": "PASS",
-      "strategy": "PRE_ACCEPT",
+      "n": 1, "task": "patch", "title": "patch.ts 解析 + 定位",
+      "outcome": "PASS", "strategy": "PRE_ACCEPT",
       "note": "先发现验收脚本还在用旧的三数组结构，与设计（保序单数组）矛盾。按协议先修验收，再写实现。",
-      "testsBefore": 60,
-      "testsAfter": 72,
-      "accept": "node experiment/accept/b1.cjs .",
-      "acceptExit": 0,
+      "testsBefore": 60, "testsAfter": 72,
+      "accept": "node experiment/accept/b1.cjs .", "acceptExit": 0,
       "approach": "手写状态机逐行解析；定位用保序匹配序列（op !== '+'），忽略首尾空白，锚点多处逐个尝试"
     },
     {
-      "n": 2,
-      "task": "R0",
-      "title": "任务板 + 两级 revision + 租约 + 四种参与模式",
-      "outcome": "PASS",
-      "strategy": "FIRST",
+      "n": 2, "task": "R0", "title": "任务板 + 两级 revision + 租约 + 四种参与模式",
+      "outcome": "PASS", "strategy": "FIRST",
       "note": "故意破坏串行化队列验证并发测试真能抓到覆盖 bug：5 个全挂；恢复后重复跑 20 次 0 失败。",
-      "testsBefore": 72,
-      "testsAfter": 94,
-      "accept": "node --test local/dist/test/taskboard.test.js",
-      "acceptExit": 0,
+      "testsBefore": 72, "testsAfter": 94,
+      "accept": "node --test local/dist/test/taskboard.test.js", "acceptExit": 0,
       "approach": "进程内单写者队列串行化读-改-写；boardRevision 每次写 +1 作为跨进程兜底；容量按活跃且租约有效计；续期不改 revision"
     },
     {
-      "n": 3,
-      "task": "R2",
-      "title": "turn 生命周期 + 状态机 + 校验纪律 + 全有或全无",
-      "outcome": "PASS",
-      "strategy": "FIRST",
+      "n": 3, "task": "R2", "title": "turn 生命周期 + 状态机 + 校验纪律 + 全有或全无",
+      "outcome": "PASS", "strategy": "FIRST",
       "note": "三次破坏验证：去掉预检提前返回→零副作用测试挂；交换提交顺序→两条顺序测试挂；去掉 assertNotTerminal→终态测试挂。终态迁移到自身被 canTransition 挡住，故 transition 的终态检查冗余但保留。",
-      "testsBefore": 94,
-      "testsAfter": 125,
-      "accept": "node --test local/dist/test/turn.test.js",
-      "acceptExit": 0,
+      "testsBefore": 94, "testsAfter": 125,
+      "accept": "node --test local/dist/test/turn.test.js", "acceptExit": 0,
       "approach": "预检（零副作用）→ 消息批量提交 → 任务板提交；动作闭集校验形状与权限；标签由动作集确定性派生，运行时不改判"
+    },
+    {
+      "n": 4, "task": "R1", "title": "唤醒：四类来源 + 合并 + 留痕",
+      "outcome": "PASS", "strategy": "FIRST",
+      "note": "写测试时发现真 bug：路由把 memberIds 全当 Agent，导致单聊里给人类成员排唤醒。修法是 ConversationRef 显式带 agentIds。两次破坏验证：退回所有成员→2 条测试挂；去掉合并→2 条测试挂。",
+      "testsBefore": 125, "testsAfter": 149,
+      "accept": "node --test local/dist/test/wake.test.js", "acceptExit": 0,
+      "approach": "Tier0 确定性规则（点名/单聊/任务负责人）+ Tier1 注入式相关度（默认不命中）；每 agent 待唤醒恒 ≤1；MEETION 优先级覆盖；沉默进 WakeLog"
     }
   ],
   "blocked": [],
   "streak": { "fail": 0, "noTestGrowth": 0 },
-  "next": "R1 唤醒（四类来源 + 合并 + 留痕）"
+  "next": "R3 上下文装配（顺序 + Retention 驱逐 + watermark）"
 }
