@@ -1,0 +1,292 @@
+/**
+ * 上下文装配。
+ *
+ * 设计取舍（运行时 §5）：
+ *   · **百分比只决定初始分配，不决定裁剪**。裁剪靠 `Retention` 的显式顺序——
+ *     百分比答不了"不够时先砍谁"，而真实情况几乎总是"不够"。
+ *   · **Required 绝不驱逐**。系统约束、工具清单、被 @ 的那条、当前任务。
+ *     如果 Required 自己就超预算，先压缩，压不动就**拒绝进入 turn**
+ *     （`CONTEXT_TOO_SMALL`）—— 信息不全的 agent 比不动的 agent 更危险。
+ *   · **装配开始时拍一次 watermark**，之后所有读取都用它。
+ *     否则装配过程中新消息进来，模型会看到一个不一致的快照：
+ *     它以为自己看全了，其实漏了最后几条。
+ *   · 只用到窗口的 60%，留 40% 给输出与工具结果。工具返回不可预测，
+ *     `grep` 一次可能吐几百行；把窗口用满的系统第一次工具调用就溢出。
+ */
+
+/**
+ * 组装顺序。越靠前的内容在长上下文里越不容易被稀释（§5.1）。
+ */
+export const KIND_ORDER = [
+  'pointer',
+  'identity',
+  'summary',
+  'recent',
+  'mentioned',
+  'pending',
+  'tools',
+] as const;
+
+export type SegmentKind = (typeof KIND_ORDER)[number];
+
+/** 保留级别。 */
+export type Retention =
+  | { kind: 'Required' }
+  | { kind: 'Historical' }
+  /** `priority` 越大越重要；0 是最低。 */
+  | { kind: 'Optional'; priority: number };
+
+export interface Segment {
+  id: string;
+  kind: SegmentKind;
+  retention: Retention;
+  text: string;
+  /**
+   * 这条内容对应的消息 seq。装配时只保留 `seq <= contextWatermark` 的段——
+   * 大于截止的还没"被看到"，不该进来。
+   */
+  seq?: number;
+  /**
+   * 越大越老。用于 Historical 的"老的先走"，也用于同优先级内的排序。
+   * 不给则视为 0（一样老，按原始顺序）。
+   */
+  age?: number;
+}
+
+export interface AssembleInput {
+  segments: readonly Segment[];
+  /** 模型窗口的 token 数。 */
+  windowTokens: number;
+  /** 用满窗口的比例，默认 0.6。 */
+  budgetRatio?: number;
+  /** token 估算函数，默认 `estimateTokens`。 */
+  estimate?: (text: string) => number;
+  /** 装配开始时拍的可见截止（§5.1）。 */
+  contextWatermark: number;
+  /**
+   * Required 超预算时怎么处理。
+   *   'none'（默认）  → 直接 SKIPPED，不硬塞
+   *   'truncate'      → 按比例截断 Required，并在段上标记
+   */
+  requiredOverflow?: 'none' | 'truncate';
+}
+
+export interface AssembleResult {
+  ok: boolean;
+  /** ok=false 时为 `CONTEXT_TOO_SMALL`。 */
+  reason: 'CONTEXT_TOO_SMALL' | null;
+  /** 保留的段，按组装顺序。 */
+  kept: Segment[];
+  /** 被驱逐的段，按驱逐顺序（先被砍的在前）。 */
+  evicted: Segment[];
+  /** 因 watermark 被排除的段。 */
+  notVisible: Segment[];
+  tokensUsed: number;
+  budget: number;
+  /** Required 占用的 token（压缩后）。 */
+  requiredTokens: number;
+  contextWatermark: number;
+  /** true 表示 Required 被截断过。 */
+  requiredTruncated: boolean;
+}
+
+/**
+ * 粗估 token：CJK 约 1 token/字，ASCII 约 1 token/4 字符。
+ *
+ * 这是**估算**，真实值取决于分词器。调用方可以注入更准的函数——
+ * 但装配只需要一个单调的度量来决定砍谁，不需要精确值。
+ */
+export function estimateTokens(text: string): number {
+  let cjk = 0;
+  let other = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x2e80 && code <= 0x9fff) cjk += 1;
+    else if (code >= 0xf900 && code <= 0xfaff) cjk += 1;
+    else if (code >= 0xff00 && code <= 0xffef) cjk += 1;
+    else other += 1;
+  }
+  return cjk + Math.ceil(other / 4);
+}
+
+function tokensOf(segment: Segment, estimate: (text: string) => number): number {
+  return estimate(segment.text);
+}
+
+/** 驱逐顺序：Optional 低位 → Optional 高位 → Historical。Required 不参与。 */
+function evictionRank(segment: Segment): number {
+  if (segment.retention.kind === 'Optional') return segment.retention.priority;
+  if (segment.retention.kind === 'Historical') return 1_000_000;
+  return Number.POSITIVE_INFINITY;
+}
+
+export function assemble(input: AssembleInput): AssembleResult {
+  const budgetRatio = input.budgetRatio ?? 0.6;
+  const estimate = input.estimate ?? estimateTokens;
+  const budget = Math.floor(input.windowTokens * budgetRatio);
+  const watermark = input.contextWatermark;
+
+  // ① watermark 过滤：还没被看到的段不进来
+  const visible: Segment[] = [];
+  const notVisible: Segment[] = [];
+  for (const seg of input.segments) {
+    if (seg.seq !== undefined && seg.seq > watermark) notVisible.push(seg);
+    else visible.push(seg);
+  }
+
+  // ② 分离 Required 与可驱逐
+  const required = visible.filter((s) => s.retention.kind === 'Required');
+  const evictable = visible.filter((s) => s.retention.kind !== 'Required');
+
+  let requiredTokens = required.reduce((n, s) => n + tokensOf(s, estimate), 0);
+  let keptRequired = required;
+  let requiredTruncated = false;
+
+  // ③ Required 自己就超预算 —— 先压缩，压不动就拒绝
+  if (requiredTokens > budget) {
+    const mode = input.requiredOverflow ?? 'none';
+    if (mode === 'truncate') {
+      keptRequired = truncateToFit(required, budget, estimate);
+      requiredTokens = keptRequired.reduce((n, s) => n + tokensOf(s, estimate), 0);
+      requiredTruncated = true;
+      // 截断后仍放不下（每条至少要 1 token），放弃
+      if (requiredTokens > budget) {
+        return {
+          ok: false,
+          reason: 'CONTEXT_TOO_SMALL',
+          kept: [],
+          evicted: [...evictable],
+          notVisible,
+          tokensUsed: 0,
+          budget,
+          requiredTokens,
+          contextWatermark: watermark,
+          requiredTruncated,
+        };
+      }
+    } else {
+      return {
+        ok: false,
+        reason: 'CONTEXT_TOO_SMALL',
+        kept: [],
+        evicted: [...evictable],
+        notVisible,
+        tokensUsed: 0,
+        budget,
+        requiredTokens,
+        contextWatermark: watermark,
+        requiredTruncated: false,
+      };
+    }
+  }
+
+  // ④ 用剩余预算接纳可驱逐段：优先级高的先进，同级里老的先出局
+  const ordered = [...evictable].sort(compareForAdmission);
+
+  const keptEvictable: Segment[] = [];
+  const evicted: Segment[] = [];
+  let used = requiredTokens;
+
+  for (const seg of ordered) {
+    const t = tokensOf(seg, estimate);
+    if (used + t <= budget) {
+      keptEvictable.push(seg);
+      used += t;
+    } else {
+      evicted.push(seg);
+    }
+  }
+
+  // 驱逐列表按"先被砍的在前"排：优先级低的先，同级老的先
+  evicted.sort(compareForEviction);
+
+  // ⑤ 输出按组装顺序排列
+  const kept = [...keptRequired, ...keptEvictable].sort(compareByKindOrder);
+
+  return {
+    ok: true,
+    reason: null,
+    kept,
+    evicted,
+    notVisible,
+    tokensUsed: used,
+    budget,
+    requiredTokens,
+    contextWatermark: watermark,
+    requiredTruncated,
+  };
+}
+
+/**
+ * 接纳顺序 = **驱逐顺序的逆序**：最不该被砍的先拿预算。
+ *
+ * 这样"装不下就砍"等价于"老的/低优先级的先出局"，与设计一致。
+ * 早期版本写成"新的先拿"，结果预算耗尽时砍掉的反而是最新的那条——
+ * 方向反了，测试抓出来了。
+ */
+function compareForAdmission(a: Segment, b: Segment): number {
+  return -compareForEviction(a, b);
+}
+
+/**
+ * 驱逐顺序（用于报告"先砍谁"）：
+ *   ① Optional 优先级**低**的排前面
+ *   ② 其次是 Historical
+ *   ③ 同一优先级内，**老的排前面**
+ */
+function compareForEviction(a: Segment, b: Segment): number {
+  const ra = evictionRank(a);
+  const rb = evictionRank(b);
+  if (ra !== rb) return ra - rb;
+  return (b.age ?? 0) - (a.age ?? 0);
+}
+
+function compareByKindOrder(a: Segment, b: Segment): number {
+  return KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+}
+
+/** 按比例截断 Required，尽量公平，且每条至少留 1 token。 */
+function truncateToFit(
+  segments: Segment[],
+  budget: number,
+  estimate: (text: string) => number,
+): Segment[] {
+  const total = segments.reduce((n, s) => n + estimate(s.text), 0);
+  if (total <= budget) return segments;
+
+  const ratio = budget / total;
+  return segments.map((s) => {
+    const target = Math.max(1, Math.floor(estimate(s.text) * ratio));
+    return { ...s, text: truncateText(s.text, target, estimate) };
+  });
+}
+
+/** 按 token 目标截断文本，末尾加省略号。 */
+function truncateText(text: string, targetTokens: number, estimate: (t: string) => number): string {
+  if (estimate(text) <= targetTokens) return text;
+  const chars = [...text];
+  let out = '';
+  for (const ch of chars) {
+    const next = out + ch;
+    if (estimate(next) > targetTokens - 1) break;
+    out = next;
+  }
+  return `${out}…`;
+}
+
+/**
+ * 诊断用：把装配结果渲染成可读摘要，供人下钻时看"为什么它没看到那段"。
+ */
+export function explainAssembly(result: AssembleResult): string {
+  const lines = [
+    `预算 ${result.budget} token（Required ${result.requiredTokens}，实用 ${result.tokensUsed}）`,
+    `保留 ${result.kept.length} 段：${result.kept.map((s) => s.id).join(', ') || '（无）'}`,
+    `驱逐 ${result.evicted.length} 段：${result.evicted.map((s) => s.id).join(', ') || '（无）'}`,
+    `不可见 ${result.notVisible.length} 段（seq > ${result.contextWatermark}）：${
+      result.notVisible.map((s) => s.id).join(', ') || '（无）'
+    }`,
+  ];
+  if (!result.ok) lines.push(`结论：拒绝装配（${result.reason ?? '未知'}）`);
+  if (result.requiredTruncated) lines.push('注意：Required 被截断');
+  return lines.join('\n');
+}

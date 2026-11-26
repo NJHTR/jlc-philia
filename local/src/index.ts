@@ -19,3 +19,4 @@ export * from './patch.js';
 export * from './taskboard.js';
 export * from './turn.js';
 export * from './wake.js';
+export * from './assemble.js';
