@@ -32,8 +32,9 @@
 | [`sandbox-feasibility.md`](./sandbox-feasibility.md) | — | **security（可行性）** | 真沙箱能不能做、每个平台怎么做、代价是什么、哪一层先做 |
 | [`sandbox-language-choice.md`](./sandbox-language-choice.md) | — | **security（选型）** | 沙箱用什么语言写：Rust vs C++ vs C#，三条路实测对比 |
 | [`audit-response.md`](./audit-response.md) | — | **review（审计回应）** | 外部审计 9 条指出的问题，逐条核实、修正与改判 |
+| [`experiment-plan.md`](./experiment-plan.md) | — | **experiment（实验方案）** | 单 Agent vs 多 Agent 对照实验：任务集、指标、盲评、预登记判定 |
 
-## 〔为什么是五份设计 + 四份工程/评审文档〕
+## 〔为什么是五份设计 + 五份工程/评审文档〕
 
 因为它们回答**五个不同层次**的问题，变化频率和复用范围都不同：
 
@@ -66,6 +67,7 @@
 | **评估安全隔离能做到什么程度** | [`sandbox-feasibility.md`](./sandbox-feasibility.md)，先看 §2 逐平台评估 |
 | **决定沙箱用什么语言写** | [`sandbox-language-choice.md`](./sandbox-language-choice.md)，先看 §4 结论 |
 | **复查设计有没有自相矛盾** | [`audit-response.md`](./audit-response.md)，看审计怎么找出逻辑死锁 |
+| **验证多 Agent 到底值不值得** | [`experiment-plan.md`](./experiment-plan.md)，先看 §2 鸡生蛋问题与 §5.3 判定标准 |
 | 接一个新页面 | [`agent-page-paradigm.md`](./agent-page-paradigm.md)，用 §10 的 checklist 过一遍 |
 | 决定数据放哪 | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §12 存储分布 |
 | 想知道"为什么不做某个方案" | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §17 被否决的设计 |
