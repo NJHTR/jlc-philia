@@ -17,7 +17,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { writeFileAtomic } from '../src/fsx.js';
+import { writeFileAtomic, withLock, exists } from '../src/fsx.js';
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'jlc-fsx-race-'));
@@ -81,5 +81,53 @@ test('并发写不同路径：互不干扰', async () => {
     for (let i = 0; i < N; i += 1) {
       assert.equal(await readTextFile(join(dir, `f${i}.txt`)), `content-${i}`);
     }
+  });
+});
+
+/**
+ * `withLock` 的并发回归测试。
+ *
+ * **修复的 bug**：`withLock` 抢锁失败时只认 `EEXIST`，其余错误直接抛。
+ * 但 Windows 上 `O_CREAT | O_EXCL` 并发创建锁文件时会偶尔返回 `EPERM` / `EACCES`
+ * 而不是 `EEXIST` —— 那些"没抢到锁"的错误被当成真错误抛出去，
+ * 于是并发场景下随机会失败。
+ *
+ * 实测：30 路并发独占创建同一锁文件，EEXIST 命中 411 次、EPERM 命中 1 次。
+ * 概率低但必现于高频并发，是本文件第一个测试（200 路）压出来的。
+ *
+ * 这条测试同时检查三件事：互斥（maxActive === 1）、不丢更新（counter === N）、
+ * 锁最终被释放。
+ */
+test('withLock 并发时真正互斥，不丢更新，且最终释放锁', async () => {
+  await withTempDir(async (dir) => {
+    const lockPath = join(dir, 'counter.lock');
+    const N = 16;
+    let active = 0;
+    let maxActive = 0;
+    let counter = 0;
+
+    await Promise.all(
+      Array.from({ length: N }, (_, i) =>
+        withLock(
+          lockPath,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            const seen = counter;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            counter = seen + 1;
+            active -= 1;
+            return i;
+          },
+          { timeoutMs: 10_000, pollMs: 5 },
+        ),
+      ),
+    );
+
+    assert.equal(maxActive, 1, '同一时刻只允许一个持锁者');
+    assert.equal(counter, N, '读-改-写不应丢失更新');
+
+    const { exists } = await import('../src/fsx.js');
+    assert.equal(await exists(lockPath), false, '锁应被释放');
   });
 });

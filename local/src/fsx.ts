@@ -132,7 +132,14 @@ export async function withLock<T>(
       }
       break;
     } catch (error) {
-      if (!isErrnoCode(error, 'EEXIST')) throw error;
+      // 锁已被持有 → EEXIST。但 Windows 上 O_CREAT|O_EXCL 并发创建时，
+      // 偶尔返回 EPERM / EACCES 而不是 EEXIST（实测 30 路并发命中 1 次）。
+      // 两者都是"这次没抢到锁"，应该继续轮询；其余错误才真的抛。
+      const contended =
+        isErrnoCode(error, 'EEXIST') ||
+        isErrnoCode(error, 'EPERM') ||
+        isErrnoCode(error, 'EACCES');
+      if (!contended) throw error;
       if (Date.now() >= deadline) {
         throw new Error(
           `无法获取锁 ${lockPath}（超时 ${timeoutMs}ms）。` +
