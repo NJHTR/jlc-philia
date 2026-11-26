@@ -1,13 +1,14 @@
 {
   "goal": "G1–G4 最小可用：唤醒→说话、任务板抢占、补丁写入、上下文不溢出",
-  "iteration": 5,
+  "iteration": 6,
   "currentTask": null,
   "completed": [
     "patch",
     "R0",
     "R2",
     "R1",
-    "R3"
+    "R3",
+    "G"
   ],
   "history": [
     {
@@ -74,6 +75,19 @@
       "accept": "node --test local/dist/test/assemble.test.js",
       "acceptExit": 0,
       "approach": "watermark 先过滤 → 分离 Required/可驱逐 → Required 超预算先压缩后拒绝 → 剩余预算按\"驱逐逆序\"接纳 → 输出按 kind 顺序排"
+    },
+    {
+      "n": 6,
+      "task": "G",
+      "title": "G1–G4 联合验收",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "补了 applyHunks 与 renderDiff（G3 要\"能拿出 diff\"）。修了两个实现缺陷：① 多 hunk 无 @@ 时被合并成一个（正确行为，是我测试构造错）② 锚点不命中时直接返回 null，导致\"上下文明明存在却定位失败\"——已加回退。三条测试自己写错，两条是真 bug。",
+      "testsBefore": 166,
+      "testsAfter": 181,
+      "accept": "node --test local/dist/test/integration.test.js",
+      "acceptExit": 0,
+      "approach": "不调真实模型，决策用桩；G1 消息→唤醒→装配→turn→说话；G2 20路并发认领只有1个赢家；G3 补丁改真实文件并写出 diff；G4 小窗口下 Required 必在与预算不破"
     }
   ],
   "blocked": [],
@@ -81,5 +95,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "G 联合验收（G1–G4）"
+  "next": "目标达成：G1–G4 全部通过（181 tests / 180 pass / 0 fail）。停止。",
+  "goalAchieved": true
 }

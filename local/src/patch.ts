@@ -173,13 +173,20 @@ export function locateHunk(content: string, hunk: PatchHunk): number | null {
 
   if (hunk.anchor === null) return scanFrom(0);
 
-  // 锚点可能多处出现：逐个尝试，任一能接上上下文即命中（容忍上下文漂移）
+  // ① 优先按锚点定位：锚点可能多处出现，逐个尝试，任一能接上上下文即命中
   for (let i = 0; i < lines.length; i += 1) {
     if (!normalize(lines[i] ?? '').includes(hunk.anchor)) continue;
     const at = scanFrom(i);
     if (at !== null) return at;
   }
-  return null;
+
+  // ② 锚点完全没命中时回退到全文扫描。
+  //
+  // 为什么必须回退：锚点是**定位提示**，不是原文必须包含的内容。
+  // 比如锚点写的是函数名，而原文那一行是 `export function foo(` —— 或者
+  // 锚点本身是错的、过期的。只要上下文序列能在原文里唯一匹配，就应该成功。
+  // 早期版本在锚点不命中时直接返回 null，导致"上下文明明存在却定位失败"。
+  return scanFrom(0);
 }
 
 /** 按行切分；末尾换行不算多一行。 */
@@ -192,4 +199,93 @@ function splitLines(text: string): string[] {
 
 function normalize(line: string): string {
   return line.trim();
+}
+
+// ── 应用（G3：改文件必须可审查） ────────────────────
+
+export interface AppliedHunk {
+  hunk: PatchHunk;
+  /** 应用位置（0-based，指向 before 序列首行）。 */
+  atLine: number;
+}
+
+export interface ApplyResult {
+  content: string;
+  applied: AppliedHunk[];
+}
+
+/**
+ * 把一个文件的多个 hunk 应用到内容上。
+ *
+ * 两个关键点：
+ *   ① **从后往前应用**：先应用靠后的 hunk，前面的行号就不会失效。
+ *   ② **重叠检测**：两个 hunk 的替换区间相交时必须报错，而不是让后一个
+ *      覆盖前一个的应用结果——那会产出"看起来成功但内容错乱"的文件。
+ *
+ * 定位失败一律抛错（不是静默跳过）：补丁应用要么全成，要么不做。
+ */
+export function applyHunks(content: string, hunks: readonly PatchHunk[]): ApplyResult {
+  const lines = splitLines(content);
+  const trailingNewline = content.endsWith('\n');
+
+  // ① 全部定位，先不修改
+  const located: AppliedHunk[] = [];
+  const missing: number[] = [];
+  hunks.forEach((hunk, i) => {
+    const at = locateHunk(content, hunk);
+    if (at === null) missing.push(i);
+    else located.push({ hunk, atLine: at });
+  });
+  if (missing.length > 0) {
+    throw new Error(
+      `补丁无法定位：第 ${missing.map((i) => i + 1).join(', ')} 个 hunk 在原文件里找不到匹配`,
+    );
+  }
+
+  // ② 重叠检测
+  const ranges = located.map(({ hunk, atLine }) => ({
+    atLine,
+    end: atLine + hunk.lines.filter((l) => l.op !== '+').length,
+  }));
+  const sortedRanges = [...ranges].sort((a, b) => a.atLine - b.atLine);
+  for (let i = 1; i < sortedRanges.length; i += 1) {
+    const prev = sortedRanges[i - 1];
+    const cur = sortedRanges[i];
+    if (prev && cur && cur.atLine < prev.end) {
+      throw new Error(
+        `补丁区间重叠：[${prev.atLine}, ${prev.end}) 与 [${cur.atLine}, ${cur.end})`,
+      );
+    }
+  }
+
+  // ③ 从后往前应用
+  const next = [...lines];
+  for (const { hunk, atLine } of [...located].sort((a, b) => b.atLine - a.atLine)) {
+    const beforeCount = hunk.lines.filter((l) => l.op !== '+').length;
+    const after = hunk.lines.filter((l) => l.op !== '-').map((l) => l.text);
+    next.splice(atLine, beforeCount, ...after);
+  }
+
+  const joined = next.join('\n');
+  return {
+    content: trailingNewline && joined !== '' ? `${joined}\n` : joined,
+    applied: located,
+  };
+}
+
+/**
+ * 渲染成 unified diff 风格，供人审查。
+ *
+ * 这就是"可审查"的凭据：Agent 改文件之后，人能看到具体改了哪几行，
+ * 而不是只看到"文件变了"。
+ */
+export function renderDiff(hunks: readonly PatchHunk[]): string {
+  const out: string[] = [];
+  for (const hunk of hunks) {
+    out.push(hunk.anchor === null ? '@@' : `@@ ${hunk.anchor} @@`);
+    for (const line of hunk.lines) {
+      out.push(`${line.op}${line.text}`);
+    }
+  }
+  return out.join('\n');
 }

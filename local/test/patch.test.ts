@@ -198,6 +198,38 @@ test('定位：原文变了但上下文还在，仍能定位（容忍漂移）',
   assert.equal(locateHunk(content, h), 3);
 });
 
+test('定位：锚点不命中但上下文唯一时，回退到全文匹配（锚点只是提示）', () => {
+  const content = ['export function foo() {', '  const a = 1;', '}'].join('\n');
+  const h = parsePatch(patch([
+    '*** Begin Patch',
+    '*** Update File: x.ts',
+    '@@ 过期的锚点文本 @@',
+    ' export function foo() {',
+    '-  const a = 1;',
+    '+  const a = 2;',
+    '*** End Patch',
+  ])).files[0]?.hunks[0];
+
+  assert.ok(h);
+  // 锚点 "过期的锚点文本" 在原文里不存在，但上下文序列能唯一匹配 → 应成功
+  assert.equal(locateHunk(content, h), 0);
+});
+
+test('定位：锚点不命中且上下文也不匹配 → null', () => {
+  const content = ['export function foo() {', '  const a = 1;', '}'].join('\n');
+  const h = parsePatch(patch([
+    '*** Begin Patch',
+    '*** Update File: x.ts',
+    '@@ 过期的锚点 @@',
+    '-  const zzz = 999;',
+    '+  const zzz = 1000;',
+    '*** End Patch',
+  ])).files[0]?.hunks[0];
+
+  assert.ok(h);
+  assert.equal(locateHunk(content, h), null);
+});
+
 test('定位：找不到返回 null，不抛错', () => {
   const content = ['nothing', 'here'].join('\n');
   const h = parsePatch(patch([
