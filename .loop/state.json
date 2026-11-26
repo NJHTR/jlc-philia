@@ -1,0 +1,24 @@
+{
+  "goal": "G1–G4 最小可用：唤醒→说话、任务板抢占、补丁写入、上下文不溢出",
+  "iteration": 1,
+  "currentTask": null,
+  "completed": ["patch"],
+  "history": [
+    {
+      "n": 1,
+      "task": "patch",
+      "title": "patch.ts 解析 + 定位",
+      "outcome": "PASS",
+      "strategy": "PRE_ACCEPT",
+      "note": "先发现验收脚本还在用旧的三数组结构，与设计（保序单数组）矛盾。按协议先修验收，再写实现。",
+      "testsBefore": 60,
+      "testsAfter": 72,
+      "accept": "node experiment/accept/b1.cjs .",
+      "acceptExit": 0,
+      "approach": "手写状态机逐行解析；定位用保序匹配序列（op !== '+'），忽略首尾空白，锚点多处逐个尝试"
+    }
+  ],
+  "blocked": [],
+  "streak": { "fail": 0, "noTestGrowth": 0 },
+  "next": "R0 任务板 + boardRevision CAS + 租约"
+}

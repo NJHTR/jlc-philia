@@ -118,9 +118,13 @@ check('1 单文件单 hunk 含 anchor', () => {
   eq(p.files[0].hunks.length, 1, 'hunk 数');
   const h = p.files[0].hunks[0];
   eq(h.anchor, 'function hello', 'anchor');
-  eq(h.context, ['const a = 1;'], 'context');
-  eq(h.removed, ['const b = 2;'], 'removed');
-  eq(h.added, ['const b = 3;', 'const c = 4;'], 'added');
+  // ★ 保序单数组：lines 里 op/text 交替，顺序不能丢（范式 §2.2）
+  eq(h.lines, [
+    { op: ' ', text: 'const a = 1;' },
+    { op: '-', text: 'const b = 2;' },
+    { op: '+', text: 'const b = 3;' },
+    { op: '+', text: 'const c = 4;' },
+  ], 'lines（必须保序）');
   if (typeof h.startLine !== 'number' || h.startLine < 1) throw new Error('startLine 应为 1-based 正整数');
 });
 

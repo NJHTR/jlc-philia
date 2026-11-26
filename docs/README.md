@@ -33,6 +33,7 @@
 | [`sandbox-language-choice.md`](./sandbox-language-choice.md) | — | **security（选型）** | 沙箱用什么语言写：Rust vs C++ vs C#，三条路实测对比 |
 | [`audit-response.md`](./audit-response.md) | — | **review（审计回应）** | 外部审计 9 条指出的问题，逐条核实、修正与改判 |
 | [`experiment-plan.md`](./experiment-plan.md) | — | **experiment（实验方案）** | 单 Agent vs 多 Agent 对照实验：任务集、指标、盲评、预登记判定 |
+| [`dev-loop-protocol.md`](./dev-loop-protocol.md) | — | **process（开发 loop）** | 怎么持续开发直到目标完成：任务依赖顺序、outcome 驱动的动态调整、验收纪律、何时停 |
 
 ## 〔为什么是五份设计 + 五份工程/评审文档〕
 
@@ -70,6 +71,7 @@
 | **验证多 Agent 到底值不值得** | [`experiment-plan.md`](./experiment-plan.md)，先看 §2 鸡生蛋问题与 §5.3 判定标准 |
 | 接一个新页面 | [`agent-page-paradigm.md`](./agent-page-paradigm.md)，用 §10 的 checklist 过一遍 |
 | 决定数据放哪 | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §12 存储分布 |
+| **继续开发（loop 怎么跑）** | [`dev-loop-protocol.md`](./dev-loop-protocol.md)，先看 §3 一轮做什么、§4 动态调整 |
 | 想知道"为什么不做某个方案" | [`agent-collaboration-design.md`](./agent-collaboration-design.md) §17 被否决的设计 |
 
 ## 〔章节编号会冲突，引用时要带文档名〕
