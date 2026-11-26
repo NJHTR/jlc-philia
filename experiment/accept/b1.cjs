@@ -43,9 +43,16 @@ if (!fs.existsSync(srcPath)) {
 }
 
 // ② 编译
+// 不用 npx —— 隔离目录里若没有 node_modules，npx 会联网装 typescript。
+const tscBin = path.join(repo, 'node_modules', 'typescript', 'bin', 'tsc');
+if (!fs.existsSync(tscBin)) {
+  console.log('=== B1 验收 ===');
+  console.log(`✗ 找不到 ${tscBin}（隔离目录缺 node_modules，应先建 junction）`);
+  process.exit(1);
+}
 try {
-  execFileSync('npx', ['tsc', '-p', 'local/tsconfig.json'], {
-    cwd: repo, stdio: 'pipe', shell: true, timeout: 180000,
+  execFileSync('node', [tscBin, '-p', 'local/tsconfig.json'], {
+    cwd: repo, stdio: 'pipe', timeout: 180000,
   });
 } catch (e) {
   const out = (e.stdout || Buffer.from('')).toString() + (e.stderr || Buffer.from('')).toString();

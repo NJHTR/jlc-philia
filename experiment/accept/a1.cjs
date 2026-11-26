@@ -17,11 +17,13 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const repo = process.argv[2];
-if (!repo) {
+const repoArg = process.argv[2];
+if (!repoArg) {
   console.error('用法: node a1.cjs <repoPath>');
   process.exit(1);
 }
+// 解析成绝对路径：下面要把它当 cwd 用，相对路径会被解析到意外的位置。
+const repo = path.resolve(repoArg);
 
 const MODULES = ['config', 'conversation', 'dict-codes', 'fsx', 'identity'];
 const fail = [];
@@ -44,15 +46,23 @@ for (const m of MODULES) {
 }
 
 // ② 编译 + 测试
+// 注意: 不用 npx —— 隔离目录里若没有 node_modules，npx 会联网装 typescript。
+// 直接用本地 tsc，缺了就给清晰报错。
+const tscBin = path.join(repo, 'node_modules', 'typescript', 'bin', 'tsc');
 let buildOk = true;
-try {
-  execFileSync('npx', ['tsc', '-p', 'local/tsconfig.json'], {
-    cwd: repo, stdio: 'pipe', shell: true, timeout: 180000,
-  });
-} catch (e) {
+if (!fs.existsSync(tscBin)) {
   buildOk = false;
-  const out = (e.stdout || Buffer.from('')).toString() + (e.stderr || Buffer.from('')).toString();
-  fail.push(`tsc 编译失败:\n${out.split('\n').slice(0, 15).join('\n')}`);
+  fail.push(`找不到 ${tscBin}（隔离目录缺 node_modules，应先建 junction）`);
+} else {
+  try {
+    execFileSync('node', [tscBin, '-p', 'local/tsconfig.json'], {
+      cwd: repo, stdio: 'pipe', timeout: 180000,
+    });
+  } catch (e) {
+    buildOk = false;
+    const out = (e.stdout || Buffer.from('')).toString() + (e.stderr || Buffer.from('')).toString();
+    fail.push(`tsc 编译失败:\n${out.split('\n').slice(0, 15).join('\n')}`);
+  }
 }
 
 let tests = 0, pass = 0, failed = 0;
