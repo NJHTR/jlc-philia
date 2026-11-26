@@ -16,3 +16,4 @@ export * from './conversation.js';
 export * from './identity.js';
 export * from './serve.js';
 export * from './patch.js';
+export * from './taskboard.js';

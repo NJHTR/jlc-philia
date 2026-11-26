@@ -1,8 +1,8 @@
 {
   "goal": "G1–G4 最小可用：唤醒→说话、任务板抢占、补丁写入、上下文不溢出",
-  "iteration": 1,
+  "iteration": 2,
   "currentTask": null,
-  "completed": ["patch"],
+  "completed": ["patch", "R0"],
   "history": [
     {
       "n": 1,
@@ -16,9 +16,22 @@
       "accept": "node experiment/accept/b1.cjs .",
       "acceptExit": 0,
       "approach": "手写状态机逐行解析；定位用保序匹配序列（op !== '+'），忽略首尾空白，锚点多处逐个尝试"
+    },
+    {
+      "n": 2,
+      "task": "R0",
+      "title": "任务板 + 两级 revision + 租约 + 四种参与模式",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "并发测试写成后，故意破坏串行化队列验证测试真能抓到覆盖 bug：5 个并发测试全挂。恢复后重复跑 20 次 0 失败。",
+      "testsBefore": 72,
+      "testsAfter": 94,
+      "accept": "node --test local/dist/test/taskboard.test.js",
+      "acceptExit": 0,
+      "approach": "进程内单写者队列串行化读-改-写；boardRevision 每次写 +1 作为跨进程兜底；容量按活跃且租约有效计；续期不改 revision"
     }
   ],
   "blocked": [],
   "streak": { "fail": 0, "noTestGrowth": 0 },
-  "next": "R0 任务板 + boardRevision CAS + 租约"
+  "next": "R2 turn 生命周期（状态机 + 动作校验 + 全有或全无）"
 }
