@@ -24,3 +24,6 @@ slider-settings-check.png
 
 # 本地工具产物（不是项目的一部分）
 .workbuddy/
+
+# 实验产出（数据，不是代码）
+experiment/runs/
