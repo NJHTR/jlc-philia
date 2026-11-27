@@ -36,6 +36,8 @@ export interface TraceStepView {
   kind: StepKind;
   /** 这一步花了多少 token（只有输出 token，不含思考）。 */
   outputTokens: number;
+  /** 这一步输入里命中了多少缓存 token。 */
+  cacheHitTokens: number;
   /** 耗时（模型这次调用）。 */
   latencyMs: number;
   /** 工具调用（kind=tool 时）。 */
@@ -122,6 +124,8 @@ export function toStepView(step: ToolLoopStep): TraceStepView {
       step.kind === 'tool_calls' ? 'tool' : step.kind === 'actions' ? 'decided' : 'invalid',
     // 只给输出 token；思考 token 不进对外结构
     outputTokens: step.usage?.completionTokens ?? 0,
+    // 缓存命中是**成本信息**，不是思维内容——该给
+    cacheHitTokens: step.usage?.cacheHitTokens ?? 0,
     latencyMs: step.usage?.latencyMs ?? 0,
   };
 
@@ -163,6 +167,18 @@ export interface AgentActivityView {
   toolCallCount: number;
   /** L1：这一轮输出多少 token（不含思考）。 */
   outputTokens: number;
+  /**
+   * L1：这一轮输入里命中缓存的比例（0~1）。
+   *
+   * **为什么值得展示**：缓存命中直接决定成本，而命中率突然掉到 0
+   * 通常意味着前缀被破坏了（比如把时间戳放进 system 开头）。
+   * 这是唯一一个"既能看钱又能看出装配问题"的数字。
+   */
+  cacheHitRatio: number;
+  /** L1：命中的输入 token 数。 */
+  cacheHitTokens: number;
+  /** L1：未命中的输入 token 数。 */
+  cacheMissTokens: number;
   /** L1：最近一次错误。 */
   lastError: string | null;
   /** L2：步骤时间线。 */
@@ -189,12 +205,19 @@ export function toActivityView(
   stats: WorkerStats,
 ): AgentActivityView {
   const views = steps.map(toStepView);
+  const cacheHit = steps.reduce((n, s) => n + (s.usage?.cacheHitTokens ?? 0), 0);
+  const cacheMiss = steps.reduce((n, s) => n + (s.usage?.cacheMissTokens ?? 0), 0);
+  const cacheTotal = cacheHit + cacheMiss;
+
   return {
     agentId,
     busy: stats.busy,
     totalLatencyMs: views.reduce((n, s) => n + s.latencyMs, 0),
     toolCallCount: views.reduce((n, s) => n + (s.tools?.length ?? 0), 0),
     outputTokens: views.reduce((n, s) => n + s.outputTokens, 0),
+    cacheHitTokens: cacheHit,
+    cacheMissTokens: cacheMiss,
+    cacheHitRatio: cacheTotal === 0 ? 0 : cacheHit / cacheTotal,
     lastError: stats.lastError,
     steps: views,
     stats: {

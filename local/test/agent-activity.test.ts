@@ -42,6 +42,8 @@ function usage(over: Partial<{ promptTokens: number; completionTokens: number; r
     promptTokens: over.promptTokens ?? 100,
     completionTokens: over.completionTokens ?? 20,
     reasoningTokens: over.reasoningTokens ?? 77, // ★ 故意给一个显眼的数
+    cacheHitTokens: 0,
+    cacheMissTokens: 100,
     latencyMs: over.latencyMs ?? 500,
   };
 }
@@ -371,3 +373,32 @@ test('视图是纯数据：不改原步骤对象', () => {
 });
 
 void (null as unknown as TraceStepView);
+
+// ── 缓存统计（DeepSeek 上下文硬盘缓存） ──────────────
+
+test('★ L1 汇总缓存命中：能看出这一轮省了多少', () => {
+  const steps = [
+    step({ step: 1, usage: { ...usage({ latencyMs: 100 }), cacheHitTokens: 900, cacheMissTokens: 100 } }),
+    step({ step: 2, kind: 'actions', usage: { ...usage({ latencyMs: 200 }), cacheHitTokens: 100, cacheMissTokens: 0 } }),
+  ];
+
+  const a = toActivityView('a-1', steps, stats());
+  assert.equal(a.cacheHitTokens, 1000);
+  assert.equal(a.cacheMissTokens, 100);
+  assert.equal(a.cacheHitRatio, 1000 / 1100);
+});
+
+test('没有输入 token 时命中率是 0（不是 NaN）', () => {
+  const a = toActivityView('a-1', [], stats());
+  assert.equal(a.cacheHitTokens, 0);
+  assert.equal(a.cacheHitRatio, 0);
+  assert.ok(Number.isFinite(a.cacheHitRatio));
+});
+
+test('★ 缓存命中是成本信息，不是思维内容——该透出去', () => {
+  // 对比：reasoningTokens 刻意不透（范式 §2.1「不展示原始 CoT」），
+  // 但缓存命中影响成本、也能暴露"前缀被破坏"，所以必须给。
+  const view = toStepView(step({ usage: { ...usage(), cacheHitTokens: 500 } }));
+  assert.equal(view.cacheHitTokens, 500);
+  assert.ok(!JSON.stringify(view).includes('reasoning'));
+});

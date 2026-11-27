@@ -41,6 +41,17 @@ export interface ChatMessage {
   content: string | null;
   /** assistant 消息可携带工具调用。 */
   tool_calls?: ToolCallRequest[];
+  /**
+   * 上一轮模型输出的思维链，**带 tools 的请求必须回传**。
+   *
+   * DeepSeek 思考模式文档原文：
+   *   "携带了 tools 参数的请求，在后续所有请求中，必须完整回传 reasoning_content
+   *    给 API——即使该轮模型未实际进行工具调用。"
+   *
+   * 〔不回传会怎样〕实测 API 不报 400（比文档宽松），但**模型丢失了自己之前的思考**，
+   * 多步工具调用时会重复试探。所以这不是"能不能跑"的问题，是"跑得好不好"的问题。
+   */
+  reasoning_content?: string | null;
   /** role='tool' 时必须给，对应哪个调用。 */
   tool_call_id?: string;
 }
@@ -50,6 +61,18 @@ export interface ModelUsage {
   completionTokens: number;
   totalTokens: number;
   reasoningTokens: number;
+  /**
+   * 命中上下文硬盘缓存的输入 token 数。
+   *
+   * **为什么必须记**（DeepSeek 缓存文档）：缓存默认开启，命中部分不计费或大幅降价。
+   * 不记就永远不知道"这轮花了多少钱"和"我的装配有没有让前缀稳定"。
+   *
+   * 〔顺带一个诊断用途〕命中率突然掉到 0 通常意味着**前缀被破坏了**——
+   * 比如把动态内容（时间戳、随机的段 id）放进了 system 消息开头。
+   */
+  cacheHitTokens: number;
+  /** 未命中缓存的输入 token 数。 */
+  cacheMissTokens: number;
 }
 
 export interface ModelResult {
@@ -193,6 +216,9 @@ export async function chatComplete(
         completionTokens: json.usage?.completion_tokens ?? 0,
         totalTokens: json.usage?.total_tokens ?? 0,
         reasoningTokens: json.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+        // 缓存字段可能缺失（非 DeepSeek 后端），缺了记 0 而不是 undefined
+        cacheHitTokens: json.usage?.prompt_cache_hit_tokens ?? 0,
+        cacheMissTokens: json.usage?.prompt_cache_miss_tokens ?? 0,
       },
       model: json.model ?? config.model,
       latencyMs: Date.now() - startedAt,
@@ -252,5 +278,8 @@ interface ChatCompletion {
     completion_tokens?: number;
     total_tokens?: number;
     completion_tokens_details?: { reasoning_tokens?: number };
+    prompt_cache_hit_tokens?: number;
+    prompt_cache_miss_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
   };
 }

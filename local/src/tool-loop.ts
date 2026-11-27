@@ -40,6 +40,10 @@ export interface UsageSummary {
   promptTokens: number;
   completionTokens: number;
   reasoningTokens: number;
+  /** 命中上下文缓存的输入 token。 */
+  cacheHitTokens: number;
+  /** 未命中缓存的输入 token。 */
+  cacheMissTokens: number;
   latencyMs: number;
 }
 
@@ -178,6 +182,8 @@ export async function runToolLoop(
       promptTokens: modelResult.usage.promptTokens,
       completionTokens: modelResult.usage.completionTokens,
       reasoningTokens: modelResult.usage.reasoningTokens,
+      cacheHitTokens: modelResult.usage.cacheHitTokens,
+      cacheMissTokens: modelResult.usage.cacheMissTokens,
       latencyMs: modelResult.latencyMs,
     };
     usages.push(usage);
@@ -239,11 +245,19 @@ export async function runToolLoop(
       steps.push({ step, kind: 'tool_calls', results, usage, error: null });
       options.onStep?.(steps[steps.length - 1]!);
 
-      // 把工具结果喂回对话，让模型下一步能看到
+      // 把工具结果喂回对话，让模型下一步能看到。
+      //
+      // ★ 必须同时回传 reasoning_content。
+      // DeepSeek 思考模式文档："携带了 tools 参数的请求，在后续所有请求中，
+      // 必须完整回传 reasoning_content 给 API——即使该轮模型未实际进行工具调用。"
+      //
+      // 不回传的话 API 不一定报错，但模型会丢失自己之前的思考，
+      // 表现是多步工具调用时反复试探同一条路。
       messages.push({
         role: 'assistant',
         content: modelResult.content === '' ? null : modelResult.content,
         tool_calls: modelResult.toolCalls,
+        ...(modelResult.reasoning === null ? {} : { reasoning_content: modelResult.reasoning }),
       });
       for (const { call, result } of results) {
         messages.push({

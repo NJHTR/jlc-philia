@@ -20,6 +20,8 @@ export interface TraceStepView {
   step: number;
   kind: 'tool' | 'decided' | 'invalid';
   outputTokens: number;
+  /** 这一步输入里命中了多少缓存 token（成本信息）。 */
+  cacheHitTokens: number;
   latencyMs: number;
   tools?: ToolCallView[];
   error?: string;
@@ -31,6 +33,12 @@ export interface AgentActivity {
   totalLatencyMs: number;
   toolCallCount: number;
   outputTokens: number;
+  /** 命中的输入 token。 */
+  cacheHitTokens: number;
+  /** 未命中的输入 token。 */
+  cacheMissTokens: number;
+  /** 命中率 0~1。掉到 0 通常说明前缀被破坏了。 */
+  cacheHitRatio: number;
   lastError: string | null;
   steps: TraceStepView[];
   stats: {

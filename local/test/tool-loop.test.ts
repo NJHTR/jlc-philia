@@ -61,7 +61,7 @@ function result(over: Partial<ModelResult> = {}): ModelResult {
     content: '',
     toolCalls: [],
     reasoning: null,
-    usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15, reasoningTokens: 0 },
+    usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15, reasoningTokens: 0, cacheHitTokens: 0, cacheMissTokens: 10 },
     model: 'stub',
     latencyMs: 1,
     ...over,
@@ -169,6 +169,92 @@ test('正常：先调工具、再给动作', async () => {
     assert.equal(out.steps[0]?.results?.[0]?.result.ok, true, '读文件应成功');
     assert.equal(out.steps[1]?.kind, 'actions');
     assert.equal(out.decision.actions[0]?.type, 'speak');
+  });
+});
+
+test('★ 回传 reasoning_content：带 tools 时历史轮的思考必须原样传回去', async () => {
+  // DeepSeek 思考模式文档："携带了 tools 参数的请求，在后续所有请求中，
+  // 必须完整回传 reasoning_content 给 API。"
+  //
+  // 这条测试盯的是**发出去的 messages**，不是返回值——
+  // 因为漏回传不会报错（实测 API 宽松），只会静默让模型丢失思考。
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'a.txt'), 'hello');
+
+    const captured: Array<Array<{ role: string; reasoning_content?: string | null }>> = [];
+    const script: ScriptStep[] = [
+      { kind: 'call', calls: [toolCall('read_file')] },
+      { kind: 'actions', text: ACTIONS_TEXT },
+    ];
+    let index = 0;
+    const model: typeof import('../src/model.js').chatComplete = async (messages) => {
+      captured.push(messages as Array<{ role: string; reasoning_content?: string | null }>);
+      const step = script[Math.min(index, script.length - 1)];
+      index += 1;
+      if (step === undefined) return result();
+      if (step.kind === 'call') {
+        return result({
+          toolCalls: step.calls,
+          content: '我先读一下文件',
+          // 关键：给一个可识别的思维链
+          reasoning: 'THINKING-MARKER-42',
+        });
+      }
+      return result({ content: ACTIONS_TEXT });
+    };
+
+    await runToolLoop(context(), wake(), {
+      agentId: 'a-1',
+      registry: registryOf([readFileTool() as unknown as ToolDefinition]),
+      workspaceRoot: root,
+      modelConfig,
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: new AbortController().signal,
+      callModel: model,
+    });
+
+    // 第二次调用模型时，messages 里必须有一条 assistant 带 reasoning_content
+    const second = captured[1];
+    assert.ok(second !== undefined, '应该调了两次模型');
+    const assistant = second.find((m) => m.role === 'assistant');
+    assert.ok(assistant !== undefined, '应该有 assistant 消息');
+    assert.equal(
+      assistant.reasoning_content,
+      'THINKING-MARKER-42',
+      '必须原样回传上一轮的思维链',
+    );
+  });
+});
+
+test('reasoning 为 null 时不塞 reasoning_content 字段（避免传 null）', async () => {
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'a.txt'), 'x');
+    const captured: Array<Array<{ role: string; reasoning_content?: string | null }>> = [];
+    let index = 0;
+    const model: typeof import('../src/model.js').chatComplete = async (messages) => {
+      captured.push(messages as Array<{ role: string; reasoning_content?: string | null }>);
+      index += 1;
+      if (index === 1) return result({ toolCalls: [toolCall('read_file')], reasoning: null });
+      return result({ content: ACTIONS_TEXT });
+    };
+
+    await runToolLoop(context(), wake(), {
+      agentId: 'a-1',
+      registry: registryOf([readFileTool() as unknown as ToolDefinition]),
+      workspaceRoot: root,
+      modelConfig,
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: new AbortController().signal,
+      callModel: model,
+    });
+
+    const assistant = captured[1]?.find((m) => m.role === 'assistant');
+    assert.ok(assistant !== undefined);
+    assert.ok(!('reasoning_content' in assistant), '没有思考时不该传这个字段');
   });
 });
 
