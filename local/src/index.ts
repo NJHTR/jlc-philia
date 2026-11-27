@@ -27,3 +27,5 @@ export * from './worker.js';
 export * from './worker-factory.js';
 export * from './agent-state.js';
 export * from './compaction.js';
+export * from './tools.js';
+export * from './tools-fs.js';

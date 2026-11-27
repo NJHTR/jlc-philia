@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 11,
+  "iteration": 12,
   "currentTask": null,
   "completed": [
     "patch",
@@ -13,7 +13,8 @@
     "model",
     "worker",
     "agent-state",
-    "R4"
+    "R4",
+    "tools"
   ],
   "history": [
     {
@@ -158,6 +159,19 @@
       "accept": "node --test local/dist/test/compaction.test.js",
       "acceptExit": 0,
       "approach": "compaction/start|summary|end 三事件只写日志；deriveSurface 从事件算视图；readShadowed 读真相按 seq 回读；compact 前校验被遮蔽消息真实存在"
+    },
+    {
+      "n": 12,
+      "task": "tools",
+      "title": "工具层（八要素 + 按 agent 过滤 + fail-closed）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "先读范式 §2.2/§7 与 DSH tools.md、codex tools crate，融合三点：① schemas 只白名单 name/description/parameters ② ToolRestriction allow∩!deny 按 agent 过滤 ③ pre-execute 的 ask 无审批通道时降级 deny（fail-closed）。顺带修了一个 1/130 的 flaky：runtime 那条\"恰好醒一次\"的断言依赖事件循环让出点，改成不依赖合并细节的不变量，压测 100 次 0 失败。",
+      "testsBefore": 255,
+      "testsAfter": 290,
+      "accept": "node --test local/dist/test/tools.test.js",
+      "acceptExit": 0,
+      "approach": "声明式 ToolDefinition；模型投影白名单；权限边界用 resolveInWorkspace 三重检查；输出截断由 executeTool 统一做"
     }
   ],
   "blocked": [],
@@ -165,6 +179,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "工具层：八要素 + 权限校验（范式 §2.2）",
+  "next": "把工具接进 decide（模型可以真的调 read_file/grep/list）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }

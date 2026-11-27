@@ -1,0 +1,494 @@
+/**
+ * 工具层。
+ *
+ * **这一轮先读了文档与四个参考项目的源码，再动手。融合如下：**
+ *
+ *   范式 §2.2「能力层」给的八要素（我们的规范）：
+ *     名称 / 输入 schema / 输出 schema / 权限范围 / 幂等 / 副作用档位 /
+ *     超时重试 / 失败语义（not_found|forbidden|transient|invalid）
+ *
+ *   范式 反模式 #3：「提示词里写工具清单 → 加工具就失效」
+ *     → 工具必须由**代码注入结构化定义**，不是拼进提示词
+ *
+ *   范式 反模式 #5：「后端用正则解析模型输出再改判」
+ *     → 运行时只校验形状与权限，不改结论
+ *
+ *   DSH `tools.md`（最有价值的三个想法）：
+ *     ① `schemas()` **只白名单 name / description / parameters** 给模型——
+ *        `timeoutMs`、`isConcurrencySafe` 等**永不进模型**
+ *     ② `ToolRestriction { allow, deny }` 按 scope 过滤全局工具，**取交集**
+ *     ③ `tools/pre-execute` 可 `allow | deny | cancel | ask`，
+ *        且**缺少审批支持时 `ask` 变成 `deny`**（fail-closed）
+ *
+ *   codex `tools` crate：
+ *     · `ToolSpec` 序列化成 OpenAI Responses API 的 `Tool`（我们照它的 JSON 形状）
+ *     · `tool_output.rs` 的截断常量（telemetry 预览 2KB / 64 行）
+ *
+ *   easyCode：
+ *     · `output_schema.rs` 把输出声明独立成模块——输出也该被校验，不只是输入
+ *
+ * **刻意没抄的：**
+ *   · DSH 的 `presentCall` / `presentResult`（UI 呈现投影）——我们现在没有 UI 层
+ *   · codex 的 `ToolSpec::Namespace` / `ToolSearch`——那是为了工具多到需要检索，
+ *     我们只有几个工具
+ *   · MCP / dynamic tool / plugin install——用不上
+ */
+
+/** 范式 §2.2 的副作用三档。布尔不够：`reversible` 可撤销，`irreversible` 必须事前确认。 */
+export type SideEffect = 'none' | 'reversible' | 'irreversible';
+
+/**
+ * 失败语义（范式 §2.2）。
+ *
+ * **为什么必须有**：缺了它，模型会把"查询失败"当成"查询为空"继续往下推——
+ * 这是最常见的幻觉来源。
+ */
+export type FailureCode = 'not_found' | 'forbidden' | 'transient' | 'invalid' | 'unknown';
+
+export class ToolError extends Error {
+  readonly code: FailureCode;
+  constructor(code: FailureCode, message: string) {
+    super(message);
+    this.name = 'ToolError';
+    this.code = code;
+  }
+}
+
+/** 参数不合法——照 DSH 的 `ToolArgsError`(INVALID_ARGS) 与 `ToolOutputError`(INVALID_TOOL_OUTPUT)。 */
+export class ToolArgsError extends ToolError {
+  constructor(message: string) {
+    super('invalid', message);
+    this.name = 'ToolArgsError';
+  }
+}
+
+export class ToolOutputError extends ToolError {
+  constructor(message: string) {
+    super('invalid', message);
+    this.name = 'ToolOutputError';
+  }
+}
+
+// ── schema（只支持我们需要的子集） ──────────────────
+
+/**
+ * 一个最小的 JSON Schema 子集。
+ *
+ * **为什么不用完整 JSON Schema**：codex 的 `json_schema.rs` 有 716 行 + 1955 行测试
+ * 来支持完整子集。我们只有几个工具，需要的是
+ * `object` / `string` / `number` / `boolean` / `array` / `oneOf` + `required` + `enum`。
+ * **不支持的关键字一律拒绝，而不是"没强制就放行"**（DSH 也是这个立场）。
+ */
+export type JsonSchema =
+  | { type: 'string'; description?: string; enum?: string[] }
+  | { type: 'number'; description?: string }
+  | { type: 'integer'; description?: string }
+  | { type: 'boolean'; description?: string }
+  | { type: 'array'; description?: string; items?: JsonSchema }
+  | {
+      type: 'object';
+      description?: string;
+      properties: Record<string, JsonSchema>;
+      required?: string[];
+    };
+
+const SUPPORTED_KEYWORDS = new Set([
+  'type', 'description', 'enum', 'items', 'properties', 'required',
+]);
+
+/** 校验 schema 自身合法（不支持的关键字直接拒绝）。 */
+export function assertSupportedSchema(schema: JsonSchema, path = '$'): void {
+  for (const key of Object.keys(schema)) {
+    if (!SUPPORTED_KEYWORDS.has(key)) {
+      throw new ToolArgsError(`不支持的 schema 关键字 ${path}.${key}`);
+    }
+  }
+  if (schema.type === 'object') {
+    for (const [k, v] of Object.entries(schema.properties)) {
+      assertSupportedSchema(v, `${path}.${k}`);
+    }
+    const required = schema.required ?? [];
+    for (const r of required) {
+      if (!(r in schema.properties)) {
+        throw new ToolArgsError(`required 里有未声明的属性 ${path}.${r}`);
+      }
+    }
+  } else if (schema.type === 'array' && schema.items) {
+    assertSupportedSchema(schema.items, `${path}[]`);
+  }
+}
+
+/** 按 schema 校验一个值；失败抛 `ToolArgsError` / `ToolOutputError`。 */
+export function validateAgainst(
+  schema: JsonSchema,
+  value: unknown,
+  path = '$',
+  ErrorClass: typeof ToolArgsError | typeof ToolOutputError = ToolArgsError,
+): void {
+  switch (schema.type) {
+    case 'string':
+      if (typeof value !== 'string') throw new ErrorClass(`${path} 应为 string`);
+      if (schema.enum !== undefined && !schema.enum.includes(value)) {
+        throw new ErrorClass(`${path} 必须是 ${schema.enum.join(' | ')} 之一`);
+      }
+      return;
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new ErrorClass(`${path} 应为有限 number`);
+      }
+      return;
+    case 'integer':
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        throw new ErrorClass(`${path} 应为 integer`);
+      }
+      return;
+    case 'boolean':
+      if (typeof value !== 'boolean') throw new ErrorClass(`${path} 应为 boolean`);
+      return;
+    case 'array':
+      if (!Array.isArray(value)) throw new ErrorClass(`${path} 应为 array`);
+      if (schema.items) {
+        value.forEach((v, i) => validateAgainst(schema.items!, v, `${path}[${i}]`, ErrorClass));
+      }
+      return;
+    case 'object': {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new ErrorClass(`${path} 应为 object`);
+      }
+      const obj = value as Record<string, unknown>;
+      for (const r of schema.required ?? []) {
+        if (!(r in obj)) throw new ErrorClass(`${path}.${r} 是必填的`);
+      }
+      for (const [k, sub] of Object.entries(schema.properties)) {
+        if (k in obj) validateAgainst(sub, obj[k], `${path}.${k}`, ErrorClass);
+      }
+      return;
+    }
+  }
+}
+
+// ── 工具定义 ────────────────────────────────────────
+
+/** UI 呈现用的调用类别——照 DSH 的 `ToolCallKind`，我们只留需要的。 */
+export type ToolCallKind = 'read' | 'edit' | 'search' | 'execute' | 'other';
+
+export interface ToolDefinition<I = unknown, O = unknown> {
+  // ── 给模型的（D SH 的白名单：只有这三样 + description） ──
+  name: string;
+  description: string;
+  parameters: JsonSchema;
+
+  // ── 不给模型的（运行时自己用） ──
+  /** 输出声明。**必填**——DSH 强制要求，输出也该被校验，不只是输入。 */
+  output: JsonSchema;
+  /** 权限范围。工具是权限的执行点，不是提示词（范式 §2.2）。 */
+  permission: {
+    /** 需要访问的工作区能力；`none` 表示不需要工作区。 */
+    workspace: 'none' | 'read' | 'write';
+    /** 是否需要审批（对应 §7.2 的 approval 旋钮）。 */
+    requireApproval: boolean;
+  };
+  /** 幂等：决定能否安全重试。 */
+  idempotent: boolean;
+  /** 副作用档位。 */
+  sideEffect: SideEffect;
+  /** 超时。**不发给模型**（DSH 的 `timeoutMs` 同样不进模型）。 */
+  timeoutMs: number;
+  /** 失败语义：这个工具可能返回哪些错误码。 */
+  failureCodes: FailureCode[];
+  /** UI 展示类别。 */
+  kind: ToolCallKind;
+  /**
+   * 并发安全判定（DSH 的 `isConcurrencySafe`）：**纯同步**，只看 args。
+   * 只有返回 true 才允许和其他调用并行。
+   */
+  isConcurrencySafe: (args: unknown) => boolean;
+
+  /** 执行体。返回规范化值（已通过 output schema 校验）。 */
+  execute: (args: I, ctx: ToolRunContext) => Promise<O>;
+}
+
+export interface ToolRunContext {
+  agentId: string;
+  /** 取消信号；执行体应观察它。 */
+  signal: AbortSignal;
+  /** 这个 agent 被授权的工作区目录（绝对路径）；无授权为 null。 */
+  workspaceRoot: string | null;
+}
+
+/** 注册时校验：形状、schema 合法性、timeout 正数。照 DSH 的"注册是受信任的同进程约定"。 */
+export function assertValidDefinition(def: ToolDefinition): void {
+  if (!def.name.trim()) throw new ToolArgsError('工具必须有名字');
+  if (!/^[a-z][a-z0-9_]*$/.test(def.name)) {
+    throw new ToolArgsError(`工具名必须是小写下划线形式：${def.name}`);
+  }
+  if (!def.description.trim()) throw new ToolArgsError(`工具 ${def.name} 必须有描述`);
+  assertSupportedSchema(def.parameters, `${def.name}.parameters`);
+  assertSupportedSchema(def.output, `${def.name}.output`);
+  if (!Number.isFinite(def.timeoutMs) || def.timeoutMs <= 0) {
+    throw new ToolArgsError(`工具 ${def.name} 的 timeoutMs 必须是正有限值`);
+  }
+  if (def.parameters.type !== 'object') {
+    throw new ToolArgsError(`工具 ${def.name} 的参数根必须是 object`);
+  }
+}
+
+// ── 注册表与按 agent 过滤 ───────────────────────────
+
+/**
+ * 全局工具表 + 每个 agent 的允许/禁止名单。
+ *
+ * **照 DSH 的 `ToolRestriction { allow, deny }`：**
+ *   两个过滤器取**交集**；`allow` 为空表示"不限制"，`deny` 优先。
+ *
+ * **为什么每个 agent 一份**（上一轮的结论）：agent 是独立的，
+ * 它能用的工具也该是独立的——给合同助手开 `run_command` 是不对的。
+ */
+export interface ToolRestriction {
+  /** 只保留这些（空 = 不限制）。 */
+  allow?: string[];
+  /** 去掉这些（`deny` 优先于 `allow`）。 */
+  deny?: string[];
+}
+
+export class ToolRegistry {
+  private readonly tools = new Map<string, ToolDefinition>();
+  private readonly restrictions = new Map<string, ToolRestriction>();
+
+  register(def: ToolDefinition): void {
+    assertValidDefinition(def);
+    if (this.tools.has(def.name)) {
+      throw new ToolArgsError(`工具重名：${def.name}`);
+    }
+    this.tools.set(def.name, def);
+  }
+
+  /** 给某个 agent 设工具限制。 */
+  restrict(agentId: string, restriction: ToolRestriction): void {
+    this.restrictions.set(agentId, restriction);
+  }
+
+  /** 某个 agent 实际能用的工具（`allow` ∩ `!deny`）。 */
+  definitions(agentId?: string): ToolDefinition[] {
+    const restriction = agentId === undefined ? undefined : this.restrictions.get(agentId);
+    const all = [...this.tools.values()];
+    if (restriction === undefined) return all;
+
+    const allow = restriction.allow;
+    const deny = new Set(restriction.deny ?? []);
+
+    return all.filter((t) => {
+      if (deny.has(t.name)) return false;
+      if (allow === undefined || allow.length === 0) return true;
+      return allow.includes(t.name);
+    });
+  }
+
+  get(name: string): ToolDefinition | undefined {
+    return this.tools.get(name);
+  }
+
+  /** 某个 agent 能不能用某个工具。 */
+  canUse(agentId: string, name: string): boolean {
+    return this.definitions(agentId).some((t) => t.name === name);
+  }
+}
+
+// ── 给模型的投影（关键：白名单） ────────────────────
+
+/** OpenAI Responses API 的 function tool 形状——照 codex 的 `ToolSpec::Function`。 */
+export interface ModelToolSchema {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: JsonSchema;
+  };
+}
+
+/**
+ * 生成给模型的工具清单。
+ *
+ * **只白名单 `name` / `description` / `parameters`。**
+ *
+ * 权限、副作用、超时、幂等、失败码——**这些一个都不进模型**。
+ * 理由（DSH 的 `schemas()` 立场 + 范式反模式 #4）：
+ *   · 模型看得到就等于可以不当回事，而且会"忘记"
+ *   · 行为约束靠内核（§10 约束的分层），不靠提示词
+ *   · 少给字段，提示词就不会因为加工具而膨胀
+ */
+type ToolSchemaOnly = Pick<ToolDefinition, 'name' | 'description' | 'parameters'>;
+
+export function toModelSchemas(defs: readonly ToolSchemaOnly[]): ModelToolSchema[] {
+  return defs.map((d) => ({
+    type: 'function',
+    function: {
+      name: d.name,
+      description: d.description,
+      parameters: d.parameters,
+    },
+  }));
+}
+
+// ── 执行（含 pre-execute 闸门与输出截断） ───────────
+
+/**
+ * 前置闸门结果——照 DSH 的 `tools/pre-execute`（allow | deny | cancel | ask）。
+ *
+ * **fail-closed**：如果闸门要 `ask` 而当前没有审批通道，**降级为 `deny`**，
+ * 不是放行。DSH 原文："缺少审批支持时 ask 变成拒绝"。
+ */
+export type PreExecuteDecision =
+  | { kind: 'allow' }
+  | { kind: 'deny'; reason: string }
+  | { kind: 'ask'; reason: string }
+  | { kind: 'cancel' };
+
+export interface ExecuteOptions {
+  /** 前置闸门；不给则默认 allow。 */
+  preExecute?: (def: ToolDefinition, args: unknown) => PreExecuteDecision | Promise<PreExecuteDecision>;
+  /** 是否有审批通道。false 时 `ask` 降级为 `deny`。 */
+  approvalAvailable?: boolean;
+  /** 输出截断上限（字符）。默认 20_000，照 codex 的思路但更大——它那个是 telemetry 预览。 */
+  maxOutputChars?: number;
+}
+
+export interface ExecuteResult {
+  ok: boolean;
+  /** 规范化值（已过 output schema）。失败时为 null。 */
+  value: unknown;
+  /** 给模型的文本（已截断）。 */
+  content: string;
+  /** 失败码；成功为 null。 */
+  code: FailureCode | null;
+  /** 是否被截断。 */
+  truncated: boolean;
+  durationMs: number;
+}
+
+export const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
+
+/**
+ * 执行一次工具调用。
+ *
+ * 顺序（与 DSH 的 `tools/pre-execute` → execute → `tools/post-execute` 对齐，
+ * 但我们不做 waterfall 扩展点，因为没有插件体系）：
+ *   ① 找工具（不存在 → `unknown`）
+ *   ② 白名单校验（agent 能不能用 → `forbidden`）
+ *   ③ pre-execute 闸门（deny → `forbidden`；ask 无审批 → `forbidden`）
+ *   ④ 参数校验（失败 → `invalid`）
+ *   ⑤ 执行（超时 → `transient`）
+ *   ⑥ 输出校验（失败 → `invalid`）
+ *   ⑦ 截断后返回
+ */
+export async function executeTool(
+  registry: ToolRegistry,
+  agentId: string,
+  name: string,
+  args: unknown,
+  ctx: ToolRunContext,
+  options: ExecuteOptions = {},
+): Promise<ExecuteResult> {
+  const started = Date.now();
+  const fail = (code: FailureCode, message: string): ExecuteResult => ({
+    ok: false,
+    value: null,
+    content: `${code}: ${message}`,
+    code,
+    truncated: false,
+    durationMs: Date.now() - started,
+  });
+
+  const def = registry.get(name);
+  if (def === undefined) return fail('unknown', `没有这个工具：${name}`);
+
+  if (!registry.canUse(agentId, name)) {
+    return fail('forbidden', `agent ${agentId} 没有 ${name} 的权限`);
+  }
+
+  // ③ 闸门
+  const decision = options.preExecute
+    ? await options.preExecute(def, args)
+    : ({ kind: 'allow' } as const);
+  const approvalAvailable = options.approvalAvailable ?? false;
+  if (decision.kind === 'cancel') return fail('transient', '调用被取消');
+  if (decision.kind === 'deny') return fail('forbidden', decision.reason);
+  if (decision.kind === 'ask' && !approvalAvailable) {
+    // fail-closed：没有审批通道就不放行
+    return fail('forbidden', `需要审批但没有审批通道：${decision.reason}`);
+  }
+
+  // ④ 参数
+  try {
+    validateAgainst(def.parameters, args, `${name}(args)`);
+  } catch (e) {
+    return fail('invalid', e instanceof Error ? e.message : String(e));
+  }
+
+  // ⑤ 执行
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(ctx.signal.reason);
+  if (ctx.signal.aborted) controller.abort(ctx.signal.reason);
+  else ctx.signal.addEventListener('abort', onAbort, { once: true });
+
+  let value: unknown;
+  try {
+    value = await withTimeout(
+      def.execute(args, { ...ctx, signal: controller.signal }),
+      def.timeoutMs,
+    );
+  } catch (e) {
+    if (e instanceof ToolError) return fail(e.code, e.message);
+    if (e instanceof Error && e.name === 'TimeoutError') {
+      return fail('transient', `工具 ${name} 超时（${def.timeoutMs}ms）`);
+    }
+    return fail('unknown', e instanceof Error ? e.message : String(e));
+  } finally {
+    ctx.signal.removeEventListener('abort', onAbort);
+  }
+
+  // ⑥ 输出
+  try {
+    validateAgainst(def.output, value, `${name}(output)`, ToolOutputError);
+  } catch (e) {
+    return fail('invalid', e instanceof Error ? e.message : String(e));
+  }
+
+  // ⑦ 截断
+  const max = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  const truncated = text.length > max;
+  const content = truncated
+    ? `${text.slice(0, max)}\n…[输出被截断，原长 ${text.length} 字符]`
+    : text;
+
+  return {
+    ok: true,
+    value,
+    content,
+    code: null,
+    truncated,
+    durationMs: Date.now() - started,
+  };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`timeout`);
+      err.name = 'TimeoutError';
+      reject(err);
+    }, ms);
+    timer.unref?.();
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
