@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 34,
+  "iteration": 35,
   "currentTask": null,
   "completed": [
     "patch",
@@ -483,6 +483,19 @@
       "accept": "接口实测 detail.kind=matches 且聚合/明细正确",
       "acceptExit": 0,
       "approach": "ToolDetail 判别联合；按条数而非字符截断；前端分类渲染"
+    },
+    {
+      "n": 35,
+      "task": "detail-compat",
+      "title": "旧格式轨迹归一化——修\"展开是空的\"",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "detail 格式第34轮从字符串改成对象，旧消息不兼容：字符串 truthy 使按钮渲染，但 .kind undefined 全不匹配分支，落到 v-else 读 .text 得空 → 按钮在内容空白。修法：serve 出口 normalizeTrace 把字符串 detail 转 {kind:text}；前端加 detailText 防御性兜底（认不出就 JSON.stringify）。顺带说明用户看到的截断在旧消息上（1200字符），无法恢复；新消息按条数截断每条完整。实测历史11条全部归一化。",
+      "testsBefore": 447,
+      "testsAfter": 448,
+      "accept": "serve-worker 5/5（含旧格式兼容测试）",
+      "acceptExit": 0,
+      "approach": "边界归一化而非组件内兼容；前端防御性出口"
     }
   ],
   "blocked": [],
@@ -490,7 +503,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "处理 speak 被当工具调的问题（动作 vs 工具两套形态混淆）",
+  "next": "接通任务板状态到界面；或处理 speak 被当工具调",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

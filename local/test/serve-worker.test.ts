@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -210,3 +210,75 @@ async function waitUntil(pred: () => boolean, timeoutMs: number): Promise<void> 
 }
 
 void resolveHome;
+
+// ── 旧格式轨迹的兼容 ────────────────────────────────
+//
+// detail 的格式变过一次：
+//   旧：result.content 截 1200 字符的字符串（JSON 文本）
+//   新：按类型判别的对象（matches / lines / entries / text）
+//
+// 旧消息喂给新渲染器时 detail.kind 是 undefined，模板匹配不到分支，
+// 表现为「按钮在、内容空白」——用户看到"展开是空的"。
+// 服务端在出口把旧格式归一化成 {kind:'text'}。
+
+test('★ 旧格式（字符串 detail）的历史消息仍能正常返回', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jlc-legacy-trace-'));
+  await ensureLayout(root);
+  await writeSelf(root, { actorId: 'u-1', displayName: '老王' });
+  await createConversation(root, 'c1', [{ actorId: 'u-1', kind: 'human', role: 'owner' }]);
+
+  // 手工写一条「旧格式」消息：meta.trace[].tools[].detail 是字符串
+  const dir = join(root, 'mirror', 'c1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'messages.ndjson'),
+    JSON.stringify({
+      seq: 1,
+      ts: new Date().toISOString(),
+      actorId: 'a-1',
+      kind: 'text',
+      text: '旧的回复',
+      meta: {
+        trace: [
+          {
+            step: 1,
+            kind: 'tool',
+            outputTokens: 10,
+            cacheHitTokens: 0,
+            latencyMs: 5,
+            tools: [
+              {
+                name: 'grep',
+                args: 'pattern=x',
+                ok: true,
+                digest: '6 条命中',
+                durationMs: 1,
+                // ← 旧格式：字符串
+                detail: '{"pattern":"x","matches":[...]}',
+              },
+            ],
+          },
+        ],
+      },
+    }) + '\n',
+  );
+
+  const handle = await serve({ root, port: 0 });
+  try {
+    const res = await fetch(`${handle.url}/api/v1/chat/conversations/c1`, {
+      headers: { Authorization: `Bearer ${handle.token}` },
+    });
+    assert.equal(res.status, 200, '旧格式不该让接口报错');
+    const body = (await res.json()) as { messages: Array<{ trace?: unknown }> };
+    const msg = body.messages[0];
+    assert.ok(msg?.trace !== undefined && msg.trace !== null, 'trace 应该在');
+
+    const trace = msg.trace as Array<{ tools?: Array<{ detail?: { kind?: string; text?: string } }> }>;
+    const detail = trace[0]?.tools?.[0]?.detail;
+    assert.equal(detail?.kind, 'text', '旧字符串 detail 应被归一化成 text');
+    assert.match(detail?.text ?? '', /pattern/, '内容要保留，不能丢');
+  } finally {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

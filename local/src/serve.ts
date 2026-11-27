@@ -550,7 +550,7 @@ async function conversationDetail(root: string, self: SelfIdentity, conversation
       replyToSeq: m.replyToSeq ?? null,
       refs: m.refs ?? [],
       // 这一轮的工具轨迹（如果有）。界面据此在 agent 消息下展开。
-      trace: m.meta?.['trace'] ?? null,
+      trace: normalizeTrace(m.meta?.['trace']),
       // 这一轮的思维链。随消息落盘，刷新后也能看到"它是怎么想的"。
       reasoning: m.meta?.['reasoning'] ?? null,
     })),
@@ -796,4 +796,38 @@ function extractMentions(text: string, agentIds: readonly string[]): string[] {
     if (pattern.test(text)) found.push(id);
   }
   return found;
+}
+
+/**
+ * 把历史消息里的轨迹归一化到当前格式。
+ *
+ * **为什么需要**：`detail` 的格式变过一次——
+ *   旧：`result.content` 截 1200 字符的**字符串**（JSON 文本）
+ *   新：按类型判别的**对象**（matches / lines / entries / text）
+ *
+ * 旧消息直接喂给新渲染器时，`detail.kind` 是 undefined，
+ * 于是模板匹配不到任何分支——**按钮在、内容空白**，
+ * 看起来就是"展开是空的"。
+ *
+ * 这里在出口统一转换，前端不用感知历史格式。
+ * 〔为什么放在服务端而不是前端〕因为格式是**数据契约**，
+ * 契约的兼容应该收在边界上，而不是散在每个组件里。
+ */
+function normalizeTrace(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return null;
+  return (raw as Array<Record<string, unknown>>).map((step) => {
+    const tools = step['tools'];
+    if (!Array.isArray(tools)) return step;
+    return {
+      ...step,
+      tools: (tools as Array<Record<string, unknown>>).map((tool) => {
+        const detail = tool['detail'];
+        // 旧格式：字符串 → 包成 text
+        if (typeof detail === 'string') {
+          return { ...tool, detail: { kind: 'text', text: detail } };
+        }
+        return tool;
+      }),
+    };
+  });
 }

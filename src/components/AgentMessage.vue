@@ -55,6 +55,25 @@ const traceOpen = ref(false);
  */
 const expandedTools = ref(new Set<string>());
 
+/**
+ * 把任意 detail 安全地降级成文本。
+ *
+ * 这是一个**防御性出口**：detail 的格式变过一次，
+ * 未来还会再变。任何认不出的形状都应该显示出内容，
+ * 而不是渲染成空白让人以为"没数据"。
+ */
+function detailText(detail: unknown): string {
+  if (detail === null || detail === undefined) return '';
+  if (typeof detail === 'string') return detail;
+  const maybe = detail as { kind?: unknown; text?: unknown };
+  if (typeof maybe.text === 'string') return maybe.text;
+  try {
+    return JSON.stringify(detail, null, 2);
+  } catch {
+    return String(detail);
+  }
+}
+
 function toggleTool(key: string): void {
   const next = new Set(expandedTools.value);
   if (next.has(key)) next.delete(key);
@@ -274,8 +293,14 @@ function toggleReasoning(): void {
                   <div v-if="tool.detail.truncated" class="detail-more">列表已截断</div>
                 </template>
 
-                <!-- 兜底：纯文本 -->
-                <pre v-else class="detail-text">{{ tool.detail.text }}</pre>
+                <!--
+                  兜底：任何认不出的形状都当文本显示。
+                  〔为什么〕第一版这里写的是 {{ tool.detail.text }}——
+                  旧格式（字符串）没有 .text，渲染成空白，
+                  用户看到"展开是空的"却不知道为什么。
+                  宁可显示原始内容，也不要有空白块。
+                -->
+                <pre v-else class="detail-text">{{ detailText(tool.detail) }}</pre>
               </div>
             </li>
           </ul>
