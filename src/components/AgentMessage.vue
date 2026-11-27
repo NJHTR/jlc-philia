@@ -106,7 +106,7 @@ void finalReasoning;
       <hr class="msg-rule" />
     </div>
     <!-- 思考：生成中可见，之后折叠成一行 -->
-    <div v-if="hasReasoning" class="think-block" :class="{ open: reasoningOpen }">
+    <div v-if="hasReasoning" class="think-wrap" :class="{ open: reasoningOpen }">
       <button
         type="button"
         class="think-head"
@@ -182,22 +182,24 @@ void finalReasoning;
   gap: 6px;
 }
 
-/* ── 思考块 ───────────────────────────────── */
-.think-block {
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.035);
-  overflow: hidden;
-}
+/* ── 思考块 ─────────────────────────────────
+   不用底色区分，靠**字体**：
+   · 更小（11px vs 正文 14px）
+   · 更轻的字重
+   · 斜体——像旁白/心里话，而不是说出来的话
+   · 行高略松，读起来不压迫
+   底色会把思考变成"另一个盒子"，而它其实是正文的前奏。 */
 .think-head {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 9px;
+  padding: 4px 0;
   background: none;
   border: none;
-  font-size: 11px;
-  color: #6b7684;
+  font-size: 12px;
+  font-style: italic;
+  color: #8a94a0;
   cursor: pointer;
   text-align: left;
 }
@@ -220,23 +222,28 @@ void finalReasoning;
   50% { opacity: 1; transform: scale(1); }
 }
 .think-label {
-  color: #3c4450;
+  color: #7a8591;
+  font-style: italic;
 }
 .think-toggle {
   margin-left: auto;
   color: #2f6f9f;
 }
-/* 生成中的思考正文：限定高度并自动滚到底，避免把消息撑得老高 */
+/* 生成中的思考正文：限定高度并自动滚到底，避免把消息撑得老高。
+   纯字体区分：小一号、斜体、色浅、行高松。 */
 .think-body {
   max-height: 128px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 10px 8px 21px;
-  font-size: 11px;
-  line-height: 1.55;
-  color: #7a8591;
+  padding: 2px 0 8px 20px;
+  font-size: 12px;
+  font-style: italic;
+  line-height: 1.7;
+  color: #8a94a0;
   white-space: pre-wrap;
   scrollbar-gutter: stable;
+  /* 左侧一条极淡的竖线，代替底色——宽度 1px，不形成"盒子" */
+  border-left: 1px solid rgba(60, 68, 80, 0.1);
 }
 
 /* ── 工具轨迹 ─────────────────────────────── */
@@ -353,10 +360,16 @@ void finalReasoning;
   color: #b3261e;
 }
 
-/* ── 正文 ─────────────────────────────────── */
+/* ── 正文 ───────────────────────────────────
+   与思考块的对比是**刻意设计**的：
+   正文 14px 正体深色 / 思考 12px 斜体浅色。
+   这样一眼能分出"这是它想的过程"和"这是它说的话"，不需要底色。 */
 .msg-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #2b3138;
 }
 /* 流式光标：伪元素，不改 DOM 结构，所以不会引起重排抖动 */
 .msg-text.is-streaming::after {
