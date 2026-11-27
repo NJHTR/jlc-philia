@@ -178,21 +178,46 @@ export function routeEvent(event: WakeEvent, options: RouteOptions = {}): WakeRe
     });
   }
 
-  // Tier 1 —— 相关度（可插拔）。默认不命中，所以群聊闲聊不会惊动任何人。
-  if (options.relevance) {
-    for (const agentId of agents) {
-      if (mentioned.has(agentId) || owners.has(agentId)) continue;
+  // Tier 1 —— 注意力过滤。
+  //
+  // ★ 这里曾经是「有 relevance 才命中，否则群聊闲聊不惊动任何人」。
+  // 那是错的：体系 §17 第 7 条把「必须被 @ 才能介入」列为**被否决的设计**，
+  // 理由一句话——"真实群聊里有人没被 @ 也主动播报"。
+  //
+  // 而且运行时 §3.1 对 MESSAGE 的定义是"**否**——先过注意力过滤"，
+  // 意思是"被唤醒后自己判断"，不是"不过滤就不唤醒"。
+  // 我们的实现把过滤退化成了丢弃，于是群聊里不 @ 就永远不理。
+  //
+  // 现在的做法：
+  //   · 给了 relevance 就用它算分（轻量判断，可以是关键词/领域）
+  //   · 没给 relevance 就**默认唤醒**，让 agent 自己决定说还是不说
+  //     （WATCH 是合法结果，而且有留痕——人能看到"它看了但没接话"）
+  //
+  // 〔代价〕群聊每条消息都会叫醒所有 agent 一次模型调用。
+  // 文档明确接受这个代价：质量优先，成本用工程手段解决（§17 第 22 条）。
+  for (const agentId of agents) {
+    if (mentioned.has(agentId) || owners.has(agentId)) continue;
+
+    if (options.relevance !== undefined) {
       const score = options.relevance(agentId, event);
-      if (score >= threshold) {
-        out.push({
-          agentId,
-          conversationId: conversation.conversationId,
-          source: 'MESSAGE',
-          seq,
-          reason: `内容与我相关（相关度 ${score.toFixed(2)}）`,
-        });
-      }
+      if (score < threshold) continue;
+      out.push({
+        agentId,
+        conversationId: conversation.conversationId,
+        source: 'MESSAGE',
+        seq,
+        reason: `内容与我相关（相关度 ${score.toFixed(2)}）`,
+      });
+      continue;
     }
+
+    out.push({
+      agentId,
+      conversationId: conversation.conversationId,
+      source: 'MESSAGE',
+      seq,
+      reason: '会话里有人说了一句，我看看要不要接',
+    });
   }
 
   return out;

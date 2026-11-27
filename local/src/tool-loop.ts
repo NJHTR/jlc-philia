@@ -353,13 +353,13 @@ export async function runToolLoop(
     try {
       const parsed = parseActions(modelResult.content);
       steps.push({ step, kind: 'actions', usage, error: null });
-      // 告诉前端这一轮结束了——它据此清掉临时气泡并拉完整消息。
-      options.broadcaster?.publish({
-        kind: 'turn_end',
-        conversationId: options.conversationId ?? '',
-        agentId: options.agentId,
-        turnId: options.turnId ?? String(step),
-      });
+      // ★ turn_end 不在这里发。
+      //
+      // 这一刻消息**还没落盘**——落盘发生在后面的 runTurn 里。
+      // 如果现在就发，前端会立刻拉取（拉不到）、清掉临时气泡，
+      // 于是「回复显示一点点然后整个消失」。
+      //
+      // 正确位置：worker 在 runtime.step() 返回之后发（那时已落盘）。
       options.onStep?.(steps[steps.length - 1]!);
       return {
         kind: 'actions',

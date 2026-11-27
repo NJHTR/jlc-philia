@@ -126,7 +126,7 @@ test('发一条消息 → 消息落盘 → worker 被唤醒并说话', async () 
   }
 });
 
-test('worker 只被该醒的消息唤醒：群聊里没点名不惊动', async () => {
+test('群聊没点名也会唤醒 agent（由它自己判断）', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jlc-servew2-'));
   await ensureLayout(root);
   await writeSelf(root, { actorId: 'u-1', displayName: '老王' });
@@ -163,9 +163,10 @@ test('worker 只被该醒的消息唤醒：群聊里没点名不惊动', async (
     });
     assert.equal(res.status, 201);
 
-    // 给 worker 一点时间；它不该醒
-    await new Promise((r) => setTimeout(r, 200));
-    assert.deepEqual(spoken, [], '群聊闲聊不该让 a-1 说话');
+    // 群聊没点名也会叫醒它。它会被叫醒，但**可以选择不说话**——
+    // 这里桩决策返回"说话"，所以验证的是"确实醒了"。
+    await waitUntil(() => spoken.length > 0, 3000);
+    assert.ok(spoken.length > 0, '群聊里没点名也会叫醒 agent');
   } finally {
     await handle.close();
     await rm(root, { recursive: true, force: true });

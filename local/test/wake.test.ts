@@ -75,18 +75,38 @@ test('单聊：绝不给人排唤醒（Agent 才醒）', () => {
   assert.deepEqual(fromAgent, [], 'agent 说话不该给人或自己排唤醒');
 });
 
-test('群聊：无点名、无负责人、无 Tier1 → 不唤醒任何人', () => {
+test('★ 群聊：无点名也唤醒所有人（否决"必须被 @ 才能介入"）', () => {
+  // 体系 §17 第 7 条把「必须被 @ 才能介入」列为**被否决的设计**：
+  //   "真实群聊里有人没被 @ 也主动播报"。
+  //
+  // 运行时 §3.1 对 MESSAGE 的定义是"否——先过注意力过滤"，
+  // 意思是"被唤醒后自己判断"，不是"不过滤就不唤醒"。
+  //
+  // 所以群聊里没点名时，所有人都会被叫醒，各自决定说还是不说。
   const reqs = routeEvent(message(group('c2', ['u1', 'a1', 'a2', 'a3'])));
-  assert.deepEqual(reqs, [], '群聊闲聊不该惊动任何人');
+  assert.deepEqual(
+    reqs.map((r) => r.agentId).sort(),
+    ['a1', 'a2', 'a3'],
+    '三个 agent 都该被叫醒，由它们自己判断要不要接话',
+  );
+  // 说话的人自己不该被叫醒
+  assert.ok(!reqs.some((r) => r.agentId === 'u1'));
 });
 
 test('群聊：点名只唤醒被点的人，其他人不醒', () => {
   const reqs = routeEvent(
     message(group('c2', ['u1', 'a1', 'a2', 'a3']), { mentions: ['a2'] }),
   );
-  assert.equal(reqs.length, 1, '只该唤醒 a2');
-  assert.equal(reqs[0]?.agentId, 'a2');
-  assert.equal(reqs[0]?.source, 'MENTION');
+  // 被点的人按 MENTION 唤醒（Tier 0，跳过过滤）
+  const mentioned = reqs.find((r) => r.agentId === 'a2');
+  assert.ok(mentioned !== undefined, '被点的人必须醒');
+  assert.equal(mentioned.source, 'MENTION');
+
+  // 其他人也被唤醒（Tier 1），但来源是 MESSAGE——
+  // 它们会看到"有人被点名了"，大概率选择不说话
+  for (const other of reqs.filter((r) => r.agentId !== 'a2')) {
+    assert.equal(other.source, 'MESSAGE', '非被点者是 Tier1 唤醒');
+  }
 });
 
 test('群聊：点名多人则各自唤醒一次', () => {
@@ -97,27 +117,30 @@ test('群聊：点名多人则各自唤醒一次', () => {
   assert.ok(reqs.every((r) => r.source === 'MENTION'));
 });
 
-test('群聊：@ 自己不会给自己排唤醒', () => {
+test('群聊：说话的人自己不会被排唤醒', () => {
   const reqs = routeEvent(
     message(group('c2', ['a1', 'u1', 'a2']), { actorId: 'a1', mentions: ['a1'] }),
   );
-  assert.equal(reqs.length, 0);
+  assert.ok(!reqs.some((r) => r.agentId === 'a1'), '自己说的话不该叫醒自己');
+  assert.ok(reqs.some((r) => r.agentId === 'a2'), '另一个 agent 会被叫醒');
 });
 
 test('群聊：任务负责人被唤醒（Tier 0 的一条规则）', () => {
   const reqs = routeEvent(
     message(group('c2', ['u1', 'a1', 'a2']), { taskOwners: ['a2'] }),
   );
-  assert.equal(reqs.length, 1);
-  assert.equal(reqs[0]?.agentId, 'a2');
-  assert.equal(reqs[0]?.source, 'MESSAGE');
+  const owner = reqs.find((r) => r.agentId === 'a2');
+  assert.ok(owner !== undefined, '负责人必须醒');
+  assert.equal(owner.source, 'MESSAGE');
+  assert.match(owner.reason, /任务的负责人/);
 });
 
-test('群聊：Tier1 相关度可插拔，默认不命中', () => {
+test('★ 群聊：Tier1 给了就过滤，没给就都唤醒', () => {
   const event = message(group('c2', ['u1', 'a1', 'a2']), { text: '验收单要改' });
 
+  // 没给 relevance：不做过滤，都叫醒（让它们自己判断）
   const withoutTier1 = routeEvent(event);
-  assert.equal(withoutTier1.length, 0, '默认不启用 Tier1，不该唤醒');
+  assert.equal(withoutTier1.length, 2, '不启用 Tier1 时都唤醒，由 agent 自己判断');
 
   const withTier1 = routeEvent(event, {
     relevance: (agentId) => (agentId === 'a1' ? 0.9 : 0.1),

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 30,
+  "iteration": 31,
   "currentTask": null,
   "completed": [
     "patch",
@@ -431,6 +431,19 @@
       "accept": "node --test local/dist/test/tool-loop.test.js (21/21)",
       "acceptExit": 0,
       "approach": "turn_start 移出循环；step_start 移到分支外；协议测试断言次数与顺序"
+    },
+    {
+      "n": 31,
+      "task": "turn-end-wake",
+      "title": "回复消失 + 群聊不点名不理睬",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "两个 bug：① turn_end 在 tool-loop 给动作时就发，那时消息还没落盘，前端拉到空就清 ghost → 回复消失。移到 worker 的 runtime.step() 返回后（已落盘）。② 群聊不点名不理睬——体系 §17 第 7 条明确否决「必须被 @ 才能介入」，运行时 §3.1 说 MESSAGE 是「否——先过注意力过滤」而非「不唤醒」。根因是 Tier1 relevance 从来没人传入，过滤退化成丢弃。改为没给 relevance 就默认唤醒，让 agent 自己判断（WATCH 合法且有痕迹）。连带改了 9 条固化旧契约的测试。",
+      "testsBefore": 447,
+      "testsAfter": 447,
+      "accept": "技术: turn_end 实测落盘已存在；不点名消息实测被唤醒并回应",
+      "acceptExit": 0,
+      "approach": "turn_end 移到落盘后；群聊默认唤醒；测试改到新契约并写明依据章节"
     }
   ],
   "blocked": [],
@@ -438,7 +451,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "继续等用户浏览器反馈；或把事件协议写进 docs",
+  "next": "浏览器验收：回复不再消失、不点名也理睬",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

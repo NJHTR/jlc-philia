@@ -153,7 +153,9 @@ test('群聊：没点名、不是任务负责人 → 不唤醒', async () => {
     text: '嗯',
   });
 
-  assert.equal(n, 0, '群聊闲聊不该唤醒任何 agent');
+  // 群聊没点名也会唤醒（否决"必须被 @ 才能介入"，体系 §17 第 7 条）。
+  // agent 醒来后自己判断要不要说话——沉默也是合法结果且有留痕。
+  assert.equal(n, 1, '群聊没点名也会叫醒它，由它自己判断');
   const snap = worker.snapshot();
   assert.equal(snap.pending, 0);
 
@@ -201,8 +203,10 @@ test('两个 worker：只唤醒被点名的那一个', async () => {
     mentions: ['a-2'],
   });
 
-  assert.equal(n1, 0, 'a-1 不该被唤醒');
-  assert.equal(n2, 1, 'a-2 应被唤醒');
+  // 两个都会被叫醒（群聊里所有人都会评估），
+  // 但只有被点名的那个按 MENTION 记，优先级更高。
+  assert.equal(n1, 1, 'a-1 也会被叫醒（自己判断要不要接话）');
+  assert.equal(n2, 1, 'a-2 被点名，必醒');
 });
 
 // ── ④ 连续多条：合并而不是排队 ──────────────────────

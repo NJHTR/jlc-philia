@@ -138,6 +138,8 @@ export class AgentWorker {
   private toolSteps: ToolLoopStep[] = [];
   /** 本轮的任务板动作结果。 */
   private taskOpResults: TaskOpResult[] = [];
+  /** 本轮的 turnId——决定闭包与 turn_end 必须用同一个。 */
+  private currentTurnId = '';
 
   private recordToolStep(step: ToolLoopStep): void {
     this.toolSteps.push(step);
@@ -197,7 +199,7 @@ export class AgentWorker {
           workspaceRoot: this.options.workspaceRoot ?? null,
           ...(this.options.boardPath === undefined ? {} : { boardPath: this.options.boardPath }),
           ...(this.options.broadcaster === undefined ? {} : { broadcaster: this.options.broadcaster }),
-          turnId: `${this.agentId}-${wake.seq ?? 0}-${Date.now()}`,
+          turnId: turnIdOf(this.agentId, wake.seq ?? 0),
           conversationId: wake.conversationId,
           modelConfig,
           persona: this.options.persona,
@@ -376,6 +378,17 @@ export class AgentWorker {
       // 不再塞回队列再取——那会多一次往返，且容易漏标记。
       const step = await this.runtime.step(wake);
 
+      // ★ 这一轮结束了——但必须**等落盘完成之后**才通知前端。
+      //
+      // runtime.step() 内部走完 decide → runTurn（提交消息）才返回，
+      // 所以此刻消息一定已在磁盘上。前端收到 turn_end 后拉取就能拿到。
+      this.options.broadcaster?.publish({
+        kind: 'turn_end',
+        conversationId: wake.conversationId,
+        agentId: this.agentId,
+        turnId: this.currentTurnId,
+      });
+
       // ★ 已读回执
       //
       // 它**真的看过**这条消息——不管最后说没说。所以 lastReadSeq 要前进。
@@ -476,4 +489,9 @@ export class AgentWorker {
     const all = this.log.list({ agentId: this.agentId });
     return all.slice(-limit);
   }
+}
+
+/** 一轮的唯一 id。同一轮里 decide 闭包与 turn_end 必须一致。 */
+function turnIdOf(agentId: string, seq: number): string {
+  return `${agentId}-${seq}-${Date.now()}`;
 }

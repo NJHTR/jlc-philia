@@ -592,7 +592,13 @@ test('★ 协议：turn_start 在第一个事件，turn_end 在最后', async ()
     await new Promise((r) => setTimeout(r, 50));
 
     assert.equal(kinds[0], 'turn_start', '第一个事件必须是 turn_start');
-    assert.equal(kinds[kinds.length - 1], 'turn_end', '最后一个事件必须是 turn_end');
+    // ★ turn_end **不在 tool-loop 里发**。
+    //
+    // 原因：tool-loop 结束时消息还没落盘（落盘在后面的 runTurn 里）。
+    // 如果那时就发 turn_end，前端会立刻拉取（拉不到）并清掉临时气泡，
+    // 表现为「回复显示一点点然后整个消失」。
+    // 正确位置是 worker 的 runtime.step() 返回之后——那时已落盘。
+    assert.ok(!kinds.includes('turn_end'), 'tool-loop 不该发 turn_end，它由 worker 在落盘后发');
     // turn_start 不能在中间再出现
     assert.equal(kinds.indexOf('turn_start'), kinds.lastIndexOf('turn_start'), '不该重复出现');
   });
