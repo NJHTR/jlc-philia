@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 36,
+  "iteration": 37,
   "currentTask": null,
   "completed": [
     "patch",
@@ -27,7 +27,8 @@
     "mention-wake",
     "streaming",
     "ui-design",
-    "process-block"
+    "process-block",
+    "retention"
   ],
   "history": [
     {
@@ -510,6 +511,19 @@
       "accept": "node --test local/dist/test/process.test.js (21/21)",
       "acceptExit": 0,
       "approach": "activityOf 归类表照抄 DSH；summarizeProcess 按次数降序；交互规则：生成中展开、结束后收起、手动优先"
+    },
+    {
+      "n": 37,
+      "task": "retention",
+      "title": "Retention 分级：重要步骤不折叠",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读 EasyCode guardian-context/src/enforcement.rs：BudgetPriority 枚举 + Retention 三态，Ord 升序（越靠前越先驱逐），\"老的先走\"只在同档位内生效。我们原来用数值 priority（越大越重要），方向相反易错，改成枚举。UI 上新增 retentionOfTool：有副作用的工具（改文件/任务板动作/问人）标 Required 不进折叠块，直接显示带「必看」标记；命令归 Commentary 折叠但摘要标出；读取类折叠。实测分类全部正确。",
+      "testsBefore": 469,
+      "testsAfter": 474,
+      "accept": "node --test local/dist/test/process.test.js (26/26)",
+      "acceptExit": 0,
+      "approach": "BUDGET_PRIORITY 枚举替代数值；evictionRank 用 indexOf；UI Required 独立显示"
     }
   ],
   "blocked": [],
@@ -517,7 +531,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收过程块观感；或处理 speak 被当工具调",
+  "next": "浏览器验收：必看步骤独立显示、折叠块只剩读取类",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -541,6 +555,12 @@
       "evidence": "单独跑 10 次全过；全量跑 3 次里 1 次失败。报错是 rename EPERM，Windows 典型竞态。本轮未改动 fsx。",
       "decision": "确认为已知 flaky，非本轮引入。单测稳定，全量偶发。",
       "next": "若影响 CI，考虑全量跑时给 fsx-race 串行标记，或加大重试窗口。"
+    },
+    {
+      "what": "模型是否调工具不稳定",
+      "evidence": "连续三次不同措辞的提示（\"看板\"、\"claim_task 认领\"）都没触发工具调用，agent 直接回话。但更早的轮次里它调过 list_tasks/claim_task/complete_task。",
+      "decision": "与 Retention 分级无关；分级逻辑已用单元测试+直接调用验证。归因于模型选择，非实现缺陷。",
+      "next": "若影响可用性，考虑在装配里给出更明确的动作提示；但注意别退化成提示词硬编码。"
     }
   ]
 }

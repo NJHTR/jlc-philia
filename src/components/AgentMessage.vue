@@ -95,9 +95,50 @@ const counts = computed(() => {
 
 const totalLatency = computed(() => traceSteps.value.reduce((n, s) => n + s.latencyMs, 0));
 
+/**
+ * **必看的步骤**：有副作用的工具（改文件、认领任务、问人）。
+ *
+ * 它们**不放进折叠块**，而是直接显示在摘要行下面。
+ * 〔为什么〕如果不看就折叠，人不知道"它改了什么、接了哪个活"——
+ * 而这些恰恰是最需要当场确认的事。
+ *
+ * 这是 EasyCode 的 Retention 语义在 UI 上的用法：
+ * Required 不参与折叠，Optional 才参与。
+ */
+const pinnedTools = computed(() => {
+  const out: Array<{ key: string; name: string; args: string; ok: boolean; digest: string; code?: string }> = [];
+  for (const step of traceSteps.value) {
+    for (const [ti, tool] of (step.tools ?? []).entries()) {
+      if (tool.retention !== 'Required') continue;
+      out.push({
+        key: step.step + '-' + ti,
+        name: tool.name,
+        args: tool.args,
+        ok: tool.ok,
+        digest: tool.digest,
+        ...(tool.code === undefined ? {} : { code: tool.code }),
+      });
+    }
+  }
+  return out;
+});
+
+/** 折叠块里的工具数（不含 pinned）。 */
+const foldedToolCount = computed(() => {
+  let n = 0;
+  for (const step of traceSteps.value) {
+    for (const tool of step.tools ?? []) {
+      if (tool.retention !== 'Required') n += 1;
+    }
+  }
+  n += props.liveTools?.length ?? 0;
+  return n;
+});
+
 /** 一行摘要：`搜索 3 · 读取 2 · 思考 320 字 · 3.9s` */
 const summary = computed(() => {
   const parts = counts.value.map((c) => `${c.label} ${c.count}`);
+  if (pinnedTools.value.length > 0) parts.push(`必看 ${pinnedTools.value.length}`);
   if (reasoningText.value.length > 0) parts.push(`思考 ${reasoningText.value.length} 字`);
   if (totalLatency.value > 0) parts.push(fmtMs(totalLatency.value));
   if (props.streaming === true) parts.push('进行中');
@@ -190,7 +231,20 @@ watch(
       <hr class="msg-rule" />
     </div>
 
-    <!-- ★ 一个过程块：思考与工具在同一层（照 DSH） -->
+    <!-- ★ 必看的步骤：有副作用的工具，不参与折叠（Retention = Required） -->
+    <ul v-if="pinnedTools.length" class="pinned-tools">
+      <li v-for="tool in pinnedTools" :key="tool.key" class="pinned-tool">
+        <span class="pinned-badge">必看</span>
+        <code class="tool-name">{{ tool.name }}</code>
+        <span class="tool-args">{{ tool.args }}</span>
+        <span class="tool-mark" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
+          {{ tool.ok ? '成功' : (tool.code || '失败') }}
+        </span>
+        <span class="tool-digest">{{ tool.digest }}</span>
+      </li>
+    </ul>
+
+    <!-- ★ 一个过程块：思考与可折叠的工具（照 DSH） -->
     <div class="process-block" :class="{ open: processOpen }">
       <button type="button" class="process-head" :aria-expanded="processOpen" @click="toggleProcess">
         <span class="process-pulse" :class="{ live: streaming }" aria-hidden="true" />
@@ -298,6 +352,29 @@ watch(
 }
 
 /* ── 过程块（思考 + 工具合一） ─────────────────── */
+/* ── 必看的步骤（Retention = Required）───────────────
+   有副作用的工具不参与折叠：改了什么文件、接了哪个活、问了什么。
+   人不看就不知道发生了什么变化——折叠在这里是危险的。 */
+.pinned-tools {
+  list-style: none;
+  margin: 0 0 2px;
+  padding: 0;
+}
+.pinned-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  padding: 2px 0;
+}
+.pinned-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #8a5a00;
+  flex: 0 0 auto;
+}
+
 .process-block { background: transparent; }
 .process-head {
   display: flex; align-items: center; gap: 7px; width: 100%;

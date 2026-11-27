@@ -27,7 +27,9 @@ import {
   summaryLine,
   reasoningText,
   liveReasoningHint,
+  retentionOfTool,
 } from '../src/process.js';
+import { BUDGET_PRIORITY } from '../src/assemble.js';
 
 // ══════════════════════════════════════════════════
 // ① 类别归类
@@ -204,4 +206,41 @@ test('实时提示去掉 Markdown 强调符', () => {
 test('实时提示：空思考给空串', () => {
   assert.equal(liveReasoningHint(''), '');
   assert.equal(liveReasoningHint('\n\n'), '');
+});
+
+// ══════════════════════════════════════════════════
+// ⑦ Retention 分级（借用 EasyCode 的档词语义）
+// ══════════════════════════════════════════════════
+
+test('★ 有副作用的工具是 Required——不折叠', () => {
+  // 改文件、认领任务、问人：人不看就不知道发生了什么变化。
+  assert.equal(retentionOfTool('apply_patch'), 'Required');
+  assert.equal(retentionOfTool('write_file'), 'Required');
+  assert.equal(retentionOfTool('claim_task'), 'Required');
+  assert.equal(retentionOfTool('decline_task'), 'Required');
+  assert.equal(retentionOfTool('complete_task'), 'Required');
+  assert.equal(retentionOfTool('ask_user_question'), 'Required');
+});
+
+test('读取类工具可折叠（Optional(Tool)）', () => {
+  assert.equal(retentionOfTool('read_file'), 'Optional(Tool)');
+  assert.equal(retentionOfTool('grep'), 'Optional(Tool)');
+  assert.equal(retentionOfTool('list'), 'Optional(Tool)');
+});
+
+test('执行命令折叠但归到 Commentary 档（摘要里要标出来）', () => {
+  assert.equal(retentionOfTool('bash'), 'Optional(Commentary)');
+  assert.equal(retentionOfTool('pwsh'), 'Optional(Commentary)');
+  assert.equal(retentionOfTool('run_code'), 'Optional(Commentary)');
+});
+
+test('未知工具默认可折叠（不当作 Required）', () => {
+  // 〔为什么〕把未知当 Required 会让折叠块越来越长；
+  // 而它没有副作用的话，折叠是安全的。
+  assert.equal(retentionOfTool('mystery'), 'Optional(Tool)');
+});
+
+test('★ 档位是可排序的（EasyCode 的 BudgetPriority 顺序）', () => {
+  // 越靠前越先被驱逐/折叠
+  assert.deepEqual([...BUDGET_PRIORITY], ['ToolDescription', 'Commentary', 'Tool', 'Image']);
 });

@@ -397,7 +397,7 @@ test('G4：小窗口下 Required（被 @ 那条）必在，预算不溢出', () 
       text: 'u-1: @a-1 看下这个',
       seq: 50,
     },
-    { id: 'big-summary', kind: 'summary', retention: { kind: 'Optional', priority: 1 }, text: 'x'.repeat(4000) },
+    { id: 'big-summary', kind: 'summary', retention: { kind: 'Optional', priority: 'Commentary' }, text: 'x'.repeat(4000) },
     { id: 'hist-1', kind: 'recent', retention: { kind: 'Historical' }, text: 'x'.repeat(400), age: 9 },
     { id: 'hist-2', kind: 'recent', retention: { kind: 'Historical' }, text: 'x'.repeat(400), age: 1 },
   ];

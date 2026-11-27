@@ -11,6 +11,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+const PRIORITIES = ['ToolDescription', 'Commentary', 'Tool', 'Image'] as const;
+
 import {
   assemble,
   estimateTokens,
@@ -76,7 +78,7 @@ test('基本：预算够用时全部保留，不驱逐任何段', () => {
     contextWatermark: 100,
     segments: [
       seg('a', 'pointer', { kind: 'Required' }, ascii(10)),
-      seg('b', 'summary', { kind: 'Optional', priority: 5 }, ascii(10)),
+      seg('b', 'summary', { kind: 'Optional', priority: 'Image' }, ascii(10)),
       seg('c', 'recent', { kind: 'Historical' }, ascii(10)),
     ],
   });
@@ -94,9 +96,9 @@ test('Required 优先保留：空间紧张时先砍 Optional，Required 全在',
     contextWatermark: 100,
     segments: [
       seg('req', 'mentioned', { kind: 'Required' }, ascii(200)),
-      seg('o1', 'summary', { kind: 'Optional', priority: 9 }, ascii(200)),
-      seg('o2', 'summary', { kind: 'Optional', priority: 5 }, ascii(200)),
-      seg('o3', 'summary', { kind: 'Optional', priority: 1 }, ascii(200)),
+      seg('o1', 'summary', { kind: 'Optional', priority: 'Image' }, ascii(200)),
+      seg('o2', 'summary', { kind: 'Optional', priority: 'Image' }, ascii(200)),
+      seg('o3', 'summary', { kind: 'Optional', priority: 'Commentary' }, ascii(200)),
     ],
   });
   assert.equal(r.ok, true);
@@ -110,9 +112,9 @@ test('驱逐顺序：Optional 低位 → Optional 高位 → Historical', () => 
     contextWatermark: 100,
     segments: [
       seg('hist', 'recent', { kind: 'Historical' }, ascii(10), { age: 100 }),
-      seg('low', 'summary', { kind: 'Optional', priority: 1 }, ascii(10)),
-      seg('mid', 'summary', { kind: 'Optional', priority: 5 }, ascii(10)),
-      seg('big', 'summary', { kind: 'Optional', priority: 1 }, ascii(100)),
+      seg('low', 'summary', { kind: 'Optional', priority: 'Commentary' }, ascii(10)),
+      seg('mid', 'summary', { kind: 'Optional', priority: 'Image' }, ascii(10)),
+      seg('big', 'summary', { kind: 'Optional', priority: 'Commentary' }, ascii(100)),
     ],
   });
   // 预算 60，Required 0。admission 顺序：mid(5) → hist/lows…
@@ -221,9 +223,9 @@ test('装配是确定性的：同样输入多次跑得到同样结果', () => {
     contextWatermark: 100,
     segments: [
       seg('req', 'mentioned', { kind: 'Required' }, ascii(10)),
-      seg('o1', 'summary', { kind: 'Optional', priority: 3 }, ascii(20), { age: 5 }),
-      seg('o2', 'summary', { kind: 'Optional', priority: 3 }, ascii(20), { age: 1 }),
-      seg('o3', 'summary', { kind: 'Optional', priority: 7 }, ascii(20), { age: 9 }),
+      seg('o1', 'summary', { kind: 'Optional', priority: 'Tool' }, ascii(20), { age: 5 }),
+      seg('o2', 'summary', { kind: 'Optional', priority: 'Tool' }, ascii(20), { age: 1 }),
+      seg('o3', 'summary', { kind: 'Optional', priority: 'Image' }, ascii(20), { age: 9 }),
       seg('h1', 'recent', { kind: 'Historical' }, ascii(20), { age: 50 }),
     ],
   };
@@ -245,7 +247,7 @@ test('装配：预算恒不被突破（随机规模跑 200 次）', () => {
           ? { kind: 'Required' }
           : i % 4 === 1
             ? { kind: 'Historical' }
-            : { kind: 'Optional', priority: i % 5 };
+            : { kind: 'Optional', priority: PRIORITIES[i % PRIORITIES.length] ?? 'Tool' };
       segments.push(seg(`s${i}`, 'summary', retention, ascii(1 + (i * 7) % 40), { age: i }));
     }
     const r = assemble({ segments, windowTokens: 200, contextWatermark: 1000 });
@@ -263,7 +265,7 @@ test('诊断：explainAssembly 说清保留/驱逐/不可见', () => {
     contextWatermark: 10,
     segments: [
       seg('req', 'mentioned', { kind: 'Required' }, ascii(10)),
-      seg('big', 'summary', { kind: 'Optional', priority: 1 }, ascii(100)),
+      seg('big', 'summary', { kind: 'Optional', priority: 'Commentary' }, ascii(100)),
       seg('future', 'recent', { kind: 'Historical' }, '未来', { seq: 99 }),
     ],
   });

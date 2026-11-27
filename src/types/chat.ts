@@ -93,6 +93,8 @@ export interface TraceStep {
     ok: boolean;
     code?: string;
     digest: string;
+    /** 在过程块里的保留级别。Required 的步骤不折叠。 */
+    retention?: 'Required' | 'Optional(Tool)' | 'Optional(Commentary)';
     /** 可展开的详情——结构化，按类型渲染。 */
     detail?: ToolDetail;
     truncated?: boolean;

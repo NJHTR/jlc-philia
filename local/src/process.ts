@@ -151,6 +151,35 @@ export function liveDetailOf(args: unknown): string {
   return '';
 }
 
+/**
+ * 工具在**过程块里的保留级别**——这是一个 UI 决定，借用 EasyCode 的档词语义。
+ *
+ * 规则来自"人必须看到什么"，不是"哪个更重要"：
+ *
+ *   Required     有**副作用**的动作（改文件、认领任务、问人）
+ *                —— 人不看就可能不知道发生了什么变化。永不折叠。
+ *   Optional(Tool)      读取类（读文件、搜索、列目录）
+ *                —— 结果已经在摘要里给了指针，折叠可接受。
+ *   Optional(Commentary) 执行命令
+ *                —— 折叠，但摘要里必须标出来（它可能有副作用）。
+ *
+ * 〔为什么用 EasyCode 的档位而不是自造布尔〕因为档位是可排序的，
+ * 将来要"只显示 Required"或"按档位过滤"时不用再加一套。
+ */
+export type ProcessRetention = 'Required' | 'Optional(Tool)' | 'Optional(Commentary)';
+
+export function retentionOfTool(name: string): ProcessRetention {
+  const kind = activityOf(name);
+  // 有副作用的，人必须看到
+  if (kind === 'edit' || kind === 'write') return 'Required';
+  // 推进计划的（认领/拒绝/完成/问人），人必须看到
+  if (kind === 'plan' || kind === 'questions') return 'Required';
+  // 执行命令：折叠但摘要里标注
+  if (kind === 'commands' || kind === 'code') return 'Optional(Commentary)';
+  // 读取类：折叠
+  return 'Optional(Tool)';
+}
+
 // ── 摘要 ────────────────────────────────────────────
 
 export interface ProcessCount {

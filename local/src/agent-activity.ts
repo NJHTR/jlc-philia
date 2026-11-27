@@ -24,7 +24,7 @@
 
 import type { ToolLoopStep } from './tool-loop.js';
 import type { WorkerStats } from './worker.js';
-import { summarizeProcess, type ProcessSummary } from './process.js';
+import { summarizeProcess, retentionOfTool, type ProcessSummary } from './process.js';
 
 // ── L2：步骤时间线 ──────────────────────────────────
 
@@ -93,6 +93,11 @@ export interface ToolCallView {
   detail?: ToolDetail;
   /** 结果被截断了吗。 */
   truncated?: boolean;
+  /**
+   * 在过程块里的保留级别（UI 决定，借用 EasyCode 的档词语义）。
+   * Required 的步骤不折叠——它们有副作用，人不看就不知道发生了什么。
+   */
+  retention: 'Required' | 'Optional(Tool)' | 'Optional(Commentary)';
   /** 耗时。 */
   durationMs: number;
 }
@@ -179,6 +184,7 @@ export function toStepView(step: ToolLoopStep): TraceStepView {
         args: digestArgs(parsedArgs),
         ok: result.ok,
         digest: digestToolResult(name, result.value, result.content),
+        retention: retentionOfTool(name),
         durationMs: result.durationMs,
       };
       const detail = buildDetail(name, result.value, result.content);

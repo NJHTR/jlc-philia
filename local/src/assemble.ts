@@ -29,12 +29,46 @@ export const KIND_ORDER = [
 
 export type SegmentKind = (typeof KIND_ORDER)[number];
 
+/**
+ * 可选内容的驱逐优先级——**照 EasyCode 的 `BudgetPriority`**。
+ *
+ * EasyCode 原文（`guardian-context/src/enforcement.rs`）：
+ *
+ *     /// Eviction priority within a profile; older items at the same priority go first.
+ *     enum BudgetPriority {
+ *         ToolDescription,
+ *         Commentary,
+ *         Tool,
+ *         Image,
+ *     }
+ *
+ * 关键在 `Ord` 是**升序**：枚举越靠前，越先被驱逐。
+ * 而"老的先走"只在**同一优先级内**生效——跨优先级先看档位。
+ *
+ * 〔为什么用枚举而不是数字〕因为数字的语义方向很容易搞反
+ * （"大的先驱逐"还是"大的更重要"？）。枚举名本身就是语义。
+ */
+export const BUDGET_PRIORITY = [
+  /** 最先放弃：工具描述（名字 + 参数概要够用时就砍掉详细说明）。 */
+  'ToolDescription',
+  /** 其次：旁注/背景信息。 */
+  'Commentary',
+  /** 再次：工具结果正文（保留摘要即可）。 */
+  'Tool',
+  /** 最后才放弃：图片（一旦被砍，模型就完全看不到）。 */
+  'Image',
+] as const;
+
+export type BudgetPriority = (typeof BUDGET_PRIORITY)[number];
+
 /** 保留级别。 */
 export type Retention =
   | { kind: 'Required' }
   | { kind: 'Historical' }
-  /** `priority` 越大越重要；0 是最低。 */
-  | { kind: 'Optional'; priority: number };
+  /**
+   * `priority` 越**靠前**越先被驱逐（与 {@link BUDGET_PRIORITY} 的顺序一致）。
+   */
+  | { kind: 'Optional'; priority: BudgetPriority };
 
 export interface Segment {
   id: string;
@@ -113,11 +147,40 @@ function tokensOf(segment: Segment, estimate: (text: string) => number): number 
   return estimate(segment.text);
 }
 
-/** 驱逐顺序：Optional 低位 → Optional 高位 → Historical。Required 不参与。 */
+/**
+ * 驱逐顺序——**照 EasyCode 的两级规则**：
+ *
+ *   1. **先看档位**：Optional(ToolDescription) → Optional(Commentary)
+ *      → Optional(Tool) → Optional(Image) → Historical → Required
+ *   2. **同档位内老的先走**（EasyCode 注释原文：
+ *      "older items at the same priority go first"）
+ *
+ * 〔为什么档位优先于年龄〕一张三小时前的图片仍然比一份刚刚生成的工具描述
+ * 更值钱——年龄只是同档位内的次序。把年龄放在前面会让"老但重要"的东西
+ * 被先砍掉。
+ *
+ * Required 用 Infinity：它根本不进入驱逐队列（上面已经分离），
+ * 这里只是防御性写法。
+ */
 function evictionRank(segment: Segment): number {
-  if (segment.retention.kind === 'Optional') return segment.retention.priority;
-  if (segment.retention.kind === 'Historical') return 1_000_000;
-  return Number.POSITIVE_INFINITY;
+  switch (segment.retention.kind) {
+    case 'Optional':
+      // 枚举在 BUDGET_PRIORITY 里的下标就是档位：越小越先驱逐
+      return BUDGET_PRIORITY.indexOf(segment.retention.priority);
+    case 'Historical':
+      return 1_000_000;
+    default:
+      return Number.POSITIVE_INFINITY;
+  }
+}
+
+/**
+ * 同档位内"老的先走"：年龄越大，序号越靠前（越先被选中驱逐）。
+ *
+ * 段的 `age` 由装配方给（越大越老）。没给 age 视为最新。
+ */
+function ageRank(segment: Segment): number {
+  return -(segment.age ?? 0);
 }
 
 export function assemble(input: AssembleInput): AssembleResult {

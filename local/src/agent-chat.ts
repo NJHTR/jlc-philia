@@ -388,7 +388,8 @@ export async function collectSegments(
     segments.push({
       id: 'pending',
       kind: 'pending',
-      retention: { kind: 'Optional', priority: 5 },
+      // 待办属于「旁注」档：比工具结果更值钱，但不如历史消息必留
+      retention: { kind: 'Optional', priority: 'Commentary' },
       text: `待处理的消息 seq：${cursor.pendingSet.join(', ')}`,
     });
   }
