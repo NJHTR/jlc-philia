@@ -213,11 +213,16 @@ export class AgentWorker {
         //
         // 为什么在这里而不是 step 前：step 前 toolSteps 还是空的。
         // 为什么在这里而不是 step 后：step 内部就要落盘消息了，晚了。
-        this.runtime.setMessageExtra(
-          this.toolSteps.length > 0 ? { trace: this.toolSteps.map(toStepView) } : undefined,
-        );
-
-        if (outcome.kind === 'actions') return outcome.decision;
+        // 只有收敛成动作时才落消息——其它三种结局不发言。
+        if (outcome.kind === 'actions') {
+          // 轨迹 + 思维链一起交给运行时，随消息落盘。
+          // 思考也存下来：不然刷新页面就看不到"它是怎么想的"了。
+          this.runtime.setMessageExtra({
+            ...(this.toolSteps.length > 0 ? { trace: this.toolSteps.map(toStepView) } : {}),
+            ...(outcome.reasoning !== '' ? { reasoning: outcome.reasoning } : {}),
+          });
+          return outcome.decision;
+        }
 
         // 其它三种结局：不发言，但留痕。抛一个带原因的错，
         // 让 AgentRuntime 记成 DECISION_FAILED（它会把原因写进痕迹）。

@@ -74,6 +74,11 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
       // 轨迹只在**第一条**上留一份：一条 burst 是同一次发言的碎片，
       // 每条都带会把同一份轨迹存好几遍。
       const trace = extra?.trace;
+      const reasoning = extra?.reasoning;
+      // meta 只在第一条上写：一条 burst 是同一次发言的碎片，
+      // 每条都带会把同一份轨迹和思考存好几遍。
+      const meta =
+        index0Meta(trace, reasoning);
       for (const [index, text] of segments.entries()) {
         seq += 1;
         await appendToMirror(root, conversationId, {
@@ -82,7 +87,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
           actorId: options.agentId,
           kind: burst ? 'burst' : 'text',
           text,
-          ...(index === 0 && trace !== undefined ? { meta: { trace } } : {}),
+          ...(index === 0 && meta !== undefined ? { meta } : {}),
         });
         seqs.push(seq);
       }
@@ -133,4 +138,15 @@ export { describeWorkspaces };
 /** 暴露 agent 私有区路径，供 CLI 建目录/查看。 */
 export function agentDirs(root: string, agentId: string) {
   return agentPaths(root, agentId);
+}
+
+/** 只有真的有内容时才建 meta 对象——空的 meta 落盘是噪音。 */
+function index0Meta(
+  trace: unknown,
+  reasoning: string | undefined,
+): Record<string, unknown> | undefined {
+  const meta: Record<string, unknown> = {};
+  if (trace !== undefined) meta['trace'] = trace;
+  if (reasoning !== undefined && reasoning !== '') meta['reasoning'] = reasoning;
+  return Object.keys(meta).length === 0 ? undefined : meta;
 }

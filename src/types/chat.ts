@@ -51,6 +51,12 @@ export interface ChatMessage {
    * 默认收起——人先读它说的话，需要复盘时再展开看它调了什么。
    */
   trace?: TraceStep[] | null;
+  /**
+   * 这一轮的思维链（随消息落盘）。
+   *
+   * 流式时来自 SSE 增量；落盘后来自消息本身——所以刷新页面也能看到。
+   */
+  reasoning?: string | null;
 }
 
 /** L2 步骤 + L3 证据指针（与服务端 TraceStepView 同形）。 */

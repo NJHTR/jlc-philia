@@ -72,10 +72,10 @@ export class AgentRuntime {
    * 运行时**不知道**它的形状——只负责把这个不透明的值转发给驱动层。
    * 这样"轨迹是什么"的知识只存在于产生它（tool-loop）和使用它（驱动）的两端。
    */
-  private messageExtra: { trace?: unknown } | undefined;
+  private messageExtra: { trace?: unknown; reasoning?: string } | undefined;
 
   /** 跑一步之前设置；下一步会清空。 */
-  setMessageExtra(extra: { trace?: unknown } | undefined): void {
+  setMessageExtra(extra: { trace?: unknown; reasoning?: string } | undefined): void {
     this.messageExtra = extra;
   }
 

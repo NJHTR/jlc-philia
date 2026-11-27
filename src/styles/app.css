@@ -141,8 +141,24 @@
   scrollbar-gutter: stable;
 }
     .timestamp { margin-bottom: 5px; color: #667985; font-size: 10px; text-align: center; }
-    .bubble { max-width: 74%; padding: 9px 11px; border: 1px solid #e5eaf0; border-radius: 7px; background: rgba(255,255,255,.91); color: #384751; font-size: 10px; line-height: 1.55; box-shadow: 0 1px 2px #24364b0a; }
-    .bubble.outgoing { align-self: flex-end; border-color: #cde0fc; background: rgba(222,237,255,.93); }
+    .bubble {
+  max-width: 74%;
+  /* ★ 去底色：消息不再是一个"卡片"，而是页面上的文字块。
+     用间距和抬头线分组，不用盒子。这也是用户要的方向。 */
+  padding: 2px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #2b3138;
+  font-size: 14px;
+  line-height: 1.65;
+  box-shadow: none;
+}
+    .bubble.outgoing {
+  align-self: flex-end;
+  border: none;
+  background: transparent;
+}
     .message-item { display: flex; max-width: min(80%, 680px); flex-direction: column; align-self: flex-start; gap: 3px; }
     .message-item.outgoing { align-self: flex-end; align-items: flex-end; }
     .message-item .bubble { max-width: 100%; }

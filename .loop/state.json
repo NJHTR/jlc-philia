@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 27,
+  "iteration": 28,
   "currentTask": null,
   "completed": [
     "patch",
@@ -392,6 +392,19 @@
       "accept": "npx vue-tsc -b (0) + npx vite build",
       "acceptExit": 0,
       "approach": "去掉 background，用 font-size/font-style/color/line-height 做层级；左侧 hairline 代替底板"
+    },
+    {
+      "n": 28,
+      "task": "no-bg",
+      "title": "去消息底色 + 思考随消息落盘",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户截图指出\"还是有底色\"。我上轮只去了思考块 background，但白卡是 .bubble 本身（background rgba(255,255,255,.91) + border + shadow + font-size:10px）。全部去掉，改用间距与抬头线分组。第二个问题：思考在完成后消失——reasoning 只在流式状态里没落盘。改为整轮累积（上限4000字）写进 meta.reasoning，serve 返回，前端优先实时增量、其次落盘值。实测 seq33 195字 / seq35 485字，刷新后可见。",
+      "testsBefore": 444,
+      "testsAfter": 444,
+      "accept": "npx vue-tsc -b (0) + vite build + 接口实测 reasoning 返回",
+      "acceptExit": 0,
+      "approach": ".bubble 全透明；reasoning 走 meta 落盘；null 时不显示思考块"
     }
   ],
   "blocked": [],
@@ -399,7 +412,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收思考与正文的视觉区分是否够清楚",
+  "next": "浏览器验收：消息无底色、思考行可见、刷新后仍在",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

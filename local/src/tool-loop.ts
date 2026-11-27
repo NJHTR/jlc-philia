@@ -105,7 +105,14 @@ export interface ToolLoopStep {
 }
 
 export type ToolLoopOutcome =
-  | { kind: 'actions'; decision: TurnDecision; steps: ToolLoopStep[]; usage: UsageSummary[] }
+  | {
+      kind: 'actions';
+      decision: TurnDecision;
+      steps: ToolLoopStep[];
+      usage: UsageSummary[];
+      /** 整轮累积的思维链（已截断）。随消息落盘，供事后查看。 */
+      reasoning: string;
+    }
   | { kind: 'steps_exhausted'; steps: ToolLoopStep[]; usage: UsageSummary[] }
   | { kind: 'timeout'; steps: ToolLoopStep[]; usage: UsageSummary[] }
   | { kind: 'failed'; error: string; steps: ToolLoopStep[]; usage: UsageSummary[] };
@@ -132,6 +139,17 @@ export async function runToolLoop(
   const startedAt = Date.now();
   const steps: ToolLoopStep[] = [];
   const usages: UsageSummary[] = [];
+  /**
+   * 整轮累积的思维链。
+   *
+   * **为什么要留着它**：流式时前端能看到思考；但消息落盘后如果只存正文，
+   * 刷新页面思考就消失了——人看不到"它是怎么想的"。
+   * 所以把它随消息一起存进 meta。
+   *
+   * 长度上限 4000 字：思考可以有几千字，全存会让消息日志膨胀，
+   * 而超过这个长度人也不会读。
+   */
+  let reasoningText = '';
 
   const available = options.registry.definitions(options.agentId);
   const schemas: ModelToolSchema[] = toModelSchemas(available);
@@ -212,6 +230,10 @@ export async function runToolLoop(
       const error = e instanceof Error ? e.message : String(e);
       steps.push({ step, kind: 'invalid', usage: null, error });
       return { kind: 'failed', error, steps, usage: usages };
+    }
+
+    if (modelResult.reasoning !== null && modelResult.reasoning !== '') {
+      reasoningText += modelResult.reasoning;
     }
 
     const usage: UsageSummary = {
@@ -317,7 +339,13 @@ export async function runToolLoop(
         turnId: options.turnId ?? String(step),
       });
       options.onStep?.(steps[steps.length - 1]!);
-      return { kind: 'actions', decision: parsed, steps, usage: usages };
+      return {
+        kind: 'actions',
+        decision: parsed,
+        steps,
+        usage: usages,
+        reasoning: reasoningText.slice(0, 4000),
+      };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       steps.push({ step, kind: 'invalid', usage, error });

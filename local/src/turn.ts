@@ -392,7 +392,7 @@ export interface TurnDrivers {
    */
   appendMessages(
     segments: string[],
-    extra?: { trace?: unknown },
+    extra?: { trace?: unknown; reasoning?: string },
   ): Promise<number[]>;
   applyTaskOps(ops: TurnAction[]): Promise<void>;
 }
@@ -407,7 +407,7 @@ export interface TurnInput {
   /** 装配时拍的可见截止。 */
   contextWatermark?: number;
   /** 附到这批消息上的额外信息（工具轨迹）。 */
-  messageExtra?: { trace?: unknown };
+  messageExtra?: { trace?: unknown; reasoning?: string };
   now?: () => number;
 }
 

@@ -45,8 +45,13 @@ const reasoningOpen = ref(false);
 /** 轨迹展开状态。默认收起——先读它说的话。 */
 const traceOpen = ref(false);
 
-const finalReasoning = computed(() => '');
-const hasReasoning = computed(() => (props.liveReasoning ?? '').length > 0);
+/** 优先用实时增量；没有则用消息里落盘的。刷新页面后就靠后者。 */
+const reasoningText = computed(() => {
+  const liveText = props.liveReasoning ?? '';
+  if (liveText !== '') return liveText;
+  return props.message.reasoning ?? '';
+});
+const hasReasoning = computed(() => reasoningText.value.length > 0);
 const traceSteps = computed(() => props.message.trace ?? []);
 const hasTrace = computed(() => traceSteps.value.length > 0 || (props.liveTools?.length ?? 0) > 0);
 
@@ -61,7 +66,7 @@ const traceSummary = computed(() => {
 
 /** 思考块折叠后的那一行。 */
 const reasoningSummary = computed(() => {
-  const chars = (props.liveReasoning ?? '').length;
+  const chars = reasoningText.value.length;
   if (chars === 0) return '思考过程';
   return `思考过程 · ${chars} 字`;
 });
@@ -95,7 +100,6 @@ function toggleReasoning(): void {
   reasoningOpen.value = !reasoningOpen.value;
 }
 
-void finalReasoning;
 </script>
 
 <template>
@@ -120,7 +124,7 @@ void finalReasoning;
         </span>
         <span v-if="!streaming" class="think-toggle">{{ reasoningOpen ? '收起' : '展开' }}</span>
       </button>
-      <div v-if="reasoningOpen" class="think-body">{{ liveReasoning }}</div>
+      <div v-if="reasoningOpen" class="think-body">{{ reasoningText }}</div>
     </div>
 
     <!-- 工具轨迹：夹在思考与正文之间，一条一行 -->
@@ -248,15 +252,15 @@ void finalReasoning;
 
 /* ── 工具轨迹 ─────────────────────────────── */
 .trace-block {
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.02);
+  /* 同样不用底色——靠排版分组 */
+  background: transparent;
 }
 .trace-head {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 9px;
+  padding: 4px 0;
   background: none;
   border: none;
   font-size: 11px;
@@ -278,7 +282,8 @@ void finalReasoning;
   padding: 0;
 }
 .live-tools {
-  padding: 4px 9px 6px 21px;
+  padding: 4px 0 6px 20px;
+  border-left: 1px solid rgba(60, 68, 80, 0.1);
 }
 .live-tool,
 .trace-tool {
@@ -292,8 +297,9 @@ void finalReasoning;
 .trace-steps {
   list-style: none;
   margin: 0;
-  padding: 4px 9px 8px 21px;
-  border-top: 1px solid rgba(0, 0, 0, 0.05);
+  padding: 4px 0 8px 20px;
+  /* 左侧一条 1px 极淡竖线代替底板，和思考块一致 */
+  border-left: 1px solid rgba(60, 68, 80, 0.1);
 }
 .trace-step {
   display: flex;
