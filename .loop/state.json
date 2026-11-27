@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 13,
+  "iteration": 14,
   "currentTask": null,
   "completed": [
     "patch",
@@ -15,7 +15,8 @@
     "agent-state",
     "R4",
     "tools",
-    "tool-loop"
+    "tool-loop",
+    "workspace"
   ],
   "history": [
     {
@@ -186,6 +187,19 @@
       "accept": "node --test local/dist/test/tool-loop.test.js",
       "acceptExit": 0,
       "approach": "callModel 可注入（无网络也能测刹车）；工具用 OpenAI tools 参数结构化注入；每步 onStep 留痕；工具失败变结构化结果不中断整轮"
+    },
+    {
+      "n": 14,
+      "task": "workspace",
+      "title": "把工具接进 worker —— agent 真的能读文件了",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "实测让 agent 读 local/src/tools.ts：4 次工具调用（read_file 分段）→ 正确总结出\"495 行、代码从第 39 行开始、列出融合来源\"→ 主动问\"要不要继续往下读\"。它上上轮说的\"我没有读文件的能力\"不成立了。深挖\"重复读同一段\"是否 bug：用裸 HTTP 验证了带/不带 reasoning_content 都能正确收敛，说明不是历史丢失，是模型自己的选择。",
+      "testsBefore": 306,
+      "testsAfter": 315,
+      "accept": "node --test local/dist/test/agent-workspace.test.js",
+      "acceptExit": 0,
+      "approach": "config.workspaces 存别名（体系 §6.1），resolveAgentWorkspaces 解析成真实路径；worker 的 decide 换成 runToolLoop；失效别名不阻断启动只记 failed"
     }
   ],
   "blocked": [],
@@ -193,6 +207,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把 tool-loop 接进 worker/agent-chat，让常驻 agent 真的能读文件",
+  "next": "OS 级沙箱 S1（Rust 受限令牌），或先在装配里告知模型\"本轮已读过哪些文件\"减少重复",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }

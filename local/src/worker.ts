@@ -25,6 +25,8 @@ import type { TurnDecision, TurnDrivers, TurnPermissions } from './turn.js';
 import type { AssembleResult, Segment } from './assemble.js';
 import type { ModelConfig } from './model.js';
 import { decide } from './decide.js';
+import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
+import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
 
 export interface WorkerPersona {
@@ -68,6 +70,19 @@ export interface AgentWorkerOptions {
    * 而"它为什么没回我"往往是重启之后才被问的。
    */
   stateRoot?: string;
+  /**
+   * 工具表。给了就走"带工具的决策循环"（runToolLoop）；
+   * 不给则退回单次决策（decide）——保持老行为，便于渐进。
+   */
+  tools?: ToolRegistry;
+  /** 这个 agent 被授权的工作区根（绝对路径）；null 表示不能读文件。 */
+  workspaceRoot?: string | null;
+  /** 内核强制的最大工具步数（范式 §2.4）。默认 8。 */
+  maxToolSteps?: number;
+  /** 内核强制的单轮总超时。默认 60s。 */
+  turnTimeoutMs?: number;
+  /** 工具执行的审批通道是否可用；false 时 ask → deny。 */
+  approvalAvailable?: boolean;
   now?: () => number;
 }
 
@@ -82,6 +97,8 @@ export interface WorkerStats {
   contextFailures: number;
   /** 最近一次错误。 */
   lastError: string | null;
+  /** 最近一轮里模型调了几次工具。 */
+  lastToolCallCount: number;
   /** 是否正在跑 turn。 */
   busy: boolean;
 }
@@ -104,12 +121,22 @@ export class AgentWorker {
   private loopPromise: Promise<void> | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
 
+  /** 本轮 turn 的取消信号（由 runOne 设置）。 */
+  private turnSignal = new AbortController().signal;
+  /** 本轮的工具步骤（进 trace 用）。 */
+  private toolSteps: ToolLoopStep[] = [];
+
+  private recordToolStep(step: ToolLoopStep): void {
+    this.toolSteps.push(step);
+  }
+
   private readonly stats: WorkerStats = {
     wakesHandled: 0,
     messagesSpoken: 0,
     decisionFailures: 0,
     contextFailures: 0,
     lastError: null,
+    lastToolCallCount: 0,
     busy: false,
   };
 
@@ -138,12 +165,43 @@ export class AgentWorker {
         if (this.options.decideOverride) {
           return this.options.decideOverride(context, wake);
         }
+
         const modelConfig = await this.options.modelConfig();
-        const decided = await decide(context, wake, {
+
+        // 没有工具表 → 退回单次决策（老行为）
+        if (this.options.tools === undefined) {
+          const decided = await decide(context, wake, {
+            modelConfig,
+            persona: this.options.persona,
+          });
+          return decided.decision;
+        }
+
+        // 有工具表 → 走带工具的循环，刹车由内核强制
+        const outcome = await runToolLoop(context, wake, {
+          agentId: this.agentId,
+          registry: this.options.tools,
+          workspaceRoot: this.options.workspaceRoot ?? null,
           modelConfig,
           persona: this.options.persona,
+          maxSteps: this.options.maxToolSteps ?? 8,
+          timeoutMs: this.options.turnTimeoutMs ?? 60_000,
+          signal: this.turnSignal,
+          approvalAvailable: this.options.approvalAvailable ?? false,
+          onStep: (step) => this.recordToolStep(step),
         });
-        return decided.decision;
+
+        if (outcome.kind === 'actions') return outcome.decision;
+
+        // 其它三种结局：不发言，但留痕。抛一个带原因的错，
+        // 让 AgentRuntime 记成 DECISION_FAILED（它会把原因写进痕迹）。
+        const why =
+          outcome.kind === 'steps_exhausted'
+            ? `工具步数用尽（${this.options.maxToolSteps ?? 8} 步）`
+            : outcome.kind === 'timeout'
+              ? `本轮超时（${this.options.turnTimeoutMs ?? 60_000}ms）`
+              : outcome.error;
+        throw new Error(why);
       },
       drivers: {
         appendMessages: async (segments) => {
@@ -260,6 +318,9 @@ export class AgentWorker {
   private async runOne(wake: WakeRequest): Promise<void> {
     this.currentConversationId = wake.conversationId;
     this.stats.busy = true;
+    // 每轮独立的取消信号与工具轨迹
+    this.turnSignal = new AbortController().signal;
+    this.toolSteps = [];
     try {
       // 直接把唤醒交给 step：它负责 beginTurn → … → endTurn。
       // 不再塞回队列再取——那会多一次往返，且容易漏标记。
@@ -284,6 +345,9 @@ export class AgentWorker {
           // 痕迹写失败不该影响 agent 工作——它不是真相源
         });
       }
+
+      // 工具轨迹进统计（可观测，范式 §2.4）
+      this.stats.lastToolCallCount = this.toolSteps.filter((s) => s.kind === 'tool_calls').length;
 
       if (step.skipped === null && step.trace?.state === 'DONE') {
         this.stats.wakesHandled += 1;
@@ -322,6 +386,11 @@ export class AgentWorker {
       pending: this.queue.diagnostics(this.agentId).pendingDepth,
       wakeLogSize: this.log.list({ agentId: this.agentId }).length,
     };
+  }
+
+  /** 最近一轮的工具调用轨迹（供界面/诊断读取）。 */
+  recentToolSteps(): ToolLoopStep[] {
+    return [...this.toolSteps];
   }
 
   /** 最近几条唤醒记录，含"选择沉默"。 */

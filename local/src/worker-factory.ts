@@ -12,6 +12,9 @@
 
 import { resolveHome } from './paths.js';
 import { AgentWorker, type WorkerPersona } from './worker.js';
+import { ToolRegistry } from './tools.js';
+import { readonlyTools } from './tools-fs.js';
+import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type WorkspaceResolution } from './agent-workspace.js';
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
 import { appendToMirror, collectSegments, lastSeqOf } from './agent-chat.js';
@@ -38,6 +41,19 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
 
   // 读这个 agent 自己的配置（不存在则用默认值）
   const agentConfig = await loadAgentConfig(root, options.agentId);
+
+  // 解析工作区授权（别名 → 真实路径）。失败不阻断启动，只是不能读那个目录。
+  const workspaces: WorkspaceResolution = await resolveAgentWorkspaces(root, agentConfig);
+  const workspaceRoot = pickWorkspaceRoot(workspaces);
+
+  // 工具表：只读三个。按 agent 的 config.tools 过滤（空 = 全部可用）。
+  const tools = new ToolRegistry();
+  for (const tool of readonlyTools()) {
+    tools.register(tool as unknown as Parameters<ToolRegistry['register']>[0]);
+  }
+  if (agentConfig.tools.length > 0) {
+    tools.restrict(options.agentId, { allow: agentConfig.tools });
+  }
 
   const persona: WorkerPersona = options.persona ?? {
     name: agentConfig.persona.name === 'agent' ? options.agentId : agentConfig.persona.name,
@@ -94,9 +110,14 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     persona,
     windowTokens: agentConfig.windowTokens,
     stateRoot: root,
+    tools,
+    workspaceRoot,
     ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
   });
 }
+
+/** 暴露工作区解析结果，供 CLI 诊断。 */
+export { describeWorkspaces };
 
 /** 暴露 agent 私有区路径，供 CLI 建目录/查看。 */
 export function agentDirs(root: string, agentId: string) {
