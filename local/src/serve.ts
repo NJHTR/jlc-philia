@@ -490,6 +490,8 @@ async function conversationDetail(root: string, self: SelfIdentity, conversation
       burstId: m.burstId ?? null,
       replyToSeq: m.replyToSeq ?? null,
       refs: m.refs ?? [],
+      // 这一轮的工具轨迹（如果有）。界面据此在 agent 消息下展开。
+      trace: m.meta?.['trace'] ?? null,
     })),
   };
 }

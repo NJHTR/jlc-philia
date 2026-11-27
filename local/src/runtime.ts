@@ -66,6 +66,18 @@ export interface RuntimeDeps {
 export class AgentRuntime {
   private readonly deps: RuntimeDeps;
   private stepCount = 0;
+  /**
+   * 附到本轮消息上的额外信息（工具轨迹）。
+   *
+   * 运行时**不知道**它的形状——只负责把这个不透明的值转发给驱动层。
+   * 这样"轨迹是什么"的知识只存在于产生它（tool-loop）和使用它（驱动）的两端。
+   */
+  private messageExtra: { trace?: unknown } | undefined;
+
+  /** 跑一步之前设置；下一步会清空。 */
+  setMessageExtra(extra: { trace?: unknown } | undefined): void {
+    this.messageExtra = extra;
+  }
 
   constructor(deps: RuntimeDeps) {
     this.deps = deps;
@@ -154,6 +166,7 @@ export class AgentRuntime {
         permissions: await this.deps.permissions(),
         drivers: this.deps.drivers,
         contextWatermark: wake.seq ?? 0,
+        ...(this.messageExtra === undefined ? {} : { messageExtra: this.messageExtra }),
         now,
       });
 

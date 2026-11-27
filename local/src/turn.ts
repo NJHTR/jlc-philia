@@ -384,9 +384,16 @@ export interface TurnTrace {
 }
 
 export interface TurnDrivers {
-  /** 批量落盘消息，返回分配到的 seq。失败抛错。 */
-  appendMessages(segments: string[]): Promise<number[]>;
-  /** 提交任务板改动。失败抛错。 */
+  /**
+   * 追加消息。
+   *
+   * `extra` 携带**这一轮是怎么产生这些消息的**（工具轨迹）。
+   * 通过参数而不是全局状态传：驱动层不该知道 worker 的内部字段。
+   */
+  appendMessages(
+    segments: string[],
+    extra?: { trace?: unknown },
+  ): Promise<number[]>;
   applyTaskOps(ops: TurnAction[]): Promise<void>;
 }
 
@@ -399,6 +406,8 @@ export interface TurnInput {
   drivers: TurnDrivers;
   /** 装配时拍的可见截止。 */
   contextWatermark?: number;
+  /** 附到这批消息上的额外信息（工具轨迹）。 */
+  messageExtra?: { trace?: unknown };
   now?: () => number;
 }
 
@@ -451,7 +460,7 @@ export async function runTurn(input: TurnInput): Promise<TurnTrace> {
   // ② 先提交消息（顺序有讲究，见文件头注释）
   if (segments.length > 0) {
     try {
-      const seqs = await input.drivers.appendMessages(segments);
+      const seqs = await input.drivers.appendMessages(segments, input.messageExtra);
       seqs.forEach((seq) => outbox.push({ kind: 'message', ref: String(seq), status: 'COMMITTED' }));
     } catch (e) {
       outbox.push({

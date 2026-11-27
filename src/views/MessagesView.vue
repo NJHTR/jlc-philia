@@ -15,6 +15,38 @@ const route = useRoute();
 const router = useRouter();
 const query = ref('');
 const draft = ref('');
+/**
+ * 哪些消息的过程是展开的。
+ *
+ * **默认全部收起**——人先读它说的话；需要复盘时才展开看它调了什么。
+ * 像 codex / Claude Code 那样：过程默认折叠在结果下面。
+ */
+const expandedTraces = ref(new Set<string>());
+
+function toggleTrace(messageId: string): void {
+  const next = new Set(expandedTraces.value);
+  if (next.has(messageId)) next.delete(messageId);
+  else next.add(messageId);
+  expandedTraces.value = next;
+}
+
+function traceKindLabel(kind: string): string {
+  if (kind === 'tool') return '调工具';
+  if (kind === 'decided') return '给决定';
+  return '出错';
+}
+
+function traceMs(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${value}ms`;
+}
+
+/** 收起时那一行：调了几次工具、多久。 */
+function traceSummary(message: ChatMessage): string {
+  const steps = message.trace ?? [];
+  const tools = steps.reduce((n, s) => n + (s.tools?.length ?? 0), 0);
+  const total = steps.reduce((n, s) => n + s.latencyMs, 0);
+  return `看过程 · ${tools} 次工具 · ${traceMs(total)}`;
+}
 const conversations = ref<ConversationSummary[]>([]);
 const contacts = ref<Contact[]>([]);
 const detail = ref<ConversationDetail | null>(null);
@@ -264,7 +296,6 @@ watch(() => route.query.conversation, (value) => {
             <span>{{ detail.members.length }} 位成员</span>
           </span>
         </div>
-        <AgentActivityPanel />
         <div ref="messageList" class="messages" aria-live="polite">
           <div v-if="detailLoading" class="inline-empty">正在加载消息…</div>
           <template v-for="message in detail.messages" :key="message.id">

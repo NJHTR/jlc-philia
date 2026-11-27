@@ -44,6 +44,32 @@ export interface ChatMessage {
   kind?: string;
   burstId?: string | null;
   replyToSeq?: string | null;
+  /**
+   * 这条消息是**怎么产生**的（工具轨迹）。
+   *
+   * 像 codex / Claude Code / DSH：哪个 agent 回复，轨迹就长在那条消息下面。
+   * 默认收起——人先读它说的话，需要复盘时再展开看它调了什么。
+   */
+  trace?: TraceStep[] | null;
+}
+
+/** L2 步骤 + L3 证据指针（与服务端 TraceStepView 同形）。 */
+export interface TraceStep {
+  step: number;
+  kind: 'tool' | 'decided' | 'invalid';
+  outputTokens: number;
+  cacheHitTokens: number;
+  latencyMs: number;
+  tools?: Array<{
+    name: string;
+    args: string;
+    ok: boolean;
+    code?: string;
+    digest: string;
+    truncated?: boolean;
+    durationMs: number;
+  }>;
+  error?: string;
 }
 
 export interface ConversationDetail {

@@ -252,3 +252,58 @@ test('★ 界面视角：成员视图里的 lastReadMessageId 会前进', async 
     await rm(ctx.root, { recursive: true, force: true });
   }
 });
+
+// ── 轨迹挂在消息上（codex 式：折叠在回复下面） ──────
+
+test('★ agent 回复时，工具轨迹写进那条消息的 meta', async () => {
+  // 用户要求：「哪个 agent 在回复就显示在自己的消息就好，最后收起来」
+  const root = await mkdtemp(join(tmpdir(), 'jlc-msg-trace-'));
+  try {
+    await ensureLayout(root);
+    const conv: ConversationRef = {
+      conversationId: 'c1',
+      memberIds: ['u-1', 'a-1'],
+      agentIds: ['a-1'],
+      isDirect: true,
+    };
+    await createConversation(root, 'c1', [{ actorId: 'u-1', kind: 'human', role: 'owner' }]);
+    await addParticipant(root, 'c1', { actorId: 'a-1', kind: 'agent', role: 'member' });
+    const sent = await appendMessage(root, 'c1', { actorId: 'u-1', kind: 'text', text: '你好' }, { durable: true });
+
+    const seen: Array<{ trace?: unknown } | undefined> = [];
+    const worker = new AgentWorker({
+      agentId: 'a-1',
+      conversations: async () => [],
+      collectSegments: async () => [
+        { id: 'id', kind: 'identity', retention: { kind: 'Required' }, text: 'x' },
+        { id: 'm', kind: 'mentioned', retention: { kind: 'Required' }, text: 'u-1: 你好', seq: sent.seq },
+      ],
+      drivers: () => ({
+        async appendMessages(segments, extra) {
+          seen.push(extra);
+          return segments.map((_, i) => 100 + i);
+        },
+        async applyTaskOps() {},
+      }),
+      permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),
+      modelConfig: async () => modelConfig,
+      decideOverride: () => ({ reason: '回一句', actions: [{ type: 'speak', segments: ['好'] }] }),
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      stateRoot: root,
+      windowTokens: 8000,
+    });
+
+    const loop = worker.start();
+    await worker.onMessage({ conversation: conv, seq: sent.seq, actorId: 'u-1', text: '你好' });
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && seen.length === 0) await new Promise((r) => setTimeout(r, 20));
+    await worker.stop();
+    await loop;
+
+    assert.ok(seen.length > 0, '驱动应被调用');
+    // 没有工具调用时，轨迹为空——不该硬塞一个空数组
+    assert.equal(seen[0], undefined, '没调工具时不该带 trace');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

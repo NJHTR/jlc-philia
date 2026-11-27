@@ -29,6 +29,7 @@ import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
 import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
 import { markRead } from './conversation.js';
+import { toStepView } from './agent-activity.js';
 import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
@@ -201,6 +202,15 @@ export class AgentWorker {
           onStep: (step) => this.recordToolStep(step),
         });
 
+        // ★ 轨迹在这一刻已经攒好了（工具循环刚结束）。
+        // 交给运行时，它会附到本轮 runTurn 产生的消息上。
+        //
+        // 为什么在这里而不是 step 前：step 前 toolSteps 还是空的。
+        // 为什么在这里而不是 step 后：step 内部就要落盘消息了，晚了。
+        this.runtime.setMessageExtra(
+          this.toolSteps.length > 0 ? { trace: this.toolSteps.map(toStepView) } : undefined,
+        );
+
         if (outcome.kind === 'actions') return outcome.decision;
 
         // 其它三种结局：不发言，但留痕。抛一个带原因的错，
@@ -214,10 +224,13 @@ export class AgentWorker {
         throw new Error(why);
       },
       drivers: {
-        appendMessages: async (segments) => {
+        appendMessages: async (segments, extra) => {
           const conversationId = this.currentConversationId;
           if (conversationId === '') throw new Error('worker 没有当前会话');
-          return this.options.drivers(conversationId).appendMessages(segments);
+
+          // 必须把 extra 转出去，否则轨迹在包装层被丢掉——
+          // 这正是第一次没生效的原因。
+          return this.options.drivers(conversationId).appendMessages(segments, extra);
         },
         applyTaskOps: async (ops) => {
           if (this.options.boardPath === undefined) {

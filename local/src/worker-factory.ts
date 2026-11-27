@@ -65,11 +65,14 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
   };
 
   const drivers = (conversationId: string): TurnDrivers => ({
-    async appendMessages(segments) {
+    async appendMessages(segments, extra) {
       const seqs: number[] = [];
       let seq = await lastSeqOf(root, conversationId);
       const burst = segments.length > 1;
-      for (const text of segments) {
+      // 轨迹只在**第一条**上留一份：一条 burst 是同一次发言的碎片，
+      // 每条都带会把同一份轨迹存好几遍。
+      const trace = extra?.trace;
+      for (const [index, text] of segments.entries()) {
         seq += 1;
         await appendToMirror(root, conversationId, {
           seq,
@@ -77,6 +80,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
           actorId: options.agentId,
           kind: burst ? 'burst' : 'text',
           text,
+          ...(index === 0 && trace !== undefined ? { meta: { trace } } : {}),
         });
         seqs.push(seq);
       }

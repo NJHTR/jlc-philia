@@ -296,6 +296,16 @@ export interface MirrorMessage {
   actorId: string;
   kind: string;
   text: string;
+  /**
+   * 这条消息的附加信息。
+   *
+   * 现在放的是**这一轮的工具轨迹**（`{ trace }`）——让界面能在 agent 那条
+   * 消息下面展开"它是怎么得出这句话的"，就像 codex / Claude Code / DSH。
+   *
+   * 用 meta 而不是新增顶层字段：消息结构是 append-only 的共享真相，
+   * meta 已经是"附加信息"的既定位置，加字段会动到读侧所有代码。
+   */
+  meta?: Record<string, unknown>;
 }
 
 export async function appendToMirror(
