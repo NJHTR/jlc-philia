@@ -190,6 +190,7 @@ export class AgentWorker {
           agentId: this.agentId,
           registry: this.options.tools,
           workspaceRoot: this.options.workspaceRoot ?? null,
+          ...(this.options.boardPath === undefined ? {} : { boardPath: this.options.boardPath }),
           modelConfig,
           persona: this.options.persona,
           maxSteps: this.options.maxToolSteps ?? 8,

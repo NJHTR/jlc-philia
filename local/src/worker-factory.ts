@@ -14,6 +14,7 @@ import { resolveHome } from './paths.js';
 import { AgentWorker, type WorkerPersona } from './worker.js';
 import { ToolRegistry } from './tools.js';
 import { readonlyTools } from './tools-fs.js';
+import { taskboardTools } from './tools-taskboard.js';
 import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type WorkspaceResolution } from './agent-workspace.js';
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
@@ -49,7 +50,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
 
   // 工具表：只读三个。按 agent 的 config.tools 过滤（空 = 全部可用）。
   const tools = new ToolRegistry();
-  for (const tool of readonlyTools()) {
+  for (const tool of [...readonlyTools(), ...taskboardTools()]) {
     tools.register(tool as unknown as Parameters<ToolRegistry['register']>[0]);
   }
   if (agentConfig.tools.length > 0) {

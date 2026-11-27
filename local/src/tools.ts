@@ -229,6 +229,13 @@ export interface ToolRunContext {
   signal: AbortSignal;
   /** 这个 agent 被授权的工作区目录（绝对路径）；无授权为 null。 */
   workspaceRoot: string | null;
+  /**
+   * 任务板路径。没有任务板权限时为 null——任务板工具据此报 forbidden。
+   *
+   * 〔为什么放在 ctx 而不是工具自己算〕因为板的位置是运行时的配置事实，
+   * 不是工具该知道的东西。工具只负责"能不能做"，位置由调用方给。
+   */
+  boardPath?: string | null;
 }
 
 /** 注册时校验：形状、schema 合法性、timeout 正数。照 DSH 的"注册是受信任的同进程约定"。 */

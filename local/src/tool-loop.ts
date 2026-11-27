@@ -50,6 +50,8 @@ export interface ToolLoopOptions {
   registry: ToolRegistry;
   /** agent 被授权的工作区根；null 表示无授权。 */
   workspaceRoot: string | null;
+  /** 任务板路径；不给则任务板工具报 forbidden。 */
+  boardPath?: string | null;
   modelConfig: ModelConfig;
   persona: Parameters<typeof decide>[2]['persona'];
   /**
@@ -223,6 +225,7 @@ export async function runToolLoop(
               agentId: options.agentId,
               signal: options.signal,
               workspaceRoot: options.workspaceRoot,
+              ...(options.boardPath === undefined ? {} : { boardPath: options.boardPath }),
             },
             {
               ...(options.preExecute === undefined ? {} : { preExecute: options.preExecute }),

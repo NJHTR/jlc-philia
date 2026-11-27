@@ -272,6 +272,20 @@ export function validatePermissions(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
+  /**
+   * 同一轮里已经 claim 成功的任务。
+   *
+   * **为什么需要**：动作是**按顺序执行**的，但校验只看轮次开始时的快照。
+   * 于是 `claim` + `complete` 放一轮里会失败——claim 把它变成参与者，
+   * 可校验时它还"不是参与者"。
+   *
+   * 这不是理论问题：实测中 agent 一次输出（claim_task 工具之外）claim+complete
+   * 就撞上了 `NOT_PARTICIPANT`，而它其实是合法的操作序列。
+   *
+   * 修法是让校验**按同一份动作列表推演**，而不是各自对着旧快照判断。
+   */
+  const claimedThisTurn = new Set<string>();
+
   decision.actions.forEach((action, i) => {
     switch (action.type) {
       case 'speak':
@@ -287,6 +301,7 @@ export function validatePermissions(
           issues.push({ code: 'NO_TASK_WRITE', index: i, message: 'claim 需要任务板写权限' });
           break;
         }
+        if (isNonEmptyString(action.taskId)) claimedThisTurn.add(action.taskId);
         const current = perms.taskRevisions?.[action.taskId];
         if (current !== undefined && current !== action.expectedRevision) {
           issues.push({
@@ -303,7 +318,12 @@ export function validatePermissions(
           issues.push({ code: 'NO_TASK_WRITE', index: i, message: `${action.type} 需要任务板写权限` });
           break;
         }
-        if (perms.participatedTasks && !perms.participatedTasks.includes(action.taskId)) {
+        // 本轮刚 claim 的也算参与者——否则 claim+complete 同轮会误判
+        if (
+          perms.participatedTasks &&
+          !perms.participatedTasks.includes(action.taskId) &&
+          !claimedThisTurn.has(action.taskId)
+        ) {
           issues.push({
             code: 'NOT_PARTICIPANT',
             index: i,

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 20,
+  "iteration": 21,
   "currentTask": null,
   "completed": [
     "patch",
@@ -20,7 +20,8 @@
     "auth",
     "frontend",
     "activity",
-    "taskboard"
+    "taskboard",
+    "taskboard-tools"
   ],
   "history": [
     {
@@ -295,6 +296,19 @@
       "accept": "node --test local/dist/test/agent-taskboard.test.js (27/27) + taskboard.test.js (22/22)",
       "acceptExit": 0,
       "approach": "worker 接 boardPath，permissions 按板重算，applyTaskActions 逐条执行；装配注入未满的任务"
+    },
+    {
+      "n": 21,
+      "task": "taskboard-tools",
+      "title": "claim/decline 改成工具 —— 假设验证成功",
+      "outcome": "PASS",
+      "strategy": "NEW_APPROACH",
+      "note": "上一轮 agent 不会主动 claim（动作形态）。本轮改成工具（list_tasks/claim_task/decline_task/complete_task/release_task），实测它主动走完整流程：list_tasks→list→claim_task→decline_task→complete_task，板上 t-doc completed、t-letter stalled。过程中发现两个真 bug：① 同轮 claim+complete 被误判 NOT_PARTICIPANT（校验只看轮次开始快照）② tool-loop 里 boardPath 重复声明。都修了并加回归测试。",
+      "testsBefore": 395,
+      "testsAfter": 421,
+      "accept": "node --test local/dist/test/tools-taskboard.test.js (23/23)",
+      "acceptExit": 0,
+      "approach": "工具形态让模型主动调用；错误映射成可执行指导（\"先 list_tasks 拿最新 revision\"）；expectedRevision 必填保证 CAS"
     }
   ],
   "blocked": [],
@@ -302,7 +316,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把 claim/decline 做成工具（而不是动作），验证模型是否会主动调",
+  "next": "任务板工具触发率统计（10 个任务样本）+ 前端任务板界面",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -310,10 +324,10 @@
   },
   "knownGaps": [
     {
-      "what": "agent 自主 claim（认领）不可靠",
-      "evidence": "同一任务下，agent 用 list/grep 把活干完了，但任务仍是 pending，recentTaskOps 为空，messagesSpoken 0。已用 debug 打印确认任务板段和 claim 动作都在 prompt 里。改了两轮装配文本仍未触发。",
-      "decision": "停止改提示词（文档 §7 反模式 #4/#5 反对用提示词拧行为）。API 层四种参与方式已用 49 个测试验证；模型自主认领需另找架构手段。",
-      "next": "考虑把 claim/decline 做成工具而不是动作——工具是模型更熟悉、更常调用的形态。"
+      "what": "agent 自主 claim 已可用，但触发不稳定",
+      "evidence": "两次实测：第一次直接 claim→complete 成功；第二次先 list 再 claim 也成功；但有一次只调了 list_tasks+list 就停了（查出来是同轮 claim+complete 校验 bug，已修）。修后两次都成功。样本少，不能说稳定。",
+      "decision": "已修根因（同轮 claim+complete 的 NOT_PARTICIPANT 误判）。但触发率需要更大样本才能下结论。",
+      "next": "用 10 个不同任务跑一遍，统计 claim 成功率；低于 80% 再考虑别的架构手段。"
     }
   ]
 }

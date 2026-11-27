@@ -414,3 +414,66 @@ test('runTurn：decline 会进任务板操作，不进消息', async () => {
   assert.equal(drivers.messageCalls.length, 0);
   assert.equal(drivers.taskCalls.length, 1);
 });
+
+// ── 同一轮里 claim + complete ────────────────────────
+
+test('★ 同轮 claim 后立刻 complete 不该报 NOT_PARTICIPANT', () => {
+  // 实测踩到的真 bug：动作按顺序执行，但校验只看轮次开始时的参与者快照，
+  // 于是 claim + complete 放一轮里会失败——claim 把它变成参与者，
+  // 可校验时它还"不是参与者"。
+  const decision: TurnDecision = {
+    reason: '接到就做完了',
+    actions: [
+      { type: 'claim', taskId: 't1', expectedRevision: 1 },
+      { type: 'complete', taskId: 't1', summary: '做完了' },
+    ],
+  };
+
+  const issues = validatePermissions(decision, {
+    isConversationMember: true,
+    canWriteTasks: true,
+    reachableAgents: [],
+    taskRevisions: { t1: 1 },
+    participatedTasks: [],   // 轮次开始时还不是参与者
+  });
+
+  assert.deepEqual(issues, [], `不该有校验问题，实际：${JSON.stringify(issues)}`);
+});
+
+test('同轮没 claim 就 complete 仍然报 NOT_PARTICIPANT', () => {
+  const decision: TurnDecision = {
+    reason: 'x',
+    actions: [{ type: 'complete', taskId: 't1', summary: '做完了' }],
+  };
+
+  const issues = validatePermissions(decision, {
+    isConversationMember: true,
+    canWriteTasks: true,
+    reachableAgents: [],
+    taskRevisions: { t1: 1 },
+    participatedTasks: [],
+  });
+
+  assert.equal(issues[0]?.code, 'NOT_PARTICIPANT');
+});
+
+test('同轮 claim 只覆盖它自己的任务，别的任务仍需参与资格', () => {
+  const decision: TurnDecision = {
+    reason: 'x',
+    actions: [
+      { type: 'claim', taskId: 't1', expectedRevision: 1 },
+      { type: 'complete', taskId: 't2', summary: '别的任务' },
+    ],
+  };
+
+  const issues = validatePermissions(decision, {
+    isConversationMember: true,
+    canWriteTasks: true,
+    reachableAgents: [],
+    taskRevisions: { t1: 1, t2: 1 },
+    participatedTasks: [],
+  });
+
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0]?.code, 'NOT_PARTICIPANT');
+});
