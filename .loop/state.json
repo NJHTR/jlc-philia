@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 18,
+  "iteration": 19,
   "currentTask": null,
   "completed": [
     "patch",
@@ -18,7 +18,8 @@
     "tool-loop",
     "workspace",
     "auth",
-    "frontend"
+    "frontend",
+    "activity"
   ],
   "history": [
     {
@@ -267,6 +268,19 @@
       "accept": "npx vue-tsc -b (0 错误) + npx vite build + 端到端旅程",
       "acceptExit": 0,
       "approach": "前端类型跟事实走（string）；serve 请求级身份；邮件模块从路由与 tsconfig 排除但不删文件"
+    },
+    {
+      "n": 19,
+      "task": "activity",
+      "title": "把 agent 工具轨迹显示到界面（L1/L2/L3）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按范式 §2.1 三层展示（L1 摘要/L2 步骤/L3 证据）与 §7 反模式 #10（不展示原始 CoT）。新增 agent-activity.ts 做对外视图：刻意排除 reasoning/reasoningTokens，工具结果压成指针摘要（\"第 1-20 行 / 共 246 行\"）而非内容。两次破坏验证：漏 reasoningTokens→4 条挂；证据摘要 dump 全文→6 条挂。实测面板显示 list(path=local/src recursive=true) ✓ | 31 个条目（0 目录 / 31 文件）。",
+      "testsBefore": 342,
+      "testsAfter": 367,
+      "accept": "node --test local/dist/test/agent-activity.test.js (25/25)",
+      "acceptExit": 0,
+      "approach": "GET /api/v1/agents/activity + /api/v1/agents/:id/wakes；前端 AgentActivityPanel 每 3 秒刷新"
     }
   ],
   "blocked": [],
@@ -274,7 +288,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把 agent 的工具轨迹显示到界面（recentToolSteps 已有数据，人看不见）",
+  "next": "任务板接入：多 agent 认领/竞争（canWriteTasks 一直是 false，最核心的产品能力还没接）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

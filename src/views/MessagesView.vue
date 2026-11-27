@@ -9,6 +9,7 @@ import { authState } from '../auth/session';
 import type { ChatMessage, Contact, ConversationDetail, ConversationSummary } from '../types/chat';
 import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
+import AgentActivityPanel from '../components/AgentActivityPanel.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -239,6 +240,7 @@ watch(() => route.query.conversation, (value) => {
 <template>
   <section class="view chat-view active" aria-label="消息">
     <aside class="chat-list">
+      <AgentActivityPanel />
       <div class="list-heading"><span>最近会话</span><button type="button" class="list-add" aria-label="新建会话" title="新建会话" @click="openNewConversation"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></svg></button></div>
       <label class="search-small"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.8 12.8 4.2 4.2" /></svg><textarea v-model="query" rows="1" placeholder="搜索会话" aria-label="搜索会话" @input="resizeInput" /></label>
       <div v-if="loading" class="list-state">正在加载会话…</div>

@@ -1,0 +1,245 @@
+/**
+ * Agent 活动轨迹的**对外视图**（给人看的）。
+ *
+ * **文档依据（范式 §2.1 表现层 / §7 反模式 #10）：**
+ *
+ *   三层记录（运行时 §8.1）：turn / step / wake
+ *
+ *   展示什么（范式）：
+ *     L1 任务摘要     做完没有、用了多久
+ *     L2 步骤时间线   做了什么、成功失败
+ *     L3 单步证据     输入输出摘要、来源
+ *
+ *   **不展示**：原始 CoT、系统提示词、密钥、无意义的模型参数。
+ *
+ *   〔为什么连 CoT 都不展示〕"CoT 不是真实推理过程（会被当证据误用）、
+ *   泄露带来注入风险、对使用者没有决策价值。他要的是「依据」和「证据」，
+ *   不是「内心独白」。"
+ *
+ * **所以这里刻意做三件事：**
+ *   ① 把 `reasoning` / `reasoningTokens` **排除掉**，不进任何对外结构
+ *   ② 工具结果只给**摘要 + 指针**（哪个文件、哪些行、多少条命中），不给全文
+ *   ③ 失败给**结构化原因**（错误码 + 一句话），不给人猜
+ */
+
+import type { ToolLoopStep } from './tool-loop.js';
+import type { WorkerStats } from './worker.js';
+
+// ── L2：步骤时间线 ──────────────────────────────────
+
+export type StepKind = 'tool' | 'decided' | 'invalid';
+
+export interface TraceStepView {
+  /** 第几步（1-based）。 */
+  step: number;
+  /** 这一步干了什么：调工具 / 给出决定 / 出错。 */
+  kind: StepKind;
+  /** 这一步花了多少 token（只有输出 token，不含思考）。 */
+  outputTokens: number;
+  /** 耗时（模型这次调用）。 */
+  latencyMs: number;
+  /** 工具调用（kind=tool 时）。 */
+  tools?: ToolCallView[];
+  /** 出错原因（kind=invalid 时）。 */
+  error?: string;
+}
+
+export interface ToolCallView {
+  name: string;
+  /** 参数摘要——只给**有意义的字段**，不 dump 整个 JSON。 */
+  args: string;
+  ok: boolean;
+  /** 失败码（ok=false 时）：not_found / forbidden / invalid / output_invalid / transient / unknown。 */
+  code?: string;
+  /** L3 证据：结果摘要（不是全文）。 */
+  digest: string;
+  /** 结果被截断了吗。 */
+  truncated?: boolean;
+  /** 耗时。 */
+  durationMs: number;
+}
+
+/**
+ * 把工具结果压成一行摘要。
+ *
+ * **为什么不能直接给全文**：`read_file` 一次可能 200 行，
+ * 把它塞进界面等于让人读第二遍代码。人要看的是"它读了哪一段"。
+ */
+export function digestToolResult(name: string, value: unknown, content: string): string {
+  // 已知形状给结构化摘要
+  if (typeof value === 'object' && value !== null) {
+    const v = value as Record<string, unknown>;
+
+    // read_file → "路径 第 X-Y 行 / 共 N 行"
+    if (typeof v['path'] === 'string' && Array.isArray(v['lines'])) {
+      const offset = typeof v['offset'] === 'number' ? v['offset'] : 1;
+      const count = v['lines'].length;
+      const total = typeof v['totalLines'] === 'number' ? v['totalLines'] : count;
+      return `${v['path']} 第 ${offset}-${offset + count - 1} 行 / 共 ${total} 行`;
+    }
+
+    // grep → "N 条命中（扫了 M 个文件）"
+    if (Array.isArray(v['matches']) && typeof v['scannedFiles'] === 'number') {
+      const n = v['matches'].length;
+      const files = new Set(
+        (v['matches'] as Array<{ path?: unknown }>).map((m) => String(m.path ?? '')),
+      ).size;
+      const suffix = v['truncated'] === true ? '（已截断）' : '';
+      return `${n} 条命中，涉及 ${files} 个文件，扫了 ${v['scannedFiles']} 个文件${suffix}`;
+    }
+
+    // list → "N 个条目"
+    if (Array.isArray(v['entries'])) {
+      const dirs = (v['entries'] as Array<{ kind?: unknown }>).filter((e) => e.kind === 'dir').length;
+      const files = v['entries'].length - dirs;
+      const suffix = v['truncated'] === true ? '（已截断）' : '';
+      return `${v['entries'].length} 个条目（${dirs} 目录 / ${files} 文件）${suffix}`;
+    }
+  }
+
+  // 未知形状：给长度而不是内容
+  return `${name} 返回 ${content.length} 字符`;
+}
+
+/** 参数摘要：只留标量字段，长值截断。 */
+export function digestArgs(args: unknown): string {
+  if (typeof args !== 'object' || args === null) return String(args);
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
+    if (v === null || v === undefined) continue;
+    const text = typeof v === 'string' ? v : JSON.stringify(v);
+    const shown = text.length > 60 ? `${text.slice(0, 60)}…` : text;
+    parts.push(`${k}=${shown}`);
+  }
+  return parts.join(' ') || '（无参数）';
+}
+
+/** 一步 → 对外视图。**刻意丢掉 usage.reasoningTokens**。 */
+export function toStepView(step: ToolLoopStep): TraceStepView {
+  const view: TraceStepView = {
+    step: step.step,
+    kind:
+      step.kind === 'tool_calls' ? 'tool' : step.kind === 'actions' ? 'decided' : 'invalid',
+    // 只给输出 token；思考 token 不进对外结构
+    outputTokens: step.usage?.completionTokens ?? 0,
+    latencyMs: step.usage?.latencyMs ?? 0,
+  };
+
+  if (step.results !== undefined) {
+    view.tools = step.results.map(({ call, result }) => {
+      const name = call.function.name;
+      let parsedArgs: unknown = call.function.arguments;
+      try {
+        parsedArgs = JSON.parse(call.function.arguments);
+      } catch {
+        // 参数不是 JSON 时原样显示——那本身就是证据
+      }
+      const tool: ToolCallView = {
+        name,
+        args: digestArgs(parsedArgs),
+        ok: result.ok,
+        digest: digestToolResult(name, result.value, result.content),
+        durationMs: result.durationMs,
+      };
+      if (!result.ok && result.code !== null) tool.code = result.code;
+      if (result.truncated) tool.truncated = true;
+      return tool;
+    });
+  }
+
+  if (step.error !== null) view.error = step.error;
+  return view;
+}
+
+// ── L1：任务摘要 ────────────────────────────────────
+
+export interface AgentActivityView {
+  agentId: string;
+  /** L1：在忙吗。 */
+  busy: boolean;
+  /** L1：这一轮花了多久（各步耗时之和）。 */
+  totalLatencyMs: number;
+  /** L1：这一轮调了几次工具。 */
+  toolCallCount: number;
+  /** L1：这一轮输出多少 token（不含思考）。 */
+  outputTokens: number;
+  /** L1：最近一次错误。 */
+  lastError: string | null;
+  /** L2：步骤时间线。 */
+  steps: TraceStepView[];
+  /** 统计（来自 WorkerStats，已剔除 reasoningTokens）。 */
+  stats: {
+    wakesHandled: number;
+    messagesSpoken: number;
+    decisionFailures: number;
+    contextFailures: number;
+  };
+}
+
+/**
+ * worker 的轨迹 → 对外活动视图。
+ *
+ * 注意：`WorkerStats` 里没有 reasoningTokens，所以不需要额外剔除；
+ * 但**如果将来有人往 stats 里加了思考 token，这里也不该透出去**——
+ * 这不是"漏了"，是设计。
+ */
+export function toActivityView(
+  agentId: string,
+  steps: readonly ToolLoopStep[],
+  stats: WorkerStats,
+): AgentActivityView {
+  const views = steps.map(toStepView);
+  return {
+    agentId,
+    busy: stats.busy,
+    totalLatencyMs: views.reduce((n, s) => n + s.latencyMs, 0),
+    toolCallCount: views.reduce((n, s) => n + (s.tools?.length ?? 0), 0),
+    outputTokens: views.reduce((n, s) => n + s.outputTokens, 0),
+    lastError: stats.lastError,
+    steps: views,
+    stats: {
+      wakesHandled: stats.wakesHandled,
+      messagesSpoken: stats.messagesSpoken,
+      decisionFailures: stats.decisionFailures,
+      contextFailures: stats.contextFailures,
+    },
+  };
+}
+
+// ── wake 层：为什么醒 / 为什么不说 ────────────────────
+
+export interface WakeView {
+  at: string;
+  source: string;
+  seq: number | null;
+  reason: string;
+  decision: string;
+  /** ★ 沉默的原因——最有调试价值的一列（运行时 §8.2）。 */
+  skippedReason?: string;
+}
+
+/**
+ * 唤醒痕迹 → 对外视图。
+ *
+ * **"它为什么没回我"必须能立刻回答**（运行时 §8.2）。
+ * 如果这条记录不存在，系统就不可调试。
+ */
+export function toWakeViews(
+  traces: ReadonlyArray<{
+    at: string;
+    source: string;
+    seq: number | null;
+    reason: string;
+    decision: string;
+    skippedReason?: string;
+  }>,
+): WakeView[] {
+  return traces.map((t) => ({
+    at: t.at,
+    source: t.source,
+    seq: t.seq,
+    reason: t.reason,
+    decision: t.decision,
+    ...(t.skippedReason === undefined ? {} : { skippedReason: t.skippedReason }),
+  }));
+}

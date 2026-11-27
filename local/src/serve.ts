@@ -30,6 +30,8 @@ import {
 import { requireSelf, type SelfIdentity } from './identity.js';
 import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
+import { toActivityView, toWakeViews } from './agent-activity.js';
+import { readWakeTraces } from './agent-state.js';
 import { listWorkspaces } from './workspace.js';
 
 export interface ServeOptions {
@@ -156,6 +158,7 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
       notifyWorkers,
       options.auth ?? null,
       resolveSelf,
+      workers,
     ).catch(
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -200,6 +203,7 @@ async function handle(
   notifyWorkers: NotifyWorkers,
   auth: AuthService | null,
   resolveSelf: (req: IncomingMessage) => Promise<SelfIdentity>,
+  workers: readonly AgentWorker[],
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -254,6 +258,24 @@ async function handle(
   // GET /api/v1/chat/conversations
   if (method === 'GET' && path === '/api/v1/chat/conversations') {
     writeJson(res, 200, await listConversations(root, self));
+    return;
+  }
+
+  // GET /api/v1/agents/activity —— 每个常驻 agent 的当前活动（L1+L2）
+  if (method === 'GET' && path === '/api/v1/agents/activity') {
+    const views = workers.map((w) =>
+      toActivityView(w.agentId, w.recentToolSteps(), w.snapshot()),
+    );
+    writeJson(res, 200, { agents: views });
+    return;
+  }
+
+  // GET /api/v1/agents/:id/wakes —— 唤醒痕迹（含沉默原因）
+  const wakesMatch = /^\/api\/v1\/agents\/([^/]+)\/wakes$/.exec(path);
+  if (method === 'GET' && wakesMatch) {
+    const agentId = decodeURIComponent(wakesMatch[1]!);
+    const traces = await readWakeTraces(root, agentId, 20);
+    writeJson(res, 200, { agentId, wakes: toWakeViews(traces) });
     return;
   }
 
