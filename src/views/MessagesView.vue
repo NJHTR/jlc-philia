@@ -224,7 +224,9 @@ function handleStreamEvent(event: StreamEvent): void {
 
   switch (event.kind) {
     case 'turn_start': {
-      // 新一轮开始：清掉上一轮的残留，避免串味
+      // 整轮开始：清掉上一轮的残留，避免串味。
+      // **只在这里清**——step_start 不清，否则多步工具调用时
+      // 每步都会把已累积的思考抹掉，看起来就是"思考出来又消失"。
       live.value = {
         agentId: event.agentId ?? '',
         turnId: event.turnId ?? '',
@@ -232,6 +234,20 @@ function handleStreamEvent(event: StreamEvent): void {
         content: '',
         tools: [],
       };
+      break;
+    }
+    case 'step_start': {
+      // 某一步开始：什么都不清，只是保持 live 存在。
+      // 如果 live 意外丢了（比如订阅晚了），这里补一个空的。
+      if (live.value === null) {
+        live.value = {
+          agentId: event.agentId ?? '',
+          turnId: event.turnId ?? '',
+          reasoning: '',
+          content: '',
+          tools: [],
+        };
+      }
       break;
     }
     case 'reasoning': {
@@ -251,10 +267,18 @@ function handleStreamEvent(event: StreamEvent): void {
       break;
     }
     case 'turn_end': {
-      // 流结束：清掉临时状态，然后拉一次完整消息——
-      // 完整消息才带 trace 与正确的 seq，临时状态只是"过程中的影子"
-      live.value = null;
-      void refreshDetail();
+      // ★ 先取到完整消息，**再**清 ghost。
+      //
+      // 反过来的话会有一段空档：ghost 已卸载、真消息还没到，
+      // 用户看到"刚出现的整条消息突然消失，然后又出现"。
+      // 这就是"内容出来又消失"的第二个来源。
+      void (async () => {
+        try {
+          await refreshDetail();
+        } finally {
+          live.value = null;
+        }
+      })();
       break;
     }
     case 'error': {

@@ -12,9 +12,25 @@
  *     （宁可丢增量也不能让 agent 卡住；前端接到下一次增量会自然补齐）
  */
 
+export type BroadcastKind =
+  | 'reasoning'
+  | 'content'
+  | 'tool'
+  /**
+   * 整轮开始。**前端据此重置累积状态**。
+   *
+   * 必须整轮只发一次——如果每一步都发，前端会把之前累积的思考清掉，
+   * 表现为"思考内容出来又消失，一直这样"。
+   */
+  | 'turn_start'
+  /** 某一步开始。前端**不清空**累积内容，只是知道模型又开始调了。 */
+  | 'step_start'
+  | 'turn_end'
+  | 'error';
+
 export interface BroadcastEvent {
   /** 事件类型。 */
-  kind: 'reasoning' | 'content' | 'tool' | 'turn_start' | 'turn_end' | 'error';
+  kind: BroadcastKind;
   conversationId: string;
   agentId: string;
   /** 这一轮的唯一 id——前端据此把增量归到同一条"正在生成"的消息。 */

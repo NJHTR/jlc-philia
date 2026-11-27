@@ -84,11 +84,22 @@ watch(
   { immediate: true },
 );
 
-// 正文一出现，就把思考块收起来——此刻人要读答案了。
+/**
+ * 流式过程中**不自动收起思考块**。
+ *
+ * 〔为什么〕原来"正文一出现就收起"，会把思考区突然压成一行，
+ * 高度瞬间变化，读起来像"思考消失了"。而且它只收一次，
+ * 之后又因为新一步的增量重新出现——前后不一致。
+ *
+ * 现在的规则简单可预测：
+ *   流式中 —— 一直展开（内容在增长，收起没有意义）
+ *   流结束后 —— 默认收起成一行（这时才有"回头看"的需要）
+ */
 watch(
-  () => props.message.content,
-  (content) => {
-    if (props.streaming === true && content.length > 0 && reasoningOpen.value) {
+  () => props.streaming,
+  (now, before) => {
+    if (before === true && now === false) {
+      // 一轮结束：收起思考，让正文成为主角
       reasoningOpen.value = false;
     }
   },

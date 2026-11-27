@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 28,
+  "iteration": 29,
   "currentTask": null,
   "completed": [
     "patch",
@@ -405,6 +405,19 @@
       "accept": "npx vue-tsc -b (0) + vite build + 接口实测 reasoning 返回",
       "acceptExit": 0,
       "approach": ".bubble 全透明；reasoning 走 meta 落盘；null 时不显示思考块"
+    },
+    {
+      "n": 29,
+      "task": "flicker-fix",
+      "title": "思考链反复出现又消失（三个抖动源）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户反馈思考内容出来→消失→又出来。三个源：① turn_start 在 for 循环内发布，每步都发，前端每步重置累积状态（主因）② turn_end 先清 ghost 再取数据，中间有空档 ③ 正文一出现就收起思考，高度突变且只收一次不一致。修法：turn_start 移出循环只发一次 + 新增 step_start 不清累积；turn_end 先取数据 finally 清 ghost；去掉 content 监听，改为流结束后才收起。实测事件序列 turn_start→step_start→step_start→turn_end，turn_start 仅 1 次。",
+      "testsBefore": 444,
+      "testsAfter": 444,
+      "accept": "SSE 实测 turn_start 次数 = 1 + vue-tsc 0",
+      "acceptExit": 0,
+      "approach": "turn_start 整轮一次；step_start 不清状态；ghost 原子替换；思考只在流结束后收起"
     }
   ],
   "blocked": [],
@@ -412,7 +425,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收：消息无底色、思考行可见、刷新后仍在",
+  "next": "浏览器验收闪烁是否消失",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

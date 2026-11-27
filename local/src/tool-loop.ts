@@ -176,6 +176,24 @@ export async function runToolLoop(
 
   const deadline = startedAt + options.timeoutMs;
 
+  /**
+   * ★ turn_start 必须在**整轮开始前发一次**，不能在循环里发。
+   *
+   * 〔为什么这是 bug〕原来每调一次模型就 publish 一次 turn_start，
+   * 前端收到它就重置累积状态（清空思考与正文）。
+   * 于是多步工具调用时：思考出现 → 第 2 步清空 → 思考重来 → 第 3 步又清空，
+   * 看起来就是"思考内容出来又消失，一直这样"。
+   *
+   * 现在：turn_start 表示"这一轮开始"，只在最外面发一次；
+   * 每一步的边界由 step_start 表示（前端不清累积内容）。
+   */
+  options.broadcaster?.publish({
+    kind: 'turn_start',
+    conversationId: options.conversationId ?? '',
+    agentId: options.agentId,
+    turnId: options.turnId ?? '0',
+  });
+
   for (let step = 1; step <= options.maxSteps; step += 1) {
     // ── 内核强制的超时 ──
     if (Date.now() > deadline) {
@@ -203,7 +221,7 @@ export async function runToolLoop(
           ? options.callModel(messages, options.modelConfig, schemas)
           : broadcast !== undefined
             ? (broadcast.publish({
-                kind: 'turn_start',
+                kind: 'step_start',
                 conversationId: options.conversationId ?? '',
                 agentId: options.agentId,
                 turnId,

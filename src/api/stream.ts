@@ -14,7 +14,15 @@
  */
 
 export interface StreamEvent {
-  kind: 'ready' | 'turn_start' | 'reasoning' | 'content' | 'tool' | 'turn_end' | 'error';
+  kind:
+    | 'ready'
+    | 'turn_start'
+    | 'step_start'
+    | 'reasoning'
+    | 'content'
+    | 'tool'
+    | 'turn_end'
+    | 'error';
   conversationId?: string;
   agentId?: string;
   turnId?: string;
