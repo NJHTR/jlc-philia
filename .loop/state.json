@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 14,
+  "iteration": 15,
   "currentTask": null,
   "completed": [
     "patch",
@@ -200,13 +200,28 @@
       "accept": "node --test local/dist/test/agent-workspace.test.js",
       "acceptExit": 0,
       "approach": "config.workspaces 存别名（体系 §6.1），resolveAgentWorkspaces 解析成真实路径；worker 的 decide 换成 runToolLoop；失效别名不阻断启动只记 failed"
+    },
+    {
+      "n": 15,
+      "task": "S1",
+      "title": "沙箱受限令牌",
+      "outcome": "BLOCKED",
+      "strategy": "FIRST",
+      "note": "设计文档说\"令牌+ACL\"够，实测不够。两条根因：① WRITE_RESTRICTED 不传 SidsToRestrict 会剥夺自己的读权限（连 System32 exe 都读不到）② Everyone 变 deny-only 后 FILE_EXECUTE 也没了，任何 exe 都跑不了（cmd 内建可以）。给工作区 GRANT 无效，因为访问检查取所有 SID 的交集，我授的是用户 SID。文档已修正为四步策略，新增 docs/sandbox-s1-measurements.md。留下 JLC_SB_FLAGS 诊断开关。",
+      "testsBefore": 315,
+      "testsAfter": 315,
+      "accept": "sandbox/target/release/jlc-sandbox.exe --policy <f> -- node -e \"1\"（未通过）",
+      "acceptExit": 1,
+      "approach": "照 codex token.rs 传 SidsToRestrict=[Everyone]，读权限恢复但执行仍被拒；下一步验证 SidsToDisable 或按 PATH 批量授 READ_EXECUTE"
     }
   ],
-  "blocked": [],
+  "blocked": [
+    "S1"
+  ],
   "streak": {
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "OS 级沙箱 S1（Rust 受限令牌），或先在装配里告知模型\"本轮已读过哪些文件\"减少重复",
+  "next": "S1 继续：验证 SidsToDisable=[Everyone] 或按 PATH 批量授 READ_EXECUTE；先证\"能跑 node\"再证\"写外部被拒\"",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }

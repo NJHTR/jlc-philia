@@ -1,0 +1,30 @@
+[package]
+name = "jlc-sandbox"
+version = "0.1.0"
+edition = "2021"
+description = "JLC 受限令牌沙箱：创建受限令牌 + 授予工作区写权限，然后执行命令"
+
+[[bin]]
+name = "jlc-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 产物尽量小：沙箱是分发物的一部分
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

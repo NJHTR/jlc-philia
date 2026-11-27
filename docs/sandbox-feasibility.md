@@ -273,6 +273,32 @@ explicit.grfAccessMode = DENY_ACCESS;
 
 **不需要枚举"哪些目录不能写"。**
 
+### 5.1.1 ★ 实测修正（2026-11-27）
+
+**上面这段有一个没写到的前提。** 见 [sandbox-s1-measurements.md](sandbox-s1-measurements.md)。
+
+实测发现两点：
+
+| 现象 | 原因 |
+|---|---|
+| 传 `WRITE_RESTRICTED` 但不传 `SidsToRestrict` 时，**连 System32 的 exe 都读不到** | 默认行为把当前用户 SID 也变成 deny-only |
+| 传 `SidsToRestrict=[Everyone]` 后能读，但**任何 exe 都执行不了**（cmd 内建命令可以） | Everyone 变 deny-only 后 `FILE_EXECUTE` 一起被剥夺 |
+
+**为什么"给受限令牌的 SID 授予工作区"不够：** 受限令牌有多个 SID，
+访问检查取**交集**。GRANT 加在用户 SID 上，但 restricting SID（Everyone）
+那一侧没有权限，交集仍为空——实测：复制 `whoami.exe` 到已授权的工作区，仍然跑不了。
+
+**所以真实的策略是四步，不是三步：**
+
+```text
+① 创建受限令牌（WRITE_RESTRICTED + SidsToRestrict=[Everyone]）
+② 给 restricting SID 授予 READ_EXECUTE —— 在系统目录/PATH/工具链目录
+③ 给 restricting SID 授予 WRITE        —— 只在工作区
+④ 工作区内 deny 敏感子目录
+```
+
+**第 ② 步是原设计漏掉的。** 没有它，沙箱不是"限制 agent"而是"关死 agent"。
+
 ---
 
 ## 6. 代价与边界（诚实）

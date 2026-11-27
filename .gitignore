@@ -27,3 +27,6 @@ slider-settings-check.png
 
 # 实验产出（数据，不是代码）
 experiment/runs/
+
+# Rust 构建产物
+sandbox/target/
