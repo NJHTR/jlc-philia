@@ -29,9 +29,20 @@ export interface ModelConfig {
   maxRetries: number;
 }
 
+/** 模型请求的工具调用（OpenAI 形状）。 */
+export interface ToolCallRequest {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  /** assistant 消息可携带工具调用。 */
+  tool_calls?: ToolCallRequest[];
+  /** role='tool' 时必须给，对应哪个调用。 */
+  tool_call_id?: string;
 }
 
 export interface ModelUsage {
@@ -43,6 +54,8 @@ export interface ModelUsage {
 
 export interface ModelResult {
   content: string;
+  /** 模型请求的工具调用；没有则为空数组。 */
+  toolCalls: ToolCallRequest[];
   /** DeepSeek 的思考内容；未开启 thinking 时为 null。 */
   reasoning: string | null;
   usage: ModelUsage;
@@ -124,6 +137,7 @@ export function secretsPath(): string {
 export async function chatComplete(
   messages: ChatMessage[],
   config: ModelConfig,
+  tools?: readonly unknown[],
 ): Promise<ModelResult> {
   let lastError: ModelError | null = null;
 
@@ -142,7 +156,7 @@ export async function chatComplete(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${config.apiKey}`,
         },
-        body: JSON.stringify(buildBody(messages, config, false)),
+        body: JSON.stringify(buildBody(messages, config, false, tools)),
         signal: AbortSignal.timeout(config.timeoutMs),
       });
     } catch (e) {
@@ -172,6 +186,7 @@ export async function chatComplete(
 
     return {
       content: choice.message.content ?? '',
+      toolCalls: choice.message.tool_calls ?? [],
       reasoning: choice.message.reasoning_content ?? null,
       usage: {
         promptTokens: json.usage?.prompt_tokens ?? 0,
@@ -187,12 +202,21 @@ export async function chatComplete(
   throw lastError ?? new ModelError('未知失败', null, false);
 }
 
-function buildBody(messages: ChatMessage[], config: ModelConfig, stream: boolean): unknown {
+function buildBody(
+  messages: ChatMessage[],
+  config: ModelConfig,
+  stream: boolean,
+  tools?: readonly unknown[],
+): unknown {
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
     stream,
   };
+  if (tools !== undefined && tools.length > 0) {
+    body.tools = tools;
+    body.tool_choice = 'auto';
+  }
   if (config.thinking) {
     body.thinking = { type: 'enabled' };
     body.reasoning_effort = config.reasoningEffort;
@@ -220,6 +244,7 @@ interface ChatCompletion {
     message?: {
       content?: string | null;
       reasoning_content?: string | null;
+      tool_calls?: ToolCallRequest[];
     };
   }>;
   usage?: {

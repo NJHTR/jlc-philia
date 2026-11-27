@@ -14,8 +14,9 @@ import type { TurnAction, TurnDecision } from './turn.js';
 import { validateShape } from './turn.js';
 import type { AssembleResult } from './assemble.js';
 import type { WakeRequest } from './wake.js';
-import type { ChatMessage, ModelConfig, ModelResult } from './model.js';
+import type { ChatMessage, ModelConfig, ModelResult, ToolCallRequest } from './model.js';
 import { chatComplete } from './model.js';
+import type { ModelToolSchema } from './tools.js';
 
 export interface DecideOptions {
   modelConfig: ModelConfig;

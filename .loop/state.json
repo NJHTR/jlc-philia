@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 12,
+  "iteration": 13,
   "currentTask": null,
   "completed": [
     "patch",
@@ -14,7 +14,8 @@
     "worker",
     "agent-state",
     "R4",
-    "tools"
+    "tools",
+    "tool-loop"
   ],
   "history": [
     {
@@ -172,6 +173,19 @@
       "accept": "node --test local/dist/test/tools.test.js",
       "acceptExit": 0,
       "approach": "声明式 ToolDefinition；模型投影白名单；权限边界用 resolveInWorkspace 三重检查；输出截断由 executeTool 统一做"
+    },
+    {
+      "n": 13,
+      "task": "tool-loop",
+      "title": "工具循环（内核强制刹车）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读范式 §2.4 得知刹车必须内核强制。三次破坏验证：去掉 maxSteps→2 条挂；去掉超时兜底→1 条挂；忽略 abort→1 条挂。过程中发现两个真问题：① 超时只在循环头检查会被一次慢调用绕过，改成 withDeadline 包住 callModel ② 超时测试断言写成 timeout||failed 太松，收紧后才抓得到。",
+      "testsBefore": 290,
+      "testsAfter": 306,
+      "accept": "node --test local/dist/test/tool-loop.test.js",
+      "acceptExit": 0,
+      "approach": "callModel 可注入（无网络也能测刹车）；工具用 OpenAI tools 参数结构化注入；每步 onStep 留痕；工具失败变结构化结果不中断整轮"
     }
   ],
   "blocked": [],
@@ -179,6 +193,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把工具接进 decide（模型可以真的调 read_file/grep/list）",
+  "next": "把 tool-loop 接进 worker/agent-chat，让常驻 agent 真的能读文件",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }

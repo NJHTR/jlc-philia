@@ -29,3 +29,4 @@ export * from './agent-state.js';
 export * from './compaction.js';
 export * from './tools.js';
 export * from './tools-fs.js';
+export * from './tool-loop.js';

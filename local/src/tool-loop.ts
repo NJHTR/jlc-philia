@@ -1,0 +1,300 @@
+/**
+ * 带工具的决策：一轮里可以"调工具 → 看结果 → 再调 / 或者给终态动作"。
+ *
+ * **文档依据：**
+ *
+ *   范式 §2.4「循环层」：
+ *     Observe → Plan → Act（工具） → Verify → Reflect → Output
+ *     "**Agent 可以自由，但不能没有刹车。**"
+ *     刹车清单：最大步数 / 超时 / 可中断 / 可恢复 / 失败显式落库 / 每步可观测
+ *     "步数、超时、中断属于内核能力，必须由执行器强制。"——不写进提示词
+ *
+ *   范式 §7 反模式 #3：工具清单不能拼进提示词，必须结构化注入
+ *     → 走 OpenAI 的 `tools` 参数，不是 messages 里的文字
+ *
+ *   运行时 §2.3：`actions[]` 是**终态动作**（说话/认领/完成）。
+ *     工具调用是**过程**，不是终态——所以它不在 actions 闭集里，
+ *     而是模型输出的一种独立形态。
+ *
+ *   参考项目：
+ *     · DSH 的 `ToolBatchInput/ToolBatchResult`：模型发一批调用 → 执行器返回一批结果 → 下一步
+ *     · codex 的 `orchestrator.rs` + `parallel.rs`：批次调度与并发上限
+ */
+
+import type { TurnDecision } from './turn.js';
+import type { ModelToolSchema, ToolRegistry, ToolDefinition } from './tools.js';
+import { executeTool, type PreExecuteDecision, type ExecuteResult } from './tools.js';
+import { toModelSchemas } from './tools.js';
+import type { AssembleResult } from './assemble.js';
+import type { WakeRequest } from './wake.js';
+import type { ChatMessage, ModelConfig, ToolCallRequest } from './model.js';
+import { chatComplete } from './model.js';
+import { decide, DecisionFormatError, buildMessages, parseDecision } from './decide.js';
+
+/** 模型这一次输出的形态。 */
+export type ModelTurnOutput =
+  | { kind: 'actions'; decision: TurnDecision; reason: string; usage: UsageSummary }
+  | { kind: 'tool_calls'; calls: ToolCallRequest[]; reason: string; usage: UsageSummary };
+
+export interface UsageSummary {
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  latencyMs: number;
+}
+
+export interface ToolLoopOptions {
+  /** 谁在调工具——决定它能用哪些（ToolRestriction 按 agent 过滤）。 */
+  agentId: string;
+  /** 编辑器 / 运行时给的工具表。 */
+  registry: ToolRegistry;
+  /** agent 被授权的工作区根；null 表示无授权。 */
+  workspaceRoot: string | null;
+  modelConfig: ModelConfig;
+  persona: Parameters<typeof decide>[2]['persona'];
+  /**
+   * **内核强制的最大步数**（范式 §2.4）。
+   * 达到上限时返回 `steps_exhausted`，不继续。
+   */
+  maxSteps: number;
+  /** **内核强制的总超时**。超过即中止。 */
+  timeoutMs: number;
+  /** 取消信号。 */
+  signal: AbortSignal;
+  /** 前置闸门（可接审批流）。 */
+  preExecute?: (def: ToolDefinition, args: unknown) => PreExecuteDecision | Promise<PreExecuteDecision>;
+  /** 是否有审批通道；false 时 ask → deny（fail-closed）。 */
+  approvalAvailable?: boolean;
+  /**
+   * 调模型的函数。**默认走真模型**；测试注入桩，避免依赖网络。
+   *
+   * 为什么做成注入：这个循环的核心是"刹车"（步数/超时/中断），
+   * 而那部分必须能在没有网络的情况下被测到。
+   */
+  callModel?: typeof chatComplete;
+  /** 每步的回调，用于留痕（范式 §2.4 的"每步可观测"）。 */
+  onStep?: (step: ToolLoopStep) => void;
+}
+
+export interface ToolLoopStep {
+  /** 第几步（1-based）。 */
+  step: number;
+  /** 这一步模型想干什么。 */
+  kind: 'tool_calls' | 'actions' | 'invalid';
+  /** 工具调用结果（kind=tool_calls 时）。 */
+  results?: Array<{ call: ToolCallRequest; result: ExecuteResult }>;
+  usage: UsageSummary | null;
+  error: string | null;
+}
+
+export type ToolLoopOutcome =
+  | { kind: 'actions'; decision: TurnDecision; steps: ToolLoopStep[]; usage: UsageSummary[] }
+  | { kind: 'steps_exhausted'; steps: ToolLoopStep[]; usage: UsageSummary[] }
+  | { kind: 'timeout'; steps: ToolLoopStep[]; usage: UsageSummary[] }
+  | { kind: 'failed'; error: string; steps: ToolLoopStep[]; usage: UsageSummary[] };
+
+/**
+ * 跑一次"带工具的决策循环"。
+ *
+ * 循环体：
+ *   ① 装配 messages（含历史工具结果）
+ *   ② 调模型（带结构化 tools）
+ *   ③ 若返回 tool_calls → 执行 → 把结果 append 进 messages → 回 ①
+ *      若返回 actions     → 结束，交给 runTurn
+ *   ④ 步数/超时到上限 → 中止并明确报告原因
+ *
+ * **为什么循环在这里而不是在 turn 里**：turn 是"一次发言"，工具循环是"想清楚再发言"。
+ * 把循环塞进 turn 会让 turn 的语义变成"可能很长的一段"，而 turn 的状态机
+ * （RUNNING→DONE 等）不适合表达中间态。
+ */
+export async function runToolLoop(
+  context: AssembleResult,
+  wake: WakeRequest,
+  options: ToolLoopOptions,
+): Promise<ToolLoopOutcome> {
+  const startedAt = Date.now();
+  const steps: ToolLoopStep[] = [];
+  const usages: UsageSummary[] = [];
+
+  const available = options.registry.definitions(options.agentId);
+  const schemas: ModelToolSchema[] = toModelSchemas(available);
+
+  // 初始 messages：与 decide() 同一套提示词（不另写一份，避免两处漂移）
+  const messages: ChatMessage[] = [...buildMessages(context, wake, {
+    modelConfig: options.modelConfig,
+    persona: options.persona,
+  })];
+
+  // 工具以结构化方式追加说明——但**只说明"可以用"，不复述参数**
+  // （参数在 tools 参数里，重复会漂移）
+  if (schemas.length > 0) {
+    const last = messages[0];
+    if (last && last.role === 'system' && typeof last.content === 'string') {
+      last.content += [
+        '',
+        '',
+        `你可以调用这些工具来获取信息：${schemas.map((s) => s.function.name).join(', ')}。`,
+        '需要看文件或搜索时，先调用工具；拿到结果后再决定要不要说话。',
+      ].join('\n');
+    }
+  }
+
+  const deadline = startedAt + options.timeoutMs;
+
+  for (let step = 1; step <= options.maxSteps; step += 1) {
+    // ── 内核强制的超时 ──
+    if (Date.now() > deadline) {
+      return { kind: 'timeout', steps, usage: usages };
+    }
+    if (options.signal.aborted) {
+      return { kind: 'failed', error: '被取消', steps, usage: usages };
+    }
+
+    // ── 调模型 ──
+    let modelResult;
+    try {
+      const callModel = options.callModel ?? chatComplete;
+      // 剩余时间作为本次调用的上限：**超时必须在调用外层兜住**。
+      // 只在循环头部检查是不够的——一次慢调用就能把总时长拖过 deadline，
+      // 而那时循环还在等它返回。
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { kind: 'timeout', steps, usage: usages };
+      modelResult = await withDeadline(
+        callModel(messages, options.modelConfig, schemas),
+        remaining,
+      );
+    } catch (e) {
+      if (e instanceof Error && e.name === 'DeadlineError') {
+        return { kind: 'timeout', steps, usage: usages };
+      }
+      const error = e instanceof Error ? e.message : String(e);
+      steps.push({ step, kind: 'invalid', usage: null, error });
+      return { kind: 'failed', error, steps, usage: usages };
+    }
+
+    const usage: UsageSummary = {
+      promptTokens: modelResult.usage.promptTokens,
+      completionTokens: modelResult.usage.completionTokens,
+      reasoningTokens: modelResult.usage.reasoningTokens,
+      latencyMs: modelResult.latencyMs,
+    };
+    usages.push(usage);
+
+    // ── 分支 A：请求工具 ──
+    if (modelResult.toolCalls.length > 0) {
+      const results: Array<{ call: ToolCallRequest; result: ExecuteResult }> = [];
+
+      for (const call of modelResult.toolCalls) {
+        // 工具名不认识 → 直接返回错误结果，不中断整个循环
+        const def = options.registry.get(call.function.name);
+        let result: ExecuteResult;
+        if (def === undefined) {
+          result = {
+            ok: false,
+            value: null,
+            content: `unknown: 没有这个工具 ${call.function.name}`,
+            code: 'unknown',
+            truncated: false,
+            durationMs: 0,
+          };
+        } else {
+          let args: unknown;
+          try {
+            args = JSON.parse(call.function.arguments === '' ? '{}' : call.function.arguments);
+          } catch {
+            result = {
+              ok: false,
+              value: null,
+              content: `invalid: 参数不是合法 JSON`,
+              code: 'invalid',
+              truncated: false,
+              durationMs: 0,
+            };
+            results.push({ call, result });
+            continue;
+          }
+
+          result = await executeTool(
+            options.registry,
+            options.agentId,
+            call.function.name,
+            args,
+            {
+              agentId: options.agentId,
+              signal: options.signal,
+              workspaceRoot: options.workspaceRoot,
+            },
+            {
+              ...(options.preExecute === undefined ? {} : { preExecute: options.preExecute }),
+              approvalAvailable: options.approvalAvailable ?? false,
+            },
+          );
+        }
+        results.push({ call, result });
+      }
+
+      steps.push({ step, kind: 'tool_calls', results, usage, error: null });
+      options.onStep?.(steps[steps.length - 1]!);
+
+      // 把工具结果喂回对话，让模型下一步能看到
+      messages.push({
+        role: 'assistant',
+        content: modelResult.content === '' ? null : modelResult.content,
+        tool_calls: modelResult.toolCalls,
+      });
+      for (const { call, result } of results) {
+        messages.push({
+          role: 'tool',
+          content: result.content,
+          tool_call_id: call.id,
+        });
+      }
+      continue;
+    }
+
+    // ── 分支 B：给出终态动作 ──
+    try {
+      const parsed = parseActions(modelResult.content);
+      steps.push({ step, kind: 'actions', usage, error: null });
+      options.onStep?.(steps[steps.length - 1]!);
+      return { kind: 'actions', decision: parsed, steps, usage: usages };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      steps.push({ step, kind: 'invalid', usage, error });
+      options.onStep?.(steps[steps.length - 1]!);
+      // 不重试：把错误放进下一轮上下文由调用方处理（运行时 §7.1）
+      return { kind: 'failed', error, steps, usage: usages };
+    }
+  }
+
+  // ── 步数用尽（内核强制，不是模型"忘记"） ──
+  return { kind: 'steps_exhausted', steps, usage: usages };
+}
+
+/** 给一个 promise 加截止时间；超时抛 DeadlineError。 */
+function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`deadline exceeded (${ms}ms)`);
+      err.name = 'DeadlineError';
+      reject(err);
+    }, ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** 从模型的文本里抠出 actions（复用 decide 的解析，不重复实现）。 */
+function parseActions(text: string): TurnDecision {
+  return parseDecision(text);
+}
+
+void DecisionFormatError;
