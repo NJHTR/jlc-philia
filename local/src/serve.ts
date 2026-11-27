@@ -140,12 +140,20 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
       agentIds,
       isDirect: meta.participants.length === 2,
     };
+    // ★ 必须解析 @提及，否则群聊里谁都不会醒。
+    //
+    // 判定规则（运行时 §3.1）：群聊的消息只有在
+    //   ① 点名了某个 agent，或 ② 它是这个任务的所有者
+    // 时才唤醒它。而点名信息只能从文本里认——它没被存在消息里。
+    const mentions = extractMentions(record.text, agentIds);
+
     for (const worker of workers) {
       await worker.onMessage({
         conversation,
         seq: record.seq,
         actorId: record.actorId,
         text: record.text,
+        mentions,
       });
     }
   };
@@ -706,4 +714,23 @@ async function handleAuth(
 function bearerOf(req: IncomingMessage): string | null {
   const authorization = req.headers.authorization ?? '';
   return authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : null;
+}
+
+/**
+ * 从消息文本里认出 @提及。
+ *
+ * **为什么只能从文本认**：消息结构里没有 `mentions` 字段——
+ * 人类群聊就是这样，@ 是文本的一部分，不是元数据。
+ *
+ * 匹配两种写法：`@a-code`（actorId）和 `@代码助手`（显示名）。
+ * 显示名匹配留给以后——现在消息里只存 actorId，人也只会打 actorId。
+ */
+function extractMentions(text: string, agentIds: readonly string[]): string[] {
+  const found: string[] = [];
+  for (const id of agentIds) {
+    // 用边界判断，避免 @a-code 命中 @a-code2
+    const pattern = new RegExp('@' + id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])');
+    if (pattern.test(text)) found.push(id);
+  }
+  return found;
 }

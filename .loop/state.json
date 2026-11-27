@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 22,
+  "iteration": 23,
   "currentTask": null,
   "completed": [
     "patch",
@@ -22,7 +22,9 @@
     "activity",
     "taskboard",
     "taskboard-tools",
-    "thinking-cache"
+    "thinking-cache",
+    "read-receipt",
+    "mention-wake"
   ],
   "history": [
     {
@@ -323,6 +325,19 @@
       "accept": "node --test local/dist/test/tool-loop.test.js + agent-activity.test.js",
       "acceptExit": 0,
       "approach": "reasoning_content 进 ChatMessage 可选字段；缓存字段进 ModelUsage；L1 暴露 cacheHitRatio"
+    },
+    {
+      "n": 23,
+      "task": "read-receipt",
+      "title": "已读回执 + @提及唤醒（用户试用时发现的两个 bug）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户试用时发现\"没人管我\"。查日志发现 wakes.ndjson 都不存在——agent 从没被唤醒过。两个 bug：① serve.ts 没解析 @提及，mentions 永远空，群聊里谁都不醒 ② agent 从不写 lastReadSeq，界面永远显示\"已读 0/2\"。修法：extractMentions 从文本认出 @actorId（带边界判断）；worker 每轮装配成功后 markRead（沉默也算读、装配失败不算读）。实测：@a-code 后唤醒并回复，游标 a-code=11。",
+      "testsBefore": 426,
+      "testsAfter": 432,
+      "accept": "node --test local/dist/test/read-receipt.test.js (6/6)",
+      "acceptExit": 0,
+      "approach": "路由层解析 mentions；回执层在 runOne 里写游标，两条判断：沉默算已读、装配失败不算"
     }
   ],
   "blocked": [],
@@ -330,7 +345,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "正确构造 reasoning_content 对照实验；或前端显示缓存命中率",
+  "next": "前端显示缓存命中率与成本；或按文档补 stalled 推送",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -348,6 +363,12 @@
       "evidence": "做了一次对照（回传 vs 不回传），回传反而多走一步；但我的测试桩有错（两次工具都返回同一个结果，模型困惑才重读），所以对照无效，不能下结论。",
       "decision": "按文档契约实现（带 tools 必须回传）。质量差异需要正确构造的对照实验才能测。",
       "next": "构造正确对照：两个不同的工具结果，比较收敛步数与工具调用次数。"
+    },
+    {
+      "what": "fsx-race 全量跑时偶发 EPERM（Windows 文件锁）",
+      "evidence": "单独跑 10 次全过；全量跑 3 次里 1 次失败。报错是 rename EPERM，Windows 典型竞态。本轮未改动 fsx。",
+      "decision": "确认为已知 flaky，非本轮引入。单测稳定，全量偶发。",
+      "next": "若影响 CI，考虑全量跑时给 fsx-race 串行标记，或加大重试窗口。"
     }
   ]
 }

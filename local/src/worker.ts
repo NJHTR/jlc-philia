@@ -28,6 +28,7 @@ import { decide } from './decide.js';
 import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
 import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
+import { markRead } from './conversation.js';
 import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
@@ -350,6 +351,29 @@ export class AgentWorker {
       // 直接把唤醒交给 step：它负责 beginTurn → … → endTurn。
       // 不再塞回队列再取——那会多一次往返，且容易漏标记。
       const step = await this.runtime.step(wake);
+
+      // ★ 已读回执
+      //
+      // 它**真的看过**这条消息——不管最后说没说。所以 lastReadSeq 要前进。
+      //
+      // 〔为什么"沉默也算已读"〕运行时 §5.2："已读 ≠ 已处理"。
+      // 看了、觉得不该插话（WATCH），这也是"读过了"。人应该在界面里看到
+      // "它读到了"，而不是"已读 0/2"——后者会让人以为它根本没理会。
+      //
+      // 〔为什么装配失败不算已读〕CONTEXT_TOO_SMALL 时它压根没看到内容，
+      // 标记已读就成了假回执。
+      if (
+        this.options.stateRoot !== undefined &&
+        wake.seq !== null &&
+        step.skipped !== 'CONTEXT_TOO_SMALL' &&
+        step.skipped !== 'IDLE'
+      ) {
+        await markRead(this.options.stateRoot, wake.conversationId, this.agentId, wake.seq).catch(
+          () => {
+            // 游标写失败不该阻断工作——它是回执，不是真相
+          },
+        );
+      }
 
       // 痕迹落盘（含沉默）。内存日志重启就丢，这条不会。
       if (this.options.stateRoot !== undefined) {
