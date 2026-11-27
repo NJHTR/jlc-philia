@@ -213,6 +213,19 @@
       "accept": "sandbox/target/release/jlc-sandbox.exe --policy <f> -- node -e \"1\"（未通过）",
       "acceptExit": 1,
       "approach": "照 codex token.rs 传 SidsToRestrict=[Everyone]，读权限恢复但执行仍被拒；下一步验证 SidsToDisable 或按 PATH 批量授 READ_EXECUTE"
+    },
+    {
+      "n": 16,
+      "task": "S1-A",
+      "title": "方案 A 验证：SidsToDisable 不成立",
+      "outcome": "FAIL_TEST",
+      "strategy": "NEW_APPROACH",
+      "note": "三种 Everyone 处理方式（restrict/disable/none）+ WRITE_RESTRICTED 全部无法执行外部 exe，但 cmd 内建命令正常。分界线是\"是否需要由 exe 创建进程\"，不是\"是否需要读文件\"。根因是 WRITE_RESTRICTED 引入的 S-1-5-33 在系统目录 DACL 里没有 ACE。已写进 docs/sandbox-s1-measurements.md 并给出改道建议：AppContainer，或暂不上 run_command。",
+      "testsBefore": 315,
+      "testsAfter": 315,
+      "accept": "sandbox/target/release/jlc-sandbox.exe --policy <f> -- cmd /c whoami（三种模式全失败）",
+      "acceptExit": 1,
+      "approach": "对照实验 JLC_SB_MODE=restrict|disable|none，均为读可执行不可"
     }
   ],
   "blocked": [
@@ -222,6 +235,9 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "S1 继续：验证 SidsToDisable=[Everyone] 或按 PATH 批量授 READ_EXECUTE；先证\"能跑 node\"再证\"写外部被拒\"",
-  "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
+  "next": "沙箱押后（AppContainer 路线）；先做别的功能，暂不加 run_command",
+  "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
+  "escalation": {
+    "S1": 2
+  }
 }

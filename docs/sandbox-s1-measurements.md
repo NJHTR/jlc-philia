@@ -90,3 +90,51 @@ exe 的执行权限在 Windows 上通常由 `Everyone: (RX)` 或 `Users: (RX)` �
 
 `sandbox/` 已可编译，`jlc-sandbox.exe` 164KB，退出码约定（0/125/126）已实现。
 `JLC_SB_FLAGS` 环境变量可切换令牌标志组合，用于对照实验——**这是本轮留下的诊断工具**。
+
+---
+
+## 方案 A（SidsToDisable）实测：不成立
+
+2026-11-27 补测。`JLC_SB_MODE` 三种取值：
+
+| 模式 | 读 whoami.exe | 跑外部 exe | cmd 内建 |
+|---|---|---|---|
+| `restrict`（Everyone 进 restricting 集合） | ✅ OK | ❌ | ✅ |
+| `disable`（Everyone 标 deny-only） | ❌ 空输出 | ❌ | ✅ |
+| `none`（不处理 Everyone） | ❌ Access denied | ❌ | ✅ |
+
+**结论：`WRITE_RESTRICTED` 一旦启用，外部 exe 就无法执行，与 Everyone 的处理方式无关。**
+
+### 精确定位到的分界
+
+```text
+cmd /c echo hi      ✅  （内建命令，不读文件）
+cmd /c ver          ✅  （内建命令）
+cmd /c whoami       ❌  （外部 exe）
+直接 spawn whoami   ❌
+```
+
+**分界线是"是否需要由一个 exe 文件创建进程"，不是"是否需要读文件"。**
+
+### 为什么文档里的启发式不成立
+
+原假设："Everyone 变 deny-only 会连带剥夺 FILE_EXECUTE"。
+实测显示，即使 Everyone 在 restricting 集合里（`restrict` 模式）读得到文件，
+**执行仍然被拒**。所以问题不在 Everyone 的 ACE，而在
+`WRITE_RESTRICTED` 引入的 restricting SID（S-1-5-33）**.
+
+**S-1-5-33 在系统目录的 DACL 里没有 ACE**，访问检查的 restricting 一侧
+拿不到 `FILE_EXECUTE`，于是任何 exe 都无法映射成进程。
+
+---
+
+## 推荐改道
+
+| 方案 | 说明 | 代价 |
+|---|---|---|
+| **AppContainer** | Windows 现代沙箱：令牌带 AppContainer SID，文件/网络靠 capability 显式授予。**语义正好是我们要的白名单** | 实现较大（要建 AppContainer profile、授 capability） |
+| **codex 的完整做法** | `WRITE_RESTRICTED` + capability SIDs + `set_default_dacl` + Logon SID + 私有桌面 | 需要照抄 ~600 行，且我们已验证它的简化版不成立 |
+| **放弃 OS 级，靠进程内校验** | 目前 `resolveInWorkspace` 已覆盖工具路径 | 一旦加 `run_command` 就失效 |
+
+**建议：先不上 `run_command`，沙箱押后到 AppContainer 那条路。
+理由是"没有 run_command 就没有绕过路径"，这是当下唯一的真边界。**

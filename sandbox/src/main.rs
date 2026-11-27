@@ -196,13 +196,24 @@ unsafe fn create_restricted_token() -> Res<HANDLE> {
             Attributes: 0,
         }];
 
+        // 对照实验：JLC_SB_MODE 控制 Everyone 是 restrict 还是 disable
+        //   restrict —— Everyone 加入 restricting 集合（访问检查取交集）
+        //   disable  —— Everyone 标记为 deny-only（只匹配 deny ACE）
+        //   none     —— 不处理 Everyone（相当于只有 WRITE_RESTRICTED 自带的行为）
+        let mode = std::env::var("JLC_SB_MODE").unwrap_or_else(|_| "restrict".into());
+        let (sidstodisable, sidstorestrict) = match mode.as_str() {
+            "disable" => (Some(&entries[..]), None),
+            "none" => (None, None),
+            _ => (None, Some(&entries[..])),
+        };
+
         let mut restricted = HANDLE::default();
         let result = CreateRestrictedToken(
             process_token,
             flags,
+            sidstodisable,
             None,
-            None,
-            Some(&entries),
+            sidstorestrict,
             &mut restricted,
         );
         let _ = CloseHandle(process_token);
