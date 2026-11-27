@@ -23,3 +23,5 @@ export * from './assemble.js';
 export * from './runtime.js';
 export * from './model.js';
 export * from './decide.js';
+export * from './worker.js';
+export * from './worker-factory.js';

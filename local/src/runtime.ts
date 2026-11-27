@@ -77,9 +77,13 @@ export class AgentRuntime {
    * 没有唤醒时返回 `skipped: 'IDLE'` —— 调用方据此决定是睡还是退出。
    * **不空转**：不要用 `while(true) step()`，那会烧 CPU。
    */
-  async step(): Promise<RuntimeStep> {
+  async step(wakeOverride?: WakeRequest | null): Promise<RuntimeStep> {
     const now = this.deps.now ?? Date.now;
-    const wake = this.deps.wakeQueue.takeNext(this.deps.agentId);
+    // 允许调用方把已经取出的唤醒直接传进来。
+    // 为什么需要：常驻 worker 在收件箱上等待时已经 `takeNext` 过，
+    // 如果再塞回队列让 step 重新取，多一次往返且容易漏标记。
+    const wake =
+      wakeOverride === undefined ? this.deps.wakeQueue.takeNext(this.deps.agentId) : wakeOverride;
 
     if (wake === null) {
       return { wake: null, context: null, trace: null, skipped: 'IDLE', error: null };

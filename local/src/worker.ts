@@ -1,0 +1,305 @@
+/**
+ * AgentWorker：常驻在 `jlc serve` 里的 agent 宿主。
+ *
+ * 设计依据（运行时 §6.2）：
+ *
+ *   ┌─ jlc serve（单写者，队列串行化所有写入）──┐
+ *   │  ├─ AgentWorker(a-easycode)  正在 turn    │
+ *   │  ├─ AgentWorker(a-dp)        正在 turn    │
+ *   │  └─ AgentWorker(a-contract)  IDLE         │
+ *   └───────────────────────────────────────────┘
+ *
+ * 三条规则：
+ *   · **每个 agent 同时最多一个 turn**（单飞），人格一致性
+ *   · **不同 agent 完全并行**
+ *   · **空闲时在收件箱上等待**，不是轮询空转（对齐 §1 第 2 条引的 DSH 语义：
+ *     "任务变更不会结束收件箱等待…需要 agent 处理任务更新时，发送明确消息"）
+ *
+ * 「收件箱等待」的实现：一个 Promise 挂在 agent 上，`notify()` 唤醒它。
+ * **不用 `setInterval` 轮询**——那会让空转的 agent 烧 CPU 和 token。
+ */
+
+import { AgentRuntime } from './runtime.js';
+import { WakeQueue, createWakeLog, routeEvent, type ConversationRef, type WakeLog, type WakeRequest } from './wake.js';
+import type { TurnDecision, TurnDrivers, TurnPermissions } from './turn.js';
+import type { AssembleResult, Segment } from './assemble.js';
+import type { ModelConfig } from './model.js';
+import { decide } from './decide.js';
+
+export interface WorkerPersona {
+  name: string;
+  description: string;
+  abilities: string[];
+  boundaries: string[];
+}
+
+export interface AgentWorkerOptions {
+  agentId: string;
+  /** 这个 agent 参与的会话，以及每个会话的成员快照。 */
+  conversations: () => Promise<Array<{ conversationId: string; conv: ConversationRef }>>;
+  /** 从会话读可见消息，产出装配段。 */
+  collectSegments: (
+    conversationId: string,
+    wake: WakeRequest,
+  ) => Promise<Segment[]>;
+  /** 真正写消息的驱动。 */
+  drivers: (
+    conversationId: string,
+  ) => TurnDrivers;
+  /** 权限上下文。 */
+  permissions: (conversationId: string) => TurnPermissions | Promise<TurnPermissions>;
+  modelConfig: () => Promise<ModelConfig>;
+  persona: WorkerPersona;
+  /**
+   * 可选：覆盖决策实现。
+   * 生产走真模型（默认）；测试注入桩函数，避免依赖网络。
+   */
+  decideOverride?: (
+    context: AssembleResult,
+    wake: WakeRequest,
+  ) => TurnDecision | Promise<TurnDecision>;
+  windowTokens?: number;
+  /** 心跳间隔（毫秒）。0 表示关闭。默认关闭：先只靠消息唤醒。 */
+  heartbeatMs?: number;
+  now?: () => number;
+}
+
+export interface WorkerStats {
+  /** 处理过的唤醒数。 */
+  wakesHandled: number;
+  /** 说出口的消息条数。 */
+  messagesSpoken: number;
+  /** 决策失败的次数。 */
+  decisionFailures: number;
+  /** 装配失败的次数。 */
+  contextFailures: number;
+  /** 最近一次错误。 */
+  lastError: string | null;
+  /** 是否正在跑 turn。 */
+  busy: boolean;
+}
+
+/**
+ * 一个 agent 的常驻宿主。
+ *
+ * `start()` 后它挂在收件箱上；有新消息时 `notify()` 唤醒它跑一轮，
+ * 跑完继续等。`stop()` 让它退出。
+ */
+export class AgentWorker {
+  readonly agentId: string;
+  private readonly options: AgentWorkerOptions;
+  private readonly queue = new WakeQueue();
+  private readonly log: WakeLog;
+  private runtime: AgentRuntime;
+
+  private waiting: (() => void) | null = null;
+  private stopped = false;
+  private loopPromise: Promise<void> | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+
+  private readonly stats: WorkerStats = {
+    wakesHandled: 0,
+    messagesSpoken: 0,
+    decisionFailures: 0,
+    contextFailures: 0,
+    lastError: null,
+    busy: false,
+  };
+
+  constructor(options: AgentWorkerOptions) {
+    this.options = options;
+    this.agentId = options.agentId;
+    this.log = createWakeLog();
+    this.runtime = this.buildRuntime();
+  }
+
+  private buildRuntime(): AgentRuntime {
+    return new AgentRuntime({
+      agentId: this.agentId,
+      // 一个 worker 可能有多个会话；具体会话由唤醒携带
+      conversationId: '',
+      wakeQueue: this.queue,
+      wakeLog: this.log,
+      windowTokens: this.options.windowTokens ?? 32_000,
+      collectSegments: async (wake) => {
+        const conversationId = wake.conversationId;
+        return conversationId === ''
+          ? []
+          : this.options.collectSegments(conversationId, wake);
+      },
+      decide: async (context: AssembleResult, wake: WakeRequest) => {
+        if (this.options.decideOverride) {
+          return this.options.decideOverride(context, wake);
+        }
+        const modelConfig = await this.options.modelConfig();
+        const decided = await decide(context, wake, {
+          modelConfig,
+          persona: this.options.persona,
+        });
+        return decided.decision;
+      },
+      drivers: {
+        appendMessages: async (segments) => {
+          const conversationId = this.currentConversationId;
+          if (conversationId === '') throw new Error('worker 没有当前会话');
+          return this.options.drivers(conversationId).appendMessages(segments);
+        },
+        applyTaskOps: async (ops) => {
+          const conversationId = this.currentConversationId;
+          if (conversationId === '') throw new Error('worker 没有当前会话');
+          return this.options.drivers(conversationId).applyTaskOps(ops);
+        },
+      },
+      permissions: async () => {
+        const conversationId = this.currentConversationId;
+        if (conversationId === '') {
+          return { isConversationMember: false, canWriteTasks: false, reachableAgents: [] };
+        }
+        return this.options.permissions(conversationId);
+      },
+      ...(this.options.now === undefined ? {} : { now: this.options.now }),
+    });
+  }
+
+  /** 当前处理的会话——由 step 前设置，供 drivers 读取。 */
+  private currentConversationId = '';
+
+  /**
+   * 收一条会话消息：路由成唤醒并入队，然后通知等待中的 worker。
+   *
+   * **只唤醒该醒的**（`routeEvent` 里已经判断），不是广播。
+   */
+  async onMessage(event: {
+    conversation: ConversationRef;
+    seq: number;
+    actorId: string;
+    text: string;
+    mentions?: string[];
+    taskOwners?: string[];
+  }): Promise<number> {
+    const wakes = routeEvent({
+      kind: 'message',
+      conversation: event.conversation,
+      seq: event.seq,
+      actorId: event.actorId,
+      text: event.text,
+      mentions: event.mentions ?? [],
+      ...(event.taskOwners === undefined ? {} : { taskOwners: event.taskOwners }),
+    });
+
+    const mine = wakes.filter((w) => w.agentId === this.agentId);
+    for (const wake of mine) this.queue.enqueue(wake);
+    if (mine.length > 0) this.notify();
+    return mine.length;
+  }
+
+  /** 直接入队一个唤醒（委派、心跳等）。 */
+  notifyWith(wake: WakeRequest): void {
+    if (wake.agentId !== this.agentId) return;
+    this.queue.enqueue(wake);
+    this.notify();
+  }
+
+  /** 唤醒等待中的 worker。没在等则什么都不做。 */
+  notify(): void {
+    if (this.waiting) {
+      const resume = this.waiting;
+      this.waiting = null;
+      resume();
+    }
+  }
+
+  /**
+   * 启动常驻循环。返回的 Promise 在 `stop()` 后 resolve。
+   *
+   * 循环体：
+   *   有唤醒 → 跑一轮 → 继续
+   *   没唤醒 → 挂起等 `notify()`
+   */
+  start(): Promise<void> {
+    if (this.loopPromise) return this.loopPromise;
+
+    this.loopPromise = (async () => {
+      while (!this.stopped) {
+        const wake = this.queue.takeNext(this.agentId);
+        if (wake === null) {
+          // 收件箱等待：没有活就挂起，不轮询
+          await new Promise<void>((resolve) => {
+            this.waiting = resolve;
+          });
+          continue;
+        }
+
+        await this.runOne(wake);
+      }
+    })();
+
+    if (this.options.heartbeatMs && this.options.heartbeatMs > 0) {
+      this.heartbeatTimer = setInterval(() => {
+        this.notifyWith({
+          agentId: this.agentId,
+          conversationId: '',
+          source: 'HEARTBEAT',
+          seq: null,
+          reason: '心跳：检查有没有积压的活',
+        });
+      }, this.options.heartbeatMs);
+      this.heartbeatTimer.unref?.();
+    }
+
+    return this.loopPromise;
+  }
+
+  private async runOne(wake: WakeRequest): Promise<void> {
+    this.currentConversationId = wake.conversationId;
+    this.stats.busy = true;
+    try {
+      // 直接把唤醒交给 step：它负责 beginTurn → … → endTurn。
+      // 不再塞回队列再取——那会多一次往返，且容易漏标记。
+      const step = await this.runtime.step(wake);
+
+      if (step.skipped === null && step.trace?.state === 'DONE') {
+        this.stats.wakesHandled += 1;
+        this.stats.messagesSpoken += step.trace.outbox.filter((e) => e.kind === 'message').length;
+      } else if (step.skipped === 'CONTEXT_TOO_SMALL') {
+        this.stats.contextFailures += 1;
+      } else if (step.skipped === 'DECISION_FAILED') {
+        this.stats.decisionFailures += 1;
+        this.stats.lastError = step.error;
+      }
+    } catch (e) {
+      this.stats.lastError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.stats.busy = false;
+      this.currentConversationId = '';
+    }
+  }
+
+  /** 停止：让收件箱等待立刻返回，循环退出。 */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.notify();
+    if (this.loopPromise) await this.loopPromise;
+    this.loopPromise = null;
+  }
+
+  /** 只读统计，供 `/api/v1/agents` 之类展示。 */
+  snapshot(): WorkerStats & { agentId: string; pending: number; wakeLogSize: number } {
+    return {
+      agentId: this.agentId,
+      ...this.stats,
+      pending: this.queue.diagnostics(this.agentId).pendingDepth,
+      wakeLogSize: this.log.list({ agentId: this.agentId }).length,
+    };
+  }
+
+  /** 最近几条唤醒记录，含"选择沉默"。 */
+  recentWakes(limit = 10): ReturnType<WakeLog['list']> {
+    const all = this.log.list({ agentId: this.agentId });
+    return all.slice(-limit);
+  }
+}

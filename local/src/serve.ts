@@ -28,6 +28,7 @@ import {
   type Participant,
 } from './conversation.js';
 import { requireSelf, type SelfIdentity } from './identity.js';
+import type { AgentWorker } from './worker.js';
 import { listWorkspaces } from './workspace.js';
 
 export interface ServeOptions {
@@ -38,6 +39,11 @@ export interface ServeOptions {
   token?: string;
   /** 允许的 Origin 前缀；默认仅回环。 */
   allowedOrigins?: string[];
+  /**
+   * 常驻 agent。每个 worker 挂在收件箱上；消息落盘后由 serve 通知它。
+   * 为空表示"纯消息服务"（当前默认）——不启动任何 agent。
+   */
+  workers?: AgentWorker[];
 }
 
 export interface ServeHandle {
@@ -62,8 +68,43 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
   // 启动即校验身份：没有身份的消息署名不可预期
   const self = await requireSelf(root);
 
+  // 常驻 agent：启动时开始等收件箱
+  const workers = options.workers ?? [];
+  const workerLoops = workers.map((w) => w.start());
+
+  /**
+   * 消息落盘后，把事件交给所有 worker 路由。
+   * 每个 worker 自己判断"这条该不该唤醒我"——serve 不做判断，
+   * 否则就变成中央调度器（运行时 §1 第 1 条）。
+   */
+  const notifyWorkers = async (
+    conversationId: string,
+    meta: ConversationMeta,
+    record: { seq: number; actorId: string; text: string },
+  ): Promise<void> => {
+    if (workers.length === 0) return;
+    // 路由需要"哪些成员是 Agent"——从会话 meta 推
+    const agentIds = meta.participants
+      .filter((p) => p.kind === 'agent')
+      .map((p) => p.actorId);
+    const conversation = {
+      conversationId,
+      memberIds: meta.participants.map((p) => p.actorId),
+      agentIds,
+      isDirect: meta.participants.length === 2,
+    };
+    for (const worker of workers) {
+      await worker.onMessage({
+        conversation,
+        seq: record.seq,
+        actorId: record.actorId,
+        text: record.text,
+      });
+    }
+  };
+
   const server = createServer((req, res) => {
-    handle(req, res, root, self, token, allowedOrigins).catch((error: unknown) => {
+    handle(req, res, root, self, token, allowedOrigins, notifyWorkers).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       writeJson(res, 500, { code: 'INTERNAL', message });
     });
@@ -81,9 +122,20 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
     url: `http://${host}:${port}`,
     port,
     token,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: async () => {
+      // 先停 agent：它们挂在收件箱上，必须唤醒才能退出
+      await Promise.all(workers.map((w) => w.stop()));
+      await Promise.all(workerLoops);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
   };
 }
+
+type NotifyWorkers = (
+  conversationId: string,
+  meta: ConversationMeta,
+  record: { seq: number; actorId: string; text: string },
+) => Promise<void>;
 
 async function handle(
   req: IncomingMessage,
@@ -92,6 +144,7 @@ async function handle(
   self: SelfIdentity,
   token: string,
   allowedOrigins: readonly string[],
+  notifyWorkers: NotifyWorkers,
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -159,12 +212,19 @@ async function handle(
       writeJson(res, 400, { code: 'INVALID_MESSAGE', message: '内容不能为空' });
       return;
     }
+    const meta = await requireMeta(root, conversationId);
     const record = await appendMessage(
       root,
       conversationId,
       { actorId: self.actorId, kind: 'text', text: content },
       { durable: true },
     );
+    // 落盘之后再通知：worker 醒来读文件时这条一定可见
+    await notifyWorkers(conversationId, meta, {
+      seq: record.seq,
+      actorId: self.actorId,
+      text: record.text ?? '',
+    });
     writeJson(res, 201, {
       id: String(record.seq),
       senderId: self.actorId,

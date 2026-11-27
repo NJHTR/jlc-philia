@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureLayout, resolveHome } from './paths.js';
 import { chat } from './agent-chat.js';
 import { writeFileAtomic, ensureDir } from './fsx.js';
+import { buildWorkerForCli } from './worker-factory.js';
 import {
   addWorkspace,
   listWorkspaces,
@@ -65,12 +66,15 @@ interface ParsedArgs {
   positional: string[];
   flags: Record<string, string>;
   booleans: Set<string>;
+  /** 可重复的 flag（如 `--agent a-1 --agent a-2`），保留全部值。 */
+  multiFlags: Record<string, string[]>;
 }
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string> = {};
   const booleans = new Set<string>();
+  const multiFlags: Record<string, string[]> = {};
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -80,6 +84,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith('--')) {
         flags[key] = next;
+        (multiFlags[key] ??= []).push(next);
         i += 1;
       } else {
         booleans.add(key);
@@ -88,7 +93,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       positional.push(arg);
     }
   }
-  return { positional, flags, booleans };
+  return { positional, flags, booleans, multiFlags };
 }
 
 /** 字典文件默认随包分发；JLC_DICT 可覆盖（测试与热更新用）。 */
@@ -174,7 +179,12 @@ async function main(): Promise<void> {
       if (!Number.isInteger(port) || port < 0 || port > 65535) {
         throw new Error('--port 必须是 0..65535 的整数');
       }
-      const handle = await serve({ root, port });
+      // --agent 可重复：每个都起一个常驻 worker
+      const agents = args.multiFlags?.['agent'] ?? [];
+      const workers = agents.map((agentId) =>
+        buildWorkerForCli({ agentId, root }),
+      );
+      const handle = await serve({ root, port, workers });
       process.stdout.write(`本地守护进程已启动：${handle.url}\n`);
       process.stdout.write(`令牌：${handle.token}\n`);
       process.stdout.write('按 Ctrl+C 停止。\n');
@@ -467,6 +477,8 @@ function usage(): string {
   jlc conv flush <id>
   jlc agent config set-key <key>                    保存模型 key 到 ~/.jlc/secrets.json
   jlc agent chat <conversationId> --agent <agentId> --text <话>   让 agent 真的跑一轮
+  jlc serve [--port <n>] [--agent <id>]...                        启动守护进程；--agent 可重复，
+                                                                 每个都起一个常驻 agent（有消息就醒）
 
 环境变量：
   JLC_HOME  覆盖 ~/.jlc

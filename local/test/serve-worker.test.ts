@@ -1,0 +1,211 @@
+/**
+ * serve + worker 的集成测试：消息落盘后真的会唤醒 agent。
+ *
+ * 这是"常驻 agent"的关键一环：
+ *   浏览器/CLI 发一条消息 → serve 落盘 → 通知 worker → worker 醒来跑一轮
+ *
+ * 用桩决策，不碰网络。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+import { serve } from '../src/serve.js';
+import { AgentWorker } from '../src/worker.js';
+import { createConversation, addParticipant } from '../src/conversation.js';
+import { ensureLayout, resolveHome } from '../src/paths.js';
+import { writeSelf } from '../src/identity.js';
+import type { Segment } from '../src/assemble.js';
+import type { ModelConfig } from '../src/model.js';
+
+const modelConfig: ModelConfig = {
+  baseUrl: 'https://example.invalid',
+  apiKey: 'test',
+  model: 'test',
+  thinking: false,
+  reasoningEffort: 'low',
+  timeoutMs: 1000,
+  maxRetries: 0,
+};
+
+interface Ctx {
+  root: string;
+  done: () => Promise<void>;
+}
+
+async function setup(
+  over: { agentId?: string } = {},
+): Promise<Ctx & { spoken: string[]; url: string; token: string }> {
+  const root = await mkdtemp(join(tmpdir(), 'jlc-servew-'));
+  await ensureLayout(root);
+  await writeSelf(root, { actorId: 'u-1', displayName: '老王' });
+
+  // 建会话：人 + agent
+  await createConversation(root, 'c-1', [{ actorId: 'u-1', kind: 'human', role: 'owner' }]);
+  await addParticipant(root, 'c-1', { actorId: over.agentId ?? 'a-1', kind: 'agent', role: 'member' });
+
+  const spoken: string[] = [];
+  const worker = new AgentWorker({
+    agentId: over.agentId ?? 'a-1',
+    conversations: async () => [],
+    collectSegments: async (_cid, wake): Promise<Segment[]> => [
+      { id: 'identity', kind: 'identity', retention: { kind: 'Required' }, text: '我是助手' },
+      {
+        id: 'msg',
+        kind: 'mentioned',
+        retention: { kind: 'Required' },
+        text: '用户: 你好',
+        ...(wake.seq === null ? {} : { seq: wake.seq }),
+      },
+    ],
+    drivers: () => ({
+      async appendMessages(segments) {
+        spoken.push(...segments);
+        return segments.map((_, i) => i + 100);
+      },
+      async applyTaskOps() {},
+    }),
+    permissions: () => ({
+      isConversationMember: true,
+      canWriteTasks: false,
+      reachableAgents: [],
+    }),
+    modelConfig: async () => modelConfig,
+    decideOverride: () => ({
+      reason: '该回一句',
+      actions: [{ type: 'speak', segments: ['收到'] }],
+    }),
+    persona: { name: '助手', description: 'x', abilities: ['说话'], boundaries: [] },
+    now: () => 1_000_000,
+  });
+
+  const handle = await serve({ root, port: 0, workers: [worker] });
+
+  return {
+    root,
+    url: handle.url,
+    token: handle.token,
+    spoken,
+    done: async () => {
+      await handle.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+async function post(
+  ctx: { url: string; token: string },
+  path: string,
+  body: unknown,
+): Promise<Response> {
+  return fetch(`${ctx.url}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${ctx.token}`,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+test('发一条消息 → 消息落盘 → worker 被唤醒并说话', async () => {
+  const ctx = await setup();
+  try {
+    const res = await post(ctx, '/api/v1/chat/conversations/c-1/messages', {
+      content: '部署一下',
+    });
+    assert.equal(res.status, 201);
+
+    await waitUntil(() => ctx.spoken.length > 0, 3000);
+    assert.deepEqual(ctx.spoken, ['收到'], 'worker 应说出它的话');
+  } finally {
+    await ctx.done();
+  }
+});
+
+test('worker 只被该醒的消息唤醒：群聊里没点名不惊动', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jlc-servew2-'));
+  await ensureLayout(root);
+  await writeSelf(root, { actorId: 'u-1', displayName: '老王' });
+  await createConversation(root, 'c-2', [{ actorId: 'u-1', kind: 'human', role: 'owner' }]);
+  await addParticipant(root, 'c-2', { actorId: 'a-1', kind: 'agent', role: 'member' });
+  await addParticipant(root, 'c-2', { actorId: 'a-2', kind: 'agent', role: 'member' });
+
+  const spoken: string[] = [];
+  const worker = new AgentWorker({
+    agentId: 'a-1',
+    conversations: async () => [],
+    collectSegments: async (): Promise<Segment[]> => [
+      { id: 'id', kind: 'identity', retention: { kind: 'Required' }, text: 'x' },
+    ],
+    drivers: () => ({
+      async appendMessages(segments) {
+        spoken.push(...segments);
+        return segments.map((_, i) => i + 1);
+      },
+      async applyTaskOps() {},
+    }),
+    permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),
+    modelConfig: async () => modelConfig,
+    decideOverride: () => ({ reason: 'x', actions: [{ type: 'speak', segments: ['不该说'] }] }),
+    persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+  });
+
+  const handle = await serve({ root, port: 0, workers: [worker] });
+  try {
+    const res = await fetch(`${handle.url}/api/v1/chat/conversations/c-2/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${handle.token}` },
+      body: JSON.stringify({ content: '嗯' }),
+    });
+    assert.equal(res.status, 201);
+
+    // 给 worker 一点时间；它不该醒
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(spoken, [], '群聊闲聊不该让 a-1 说话');
+  } finally {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('没有 worker 时 serve 正常工作（纯消息服务）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jlc-servew3-'));
+  await ensureLayout(root);
+  await writeSelf(root, { actorId: 'u-1', displayName: '老王' });
+  await createConversation(root, 'c-3', [{ actorId: 'u-1', kind: 'human', role: 'owner' }]);
+
+  const handle = await serve({ root, port: 0 });
+  try {
+    const res = await post(
+      { url: handle.url, token: handle.token },
+      '/api/v1/chat/conversations/c-3/messages',
+      { content: '你好' },
+    );
+    assert.equal(res.status, 201);
+  } finally {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('close() 会停掉 worker，不会挂住', async () => {
+  const ctx = await setup();
+  const t0 = Date.now();
+  await ctx.done();
+  assert.ok(Date.now() - t0 < 3000, 'close 应快速返回，不能被挂起的 worker 卡住');
+});
+
+async function waitUntil(pred: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`等待超时（${timeoutMs}ms）`);
+}
+
+void resolveHome;

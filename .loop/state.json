@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 8,
+  "iteration": 9,
   "currentTask": null,
   "completed": [
     "patch",
@@ -10,7 +10,8 @@
     "R3",
     "G",
     "runtime",
-    "model"
+    "model",
+    "worker"
   ],
   "history": [
     {
@@ -116,6 +117,19 @@
       "accept": "node --test local/dist/test/decide.test.js",
       "acceptExit": 0,
       "approach": "零依赖 fetch；thinking 默认开启；非法 JSON 不重试而是把错误留到下一轮；CLI 加 jlc agent chat 一次性入口"
+    },
+    {
+      "n": 9,
+      "task": "worker",
+      "title": "AgentWorker 常驻 + 接入 serve（对齐运行时 §6.2）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "查文档发现 §6.2 早已定义了 AgentWorker 结构与\"收件箱等待\"语义，我上一轮做的一次性 agent chat 不符合设计。本轮按文档实现：收件箱等待（不轮询）、只唤醒该醒的、挂进 serve 的消息落盘点。实测：只发 HTTP 消息，agent 自己醒、自己说话，并且诚实说\"我没有读文件的能力，看不到 deploy.sh\"——没有编造。",
+      "testsBefore": 211,
+      "testsAfter": 223,
+      "accept": "node --test local/dist/test/worker.test.js && node --test local/dist/test/serve-worker.test.js",
+      "acceptExit": 0,
+      "approach": "Promise 挂起实现收件箱等待；消息落盘后 serve 通知所有 worker 各自路由；close() 先停 worker 再关 server"
     }
   ],
   "blocked": [],

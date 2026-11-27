@@ -284,12 +284,12 @@ function fail(out: (line: string) => void, message: string): ChatOutcome {
   };
 }
 
-async function lastSeqOf(root: string, conversationId: string): Promise<number> {
+export async function lastSeqOf(root: string, conversationId: string): Promise<number> {
   const { messages } = await readMessages(root, conversationId);
   return messages.length === 0 ? 0 : (messages[messages.length - 1]?.seq ?? 0);
 }
 
-interface MirrorMessage {
+export interface MirrorMessage {
   seq: number;
   ts: string;
   actorId: string;
@@ -297,7 +297,7 @@ interface MirrorMessage {
   text: string;
 }
 
-async function appendToMirror(
+export async function appendToMirror(
   root: string,
   conversationId: string,
   message: MirrorMessage,
@@ -311,7 +311,7 @@ async function appendToMirror(
 }
 
 /** 装配段：身份 + 最近消息 + 点名我的那条。 */
-async function collectSegments(
+export async function collectSegments(
   root: string,
   conversationId: string,
   wake: { seq: number | null; source: string },
