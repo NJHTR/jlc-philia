@@ -10,7 +10,16 @@ const items: { name: RouteName; label: string; icon: string }[] = [
   { name: 'messages', label: '消息', icon: 'M20 14a2 2 0 0 1-2 2h-7l-4 4v-4H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z' },
   { name: 'workbench', label: '工作台', icon: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z' },
 ];
-const indexByName: Record<RouteName, number> = { messages: 0, workbench: 1 };
+/**
+ * 名字 → 槽位下标的映射。
+ *
+ * **从 items 派生，不手写**。手写的表会和 items 漂移：
+ * 删掉一个导航项时，下标没跟着改，指示器就停到错的槽位上——
+ * 这正是"切到工作台却停在消息"的原因。
+ */
+const indexByName = Object.fromEntries(
+  items.map((item, index) => [item.name, index]),
+) as Record<RouteName, number>;
 
 function setGlassIndex(index: number) {
   const element = glass.value as (HTMLElement & { setState?: (patch: object) => void }) | null;
@@ -25,7 +34,10 @@ onMounted(async () => {
   window.addEventListener('resize', updateOrientation, { passive: true });
   await customElements.whenDefined('liquid-glass');
   const element = glass.value as (HTMLElement & { setTabs?: (tabs: object[][]) => void }) | null;
-  element?.setTabs?.([[{ icon: '', label: '' }, { icon: '', label: '' }, { icon: '', label: '' }]]);
+  // ★ tab 槽位数量必须跟 items 一致。
+  // 原来写死 3 个（邮件还在时），删掉邮件后变成 3 槽 2 项——
+  // 高亮指示器会停在错误的槽位上，"切到工作台却停在消息"。
+  element?.setTabs?.([items.map(() => ({ icon: '', label: '' }))]);
   setGlassIndex(indexByName[props.current]);
   glass.value?.addEventListener('lg-statechange', (event) => {
     const index = (event as CustomEvent<{ selectedTab?: number }>).detail.selectedTab;
