@@ -25,6 +25,7 @@ import type { TurnDecision, TurnDrivers, TurnPermissions } from './turn.js';
 import type { AssembleResult, Segment } from './assemble.js';
 import type { ModelConfig } from './model.js';
 import { decide } from './decide.js';
+import { appendWakeTrace } from './agent-state.js';
 
 export interface WorkerPersona {
   name: string;
@@ -61,6 +62,12 @@ export interface AgentWorkerOptions {
   windowTokens?: number;
   /** 心跳间隔（毫秒）。0 表示关闭。默认关闭：先只靠消息唤醒。 */
   heartbeatMs?: number;
+  /**
+   * agent 私有区所在 root。给了就把唤醒痕迹落盘到
+   * `agents/<agentId>/wakes.ndjson` —— 内存日志重启就丢，
+   * 而"它为什么没回我"往往是重启之后才被问的。
+   */
+  stateRoot?: string;
   now?: () => number;
 }
 
@@ -257,6 +264,26 @@ export class AgentWorker {
       // 直接把唤醒交给 step：它负责 beginTurn → … → endTurn。
       // 不再塞回队列再取——那会多一次往返，且容易漏标记。
       const step = await this.runtime.step(wake);
+
+      // 痕迹落盘（含沉默）。内存日志重启就丢，这条不会。
+      if (this.options.stateRoot !== undefined) {
+        const skippedReason =
+          step.trace?.state === 'SKIPPED'
+            ? `校验未通过：${step.trace.issues.map((i) => i.code).join(', ')}`
+            : undefined;
+        await appendWakeTrace(this.options.stateRoot, this.agentId, {
+          at: new Date().toISOString(),
+          agentId: this.agentId,
+          conversationId: wake.conversationId,
+          source: wake.source,
+          seq: wake.seq,
+          reason: wake.reason,
+          decision: step.trace?.label ?? step.skipped ?? 'UNKNOWN',
+          ...(skippedReason === undefined ? {} : { skippedReason }),
+        }).catch(() => {
+          // 痕迹写失败不该影响 agent 工作——它不是真相源
+        });
+      }
 
       if (step.skipped === null && step.trace?.state === 'DONE') {
         this.stats.wakesHandled += 1;

@@ -29,7 +29,8 @@ import { fileURLToPath } from 'node:url';
 import { ensureLayout, resolveHome } from './paths.js';
 import { chat } from './agent-chat.js';
 import { writeFileAtomic, ensureDir } from './fsx.js';
-import { buildWorkerForCli } from './worker-factory.js';
+import { buildWorkerForCli, agentDirs } from './worker-factory.js';
+import { ensureAgentConfig, loadAgentConfig, readWakeTraces } from './agent-state.js';
 import {
   addWorkspace,
   listWorkspaces,
@@ -181,8 +182,8 @@ async function main(): Promise<void> {
       }
       // --agent 可重复：每个都起一个常驻 worker
       const agents = args.multiFlags?.['agent'] ?? [];
-      const workers = agents.map((agentId) =>
-        buildWorkerForCli({ agentId, root }),
+      const workers = await Promise.all(
+        agents.map((agentId) => buildWorkerForCli({ agentId, root })),
       );
       const handle = await serve({ root, port, workers });
       process.stdout.write(`本地守护进程已启动：${handle.url}\n`);
@@ -304,6 +305,29 @@ async function main(): Promise<void> {
         await ensureLayout(root);
         const outcome = await chat({ agentId, conversationId, text });
         if (!outcome.ok) process.exitCode = 1;
+        return;
+      }
+
+      if (sub === 'init') {
+        const agentId = args.positional[1] ?? args.flags['id'];
+        if (!agentId) throw new Error('用法：jlc agent init <agentId> [--model deepseek-flash] [--window 32000]');
+        await ensureLayout(root);
+        const overrides: Parameters<typeof ensureAgentConfig>[2] = {};
+        if (args.flags['model']) overrides.model = { ...(await loadAgentConfig(root, agentId)).model, model: args.flags['model'] };
+        if (args.flags['window']) overrides.windowTokens = Number(args.flags['window']);
+        if (args.flags['name']) overrides.persona = { ...(await loadAgentConfig(root, agentId)).persona, name: args.flags['name'] };
+        const config = await ensureAgentConfig(root, agentId, overrides);
+        const dirs = agentDirs(root, agentId);
+        print({ agentId, dir: dirs.dir, config });
+        return;
+      }
+
+      if (sub === 'show') {
+        const agentId = args.positional[1];
+        if (!agentId) throw new Error('用法：jlc agent show <agentId>');
+        const config = await loadAgentConfig(root, agentId);
+        const wakes = await readWakeTraces(root, agentId, 10);
+        print({ agentId, config, recentWakes: wakes });
         return;
       }
 
@@ -475,6 +499,8 @@ function usage(): string {
   jlc conv read-upto <id> --actor <actorId> --seq <seq>
   jlc conv last <id>
   jlc conv flush <id>
+  jlc agent init <agentId> [--model <m>] [--window <n>] [--name <名>]  建这个 agent 的私有区
+  jlc agent show <agentId>                          看它的配置与最近唤醒痕迹
   jlc agent config set-key <key>                    保存模型 key 到 ~/.jlc/secrets.json
   jlc agent chat <conversationId> --agent <agentId> --text <话>   让 agent 真的跑一轮
   jlc serve [--port <n>] [--agent <id>]...                        启动守护进程；--agent 可重复，

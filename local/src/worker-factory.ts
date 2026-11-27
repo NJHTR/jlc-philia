@@ -1,16 +1,19 @@
 /**
  * 给 CLI 用的 worker 工厂。
  *
- * 把"读消息 → 装配 → 调模型 → 写消息"这套依赖装配起来，
- * 让 `jlc serve --agent a-1` 能直接跑。
+ * **每个 agent 一份配置**：模型、窗口、persona、工作区授权都从
+ * `agents/<agentId>/config.json` 读，不是全局常量。
  *
- * 与 `agent-chat.ts` 的区别：那个跑一轮就退出（演示用），
- * 这里造一个常驻 worker（产品形态，对应运行时 §6.2）。
+ * 依据：
+ *   · codex 的 `ThreadPersistenceMetadata` 里 `cwd` / `model_provider` /
+ *     `memory_mode` 都是 per-thread
+ *   · 我的设计文档 §13.1 写了 `agents/<agentId>/` 是私有区
  */
 
 import { resolveHome } from './paths.js';
 import { AgentWorker, type WorkerPersona } from './worker.js';
 import { loadModelConfig } from './model.js';
+import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
 import { appendToMirror, collectSegments, lastSeqOf } from './agent-chat.js';
 import type { TurnDrivers } from './turn.js';
 
@@ -18,29 +21,29 @@ export interface BuildWorkerOptions {
   agentId: string;
   /** 覆盖 root（测试用）；默认 resolveHome()。 */
   root?: string;
-  /** 覆盖 persona。 */
+  /** 覆盖 persona（不读 config 时用）。 */
   persona?: WorkerPersona;
-  /** 心跳间隔；0 关闭。 */
+  /** 心跳间隔；不传则用 config 里的值。 */
   heartbeatMs?: number;
 }
 
 /**
  * 造一个真调模型的常驻 worker。
  *
- * 依赖都指向真实文件系统与真实模型——没有桩。
+ * 配置来源优先级：显式参数 > agent 自己的 config.json > 全局默认。
+ * **模型与窗口是 per-agent 的**——不同 agent 可以用不同模型。
  */
-export function buildWorkerForCli(options: BuildWorkerOptions): AgentWorker {
+export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<AgentWorker> {
   const root = options.root ?? resolveHome();
 
+  // 读这个 agent 自己的配置（不存在则用默认值）
+  const agentConfig = await loadAgentConfig(root, options.agentId);
+
   const persona: WorkerPersona = options.persona ?? {
-    name: options.agentId,
-    description: '一个本地 agent，和其他参与者一起在一个协作会话里工作。',
-    abilities: ['读会话里的消息', '说话', '在需要时反问澄清'],
-    boundaries: [
-      '不能替别人做决定',
-      '上下文里没有的信息不要编造',
-      '不确定时可以先问一句再动手',
-    ],
+    name: agentConfig.persona.name === 'agent' ? options.agentId : agentConfig.persona.name,
+    description: agentConfig.persona.description,
+    abilities: agentConfig.persona.abilities,
+    boundaries: agentConfig.persona.boundaries,
   };
 
   const drivers = (conversationId: string): TurnDrivers => ({
@@ -67,6 +70,8 @@ export function buildWorkerForCli(options: BuildWorkerOptions): AgentWorker {
     },
   });
 
+  const heartbeatMs = options.heartbeatMs ?? agentConfig.heartbeatMs;
+
   return new AgentWorker({
     agentId: options.agentId,
     conversations: async () => [],
@@ -79,9 +84,21 @@ export function buildWorkerForCli(options: BuildWorkerOptions): AgentWorker {
       canWriteTasks: false,
       reachableAgents: [],
     }),
-    modelConfig: () => loadModelConfig(),
+    // 模型配置来自这个 agent 自己的 config，而不是全局常量。
+    // 注意：apiKey 仍然全局（一份 key 供所有 agent 用），
+    // 但 baseUrl / model / thinking / effort 是 per-agent 的。
+    modelConfig: async () => {
+      const global = await loadModelConfig();
+      return modelConfigOf(agentConfig, global.apiKey);
+    },
     persona,
-    windowTokens: 32_000,
-    ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
+    windowTokens: agentConfig.windowTokens,
+    stateRoot: root,
+    ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
   });
+}
+
+/** 暴露 agent 私有区路径，供 CLI 建目录/查看。 */
+export function agentDirs(root: string, agentId: string) {
+  return agentPaths(root, agentId);
 }

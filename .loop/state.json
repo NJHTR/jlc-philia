@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 9,
+  "iteration": 10,
   "currentTask": null,
   "completed": [
     "patch",
@@ -11,7 +11,8 @@
     "G",
     "runtime",
     "model",
-    "worker"
+    "worker",
+    "agent-state"
   ],
   "history": [
     {
@@ -130,6 +131,19 @@
       "accept": "node --test local/dist/test/worker.test.js && node --test local/dist/test/serve-worker.test.js",
       "acceptExit": 0,
       "approach": "Promise 挂起实现收件箱等待；消息落盘后 serve 通知所有 worker 各自路由；close() 先停 worker 再关 server"
+    },
+    {
+      "n": 10,
+      "task": "agent-state",
+      "title": "每个 agent 一份私有状态（对照参考项目后补）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户指出\"每个 agent 独立意味着有些东西必须单独一份\"。对照 codex 的 ThreadPersistenceMetadata（cwd/model_provider/memory_mode 都是 per-thread）、easyCode 的 worktree（每会话一份 checkout），以及我自己设计文档 §13.1 写的 agents/<agentId>/ 私有区——实现里一直没建这个目录。本轮补上：模型、窗口、persona、痕迹全部 per-agent。",
+      "testsBefore": 223,
+      "testsAfter": 236,
+      "accept": "node --test local/dist/test/agent-state.test.js",
+      "acceptExit": 0,
+      "approach": "agents/<id>/ 下建 config.json + wakes.ndjson + workspace/ + memory/；配置浅合并向前兼容；痕迹 append-only 落盘"
     }
   ],
   "blocked": [],
