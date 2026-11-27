@@ -1,0 +1,376 @@
+<script setup lang="ts">
+/**
+ * 一条 agent 的回复（含流式状态与过程轨迹）。
+ *
+ * ── 设计决定（为什么是这个样子）────────────────────────
+ *
+ * 1. **信息层级：先结果，后过程。**
+ *    人打开会话是为了读它说了什么。所以正文永远在上，过程（思考 / 工具）
+ *    折叠在下面。展开是可选动作，不是默认阅读路径。
+ *
+ * 2. **思考块：生成时可见，结束后自动收起。**
+ *    生成中显示"正在思考…"和实时文字（有节制的滚动，不抢视焦）；
+ *    一旦正文开始，思考块**自动折叠成一行**，因为此刻人想看的是答案。
+ *    折叠不改变高度以外的布局——所以不会"页面跳一下"。
+ *
+ * 3. **工具轨迹：夹在思考与正文之间，一条一行。**
+ *    和 Claude Code 一样：`read_file path=... ✓ 第 1-20 行 / 共 246 行`。
+ *    不展示文件内容（那是第二次读代码），只给指针。
+ *
+ * 4. **流式时的稳定性：**
+ *    · 消息占位**先用固定最小高度**，避免"空 → 满"的塌陷跳动
+ *    · 光标用 CSS 伪元素，不改 DOM 结构
+ *    · 增量只 append 到同一个节点，不重新渲染整条消息
+ *    · 完成后不再有任何高度突变（思考块收起的高度上限固定为一行）
+ *
+ * 5. **不展示原始 CoT 作为"证据"。**
+ *    思考块是**过程展示**，用词是"思考"不是"推理依据"；真正的依据是
+ *    工具轨迹里的指针（读了第几行、搜到了几条）。
+ */
+import { computed, ref, watch } from 'vue';
+import type { ChatMessage } from '../types/chat';
+
+const props = defineProps<{
+  message: ChatMessage;
+  /** 正在流式生成中。 */
+  streaming?: boolean;
+  /** 流式中的思考文本（只在 streaming 时有意义）。 */
+  liveReasoning?: string;
+  /** 流式中的实时工具调用（只在 streaming 时有意义）。 */
+  liveTools?: Array<{ name: string; args: string; ok: boolean; digest?: string }>;
+}>();
+
+/** 思考块展开状态。生成中自动展开，结束后自动收起。 */
+const reasoningOpen = ref(false);
+/** 轨迹展开状态。默认收起——先读它说的话。 */
+const traceOpen = ref(false);
+
+const finalReasoning = computed(() => '');
+const hasReasoning = computed(() => (props.liveReasoning ?? '').length > 0);
+const traceSteps = computed(() => props.message.trace ?? []);
+const hasTrace = computed(() => traceSteps.value.length > 0 || (props.liveTools?.length ?? 0) > 0);
+
+/** 折叠时的摘要：让收起状态下也知道"发生过什么"。 */
+const traceSummary = computed(() => {
+  const steps = traceSteps.value;
+  const tools = steps.reduce((n, s) => n + (s.tools?.length ?? 0), 0);
+  const total = steps.reduce((n, s) => n + s.latencyMs, 0);
+  if (tools === 0) return '看过程';
+  return `看过程 · ${tools} 次工具 · ${fmtMs(total)}`;
+});
+
+/** 思考块折叠后的那一行。 */
+const reasoningSummary = computed(() => {
+  const chars = (props.liveReasoning ?? '').length;
+  if (chars === 0) return '思考过程';
+  return `思考过程 · ${chars} 字`;
+});
+
+function fmtMs(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${value}ms`;
+}
+
+// 生成中：思考块展开；正文开始出现后自动收起一次。
+watch(
+  () => props.streaming,
+  (now) => {
+    if (now === true) reasoningOpen.value = true;
+  },
+  { immediate: true },
+);
+
+// 正文一出现，就把思考块收起来——此刻人要读答案了。
+watch(
+  () => props.message.content,
+  (content) => {
+    if (props.streaming === true && content.length > 0 && reasoningOpen.value) {
+      reasoningOpen.value = false;
+    }
+  },
+);
+
+function toggleReasoning(): void {
+  // 生成中不允许收起（否则看不到实时思考），结束后可自由切换。
+  if (props.streaming === true) return;
+  reasoningOpen.value = !reasoningOpen.value;
+}
+
+void finalReasoning;
+</script>
+
+<template>
+  <div class="bubble agent-bubble" :class="{ streaming }">
+    <!-- 思考：生成中可见，之后折叠成一行 -->
+    <div v-if="hasReasoning" class="think-block" :class="{ open: reasoningOpen }">
+      <button
+        type="button"
+        class="think-head"
+        :aria-expanded="reasoningOpen"
+        :disabled="streaming"
+        @click="toggleReasoning"
+      >
+        <span class="think-pulse" :class="{ live: streaming }" aria-hidden="true" />
+        <span class="think-label">
+          {{ streaming ? '正在思考' : reasoningSummary }}
+        </span>
+        <span v-if="!streaming" class="think-toggle">{{ reasoningOpen ? '收起' : '展开' }}</span>
+      </button>
+      <div v-if="reasoningOpen" class="think-body">{{ liveReasoning }}</div>
+    </div>
+
+    <!-- 工具轨迹：夹在思考与正文之间，一条一行 -->
+    <div v-if="hasTrace" class="trace-block">
+      <ol v-if="liveTools?.length" class="live-tools">
+        <li v-for="(tool, i) in liveTools" :key="i" class="live-tool">
+          <code class="tool-name">{{ tool.name }}</code>
+          <span class="tool-args">{{ tool.args }}</span>
+          <span class="tool-status" :class="tool.ok ? 'ok' : 'fail'">
+            {{ tool.ok ? '✓' : '✗' }}
+          </span>
+          <span v-if="tool.digest" class="tool-digest">{{ tool.digest }}</span>
+        </li>
+      </ol>
+
+      <button
+        v-if="!liveTools?.length || !streaming"
+        type="button"
+        class="trace-head"
+        :aria-expanded="traceOpen"
+        @click="traceOpen = !traceOpen"
+      >
+        <span class="trace-label">{{ traceSummary }}</span>
+        <span class="trace-toggle">{{ traceOpen ? '收起' : '展开' }}</span>
+      </button>
+
+      <ol v-if="traceOpen" class="trace-steps">
+        <li v-for="step in traceSteps" :key="step.step" class="trace-step">
+          <span class="trace-kind" :class="step.kind">{{ step.kind === 'tool' ? '调工具' : step.kind === 'decided' ? '得出答案' : '出错' }}</span>
+          <span class="trace-meta">{{ step.outputTokens }} tok · {{ fmtMs(step.latencyMs) }}</span>
+          <ul v-if="step.tools?.length" class="trace-tools">
+            <li v-for="(tool, ti) in step.tools" :key="ti" class="trace-tool">
+              <code class="tool-name">{{ tool.name }}</code>
+              <span class="tool-args">{{ tool.args }}</span>
+              <span class="tool-status" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
+                {{ tool.ok ? '成功' : (tool.code || '失败') }}
+              </span>
+              <span class="tool-digest">{{ tool.digest }}</span>
+            </li>
+          </ul>
+          <p v-if="step.error" class="trace-error">{{ step.error }}</p>
+        </li>
+      </ol>
+    </div>
+
+    <!-- 正文：永远在最后，也是最重要的一块 -->
+    <div class="msg-text" :class="{ 'is-streaming': streaming }">{{ message.content }}</div>
+
+    <p v-if="!streaming && message.content === '' && !hasReasoning" class="msg-empty">
+      （这一轮没有输出）
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.agent-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ── 思考块 ───────────────────────────────── */
+.think-block {
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.035);
+  overflow: hidden;
+}
+.think-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 9px;
+  background: none;
+  border: none;
+  font-size: 11px;
+  color: #6b7684;
+  cursor: pointer;
+  text-align: left;
+}
+.think-head:disabled {
+  cursor: default;
+}
+.think-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b9bec6;
+  flex: 0 0 auto;
+}
+.think-pulse.live {
+  background: #2f6f9f;
+  animation: think-breathe 1.4s ease-in-out infinite;
+}
+@keyframes think-breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.think-label {
+  color: #3c4450;
+}
+.think-toggle {
+  margin-left: auto;
+  color: #2f6f9f;
+}
+/* 生成中的思考正文：限定高度并自动滚到底，避免把消息撑得老高 */
+.think-body {
+  max-height: 128px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 10px 8px 21px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #7a8591;
+  white-space: pre-wrap;
+  scrollbar-gutter: stable;
+}
+
+/* ── 工具轨迹 ─────────────────────────────── */
+.trace-block {
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.02);
+}
+.trace-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 9px;
+  background: none;
+  border: none;
+  font-size: 11px;
+  color: #6b7684;
+  cursor: pointer;
+  text-align: left;
+}
+.trace-label {
+  color: #3c4450;
+}
+.trace-toggle {
+  margin-left: auto;
+  color: #2f6f9f;
+}
+.live-tools,
+.trace-tools {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.live-tools {
+  padding: 4px 9px 6px 21px;
+}
+.live-tool,
+.trace-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  padding: 2px 0;
+}
+.trace-steps {
+  list-style: none;
+  margin: 0;
+  padding: 4px 9px 8px 21px;
+  border-top: 1px solid rgba(0, 0, 0, 0.05);
+}
+.trace-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11px;
+}
+.trace-kind {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.05);
+}
+.trace-kind.decided {
+  background: rgba(47, 111, 159, 0.12);
+  color: #2f6f9f;
+}
+.trace-kind.invalid {
+  background: rgba(179, 38, 30, 0.12);
+  color: #b3261e;
+}
+.trace-meta {
+  font-size: 10px;
+  color: #b9bec6;
+}
+.trace-tools {
+  width: 100%;
+  padding-left: 12px;
+}
+.tool-name {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: #2f6f9f;
+}
+.tool-args {
+  color: #8a8f98;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+.tool-status {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.05);
+}
+.tool-status.ok {
+  background: rgba(16, 122, 87, 0.14);
+  color: #107a57;
+}
+.tool-status.forbidden,
+.tool-status.invalid,
+.tool-status.output_invalid,
+.tool-status.unknown,
+.tool-status.fail {
+  background: rgba(179, 38, 30, 0.14);
+  color: #b3261e;
+}
+.tool-digest {
+  color: #3c4450;
+}
+.trace-error {
+  width: 100%;
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #b3261e;
+}
+
+/* ── 正文 ─────────────────────────────────── */
+.msg-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 流式光标：伪元素，不改 DOM 结构，所以不会引起重排抖动 */
+.msg-text.is-streaming::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: #2f6f9f;
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+@keyframes caret-blink {
+  0%, 50% { opacity: 1; }
+  50.01%, 100% { opacity: 0; }
+}
+.msg-empty {
+  margin: 0;
+  font-size: 11px;
+  color: #b9bec6;
+}
+</style>

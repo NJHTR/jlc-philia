@@ -6,10 +6,12 @@ import {
   getConversationReadStates, markConversationRead, sendMessage,
 } from '../api/chat';
 import { authState } from '../auth/session';
+import { readSessionToken } from '../auth/storage';
 import type { ChatMessage, Contact, ConversationDetail, ConversationSummary } from '../types/chat';
 import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
-import AgentActivityPanel from '../components/AgentActivityPanel.vue';
+import AgentMessage from '../components/AgentMessage.vue';
+import { subscribeStream, type StreamEvent } from '../api/stream';
 
 const route = useRoute();
 const router = useRouter();
@@ -22,6 +24,28 @@ const draft = ref('');
  * 像 codex / Claude Code 那样：过程默认折叠在结果下面。
  */
 const expandedTraces = ref(new Set<string>());
+
+/**
+ * 流式状态：哪个 agent 正在生成、思考到什么、正文到什么、调了哪些工具。
+ *
+ * **只保留一个**：同一会话里同一时刻只可能有一个 agent 在说话
+ * （运行时 §6.2 单飞）。多 agent 同时生成会让界面无法归属增量。
+ */
+const live = ref<{
+  agentId: string;
+  turnId: string;
+  reasoning: string;
+  content: string;
+  tools: Array<{ name: string; args: string; ok: boolean; digest?: string }>;
+} | null>(null);
+
+/** 连接状态——断线时显示"重连中"，但不遮挡内容。 */
+const streamStatus = ref<'connected' | 'reconnecting' | 'closed' | 'error'>('closed');
+
+/** 用户是否在底部附近。不在底部时收到新消息不强行拉下去。 */
+const atBottom = ref(true);
+
+let unsubscribe: (() => void) | null = null;
 
 function toggleTrace(messageId: string): void {
   const next = new Set(expandedTraces.value);
@@ -113,7 +137,9 @@ async function selectConversation(id: string, updateRoute = true) {
     if (updateRoute) {
       await router.replace({ name: 'messages', query: { ...route.query, conversation: String(id) } });
     }
-    await scrollToBottom();
+    atBottom.value = true;
+    await scrollToBottom(true);
+    connectStream();
   } catch (cause) {
     messageError.value = cause instanceof Error ? cause.message : '无法加载会话内容。';
   } finally {
@@ -121,9 +147,110 @@ async function selectConversation(id: string, updateRoute = true) {
   }
 }
 
-async function scrollToBottom() {
+/**
+ * 滚到底部。
+ *
+ * **只在用户本来就在底部时才滚** —— 否则用户往上翻历史时会被强行拽回来，
+ * 这是聊天界面最常见的坏体验。
+ */
+async function scrollToBottom(force = false): Promise<void> {
   await nextTick();
-  if (messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight;
+  const el = messageList.value;
+  if (el === null) return;
+  if (!force && !atBottom.value) return;
+  el.scrollTop = el.scrollHeight;
+}
+
+/** 距离底部多少像素以内算"在底部"。给一点容差，避免抖动。 */
+const BOTTOM_TOLERANCE = 48;
+
+function onMessageScroll(): void {
+  const el = messageList.value;
+  if (el === null) return;
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  atBottom.value = distance <= BOTTOM_TOLERANCE;
+}
+
+/** 接入流式。切换会话时重新订阅。 */
+function connectStream(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  live.value = null;
+
+  const token = readSessionToken();
+  if (token === '' || selectedId.value === null) return;
+
+  unsubscribe = subscribeStream({
+    conversationId: selectedId.value,
+    accessToken: token,
+    onStatus: (s) => {
+      streamStatus.value = s;
+      // 断线重连后补一次拉取，避免漏掉断线期间完成的完整消息
+      if (s === 'connected') void refreshDetail();
+    },
+    onEvent: (event: StreamEvent) => handleStreamEvent(event),
+  });
+}
+
+/** 处理一条流式事件。**只处理当前会话的**，其余丢弃。 */
+function handleStreamEvent(event: StreamEvent): void {
+  if (event.kind === 'ready') return;
+  if (event.conversationId !== undefined && event.conversationId !== selectedId.value) return;
+
+  switch (event.kind) {
+    case 'turn_start': {
+      // 新一轮开始：清掉上一轮的残留，避免串味
+      live.value = {
+        agentId: event.agentId ?? '',
+        turnId: event.turnId ?? '',
+        reasoning: '',
+        content: '',
+        tools: [],
+      };
+      break;
+    }
+    case 'reasoning': {
+      if (live.value === null) return;
+      live.value = { ...live.value, reasoning: live.value.reasoning + (event.text ?? '') };
+      break;
+    }
+    case 'content': {
+      if (live.value === null) return;
+      live.value = { ...live.value, content: live.value.content + (event.text ?? '') };
+      void scrollToBottom();
+      break;
+    }
+    case 'tool': {
+      if (live.value === null || event.tool === undefined) return;
+      live.value = { ...live.value, tools: [...live.value.tools, event.tool] };
+      break;
+    }
+    case 'turn_end': {
+      // 流结束：清掉临时状态，然后拉一次完整消息——
+      // 完整消息才带 trace 与正确的 seq，临时状态只是"过程中的影子"
+      live.value = null;
+      void refreshDetail();
+      break;
+    }
+    case 'error': {
+      live.value = null;
+      messageError.value = event.error ?? '生成失败';
+      break;
+    }
+  }
+}
+
+/** 只刷新消息，不重置滚动位置。 */
+async function refreshDetail(): Promise<void> {
+  if (selectedId.value === null) return;
+  try {
+    const next = await getConversation(selectedId.value);
+    const previousCount = detail.value?.messages.length ?? 0;
+    detail.value = next;
+    if (next.messages.length > previousCount) await scrollToBottom();
+  } catch {
+    // 刷新失败不打扰用户——下一次事件或轮询会补上
+  }
 }
 
 async function send() {
@@ -260,6 +387,8 @@ onMounted(() => {
   readStateTimer = window.setInterval(() => { void refreshReadStates(); }, 15000);
 });
 onBeforeUnmount(() => {
+  unsubscribe?.();
+  unsubscribe = null;
   window.clearInterval(relativeTimeTimer);
   window.clearInterval(readStateTimer);
 });
@@ -296,13 +425,14 @@ watch(() => route.query.conversation, (value) => {
             <span>{{ detail.members.length }} 位成员</span>
           </span>
         </div>
-        <div ref="messageList" class="messages" aria-live="polite">
+        <div ref="messageList" class="messages" aria-live="polite" @scroll.passive="onMessageScroll">
           <div v-if="detailLoading" class="inline-empty">正在加载消息…</div>
           <template v-for="message in detail.messages" :key="message.id">
             <div v-if="message.system" class="system-message">{{ message.content }}</div>
             <div v-else class="message-item" :class="{ outgoing: message.own }">
-              <div class="bubble" :class="{ outgoing: message.own }">
-                <span v-if="detail.group && !message.own" class="bubble-sender">{{ senderLabel(message) }}</span>
+              <!-- agent 的消息用带过程的组件；自己的消息保持简洁 -->
+              <AgentMessage v-if="!message.own" :message="message" />
+              <div v-else class="bubble outgoing">
                 {{ message.content }}
               </div>
               <div class="message-meta">
@@ -314,7 +444,24 @@ watch(() => route.query.conversation, (value) => {
               </div>
             </div>
           </template>
-          <div v-if="!detailLoading && !detail.messages.length" class="inline-empty">还没有消息，发一条开始协作吧。</div>
+          <!-- 流式中的临时气泡：完整消息落盘后会由 refreshDetail 替换掉它 -->
+          <div v-if="live !== null" class="message-item streaming-item">
+            <AgentMessage
+              :message="{
+                id: `live-${live.turnId}`,
+                senderId: live.agentId,
+                senderName: live.agentId,
+                content: live.content,
+                createdAt: new Date().toISOString(),
+                own: false,
+                system: false,
+              }"
+              :streaming="true"
+              :live-reasoning="live.reasoning"
+              :live-tools="live.tools"
+            />
+          </div>
+          <div v-if="!detailLoading && !detail.messages.length && live === null" class="inline-empty">还没有消息，发一条开始协作吧。</div>
         </div>
         <p v-if="messageError" class="composer-error" role="alert">{{ messageError }}</p>
         <div class="composer">

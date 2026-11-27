@@ -31,6 +31,7 @@ import { requireSelf, type SelfIdentity } from './identity.js';
 import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
 import { toActivityView, toWakeViews } from './agent-activity.js';
+import type { Broadcaster } from './broadcast.js';
 import { readWakeTraces } from './agent-state.js';
 import { aggregateBoard, boardPathOf, stalledTasks } from './agent-taskboard.js';
 import { createTask, defaultAcceptance } from './taskboard.js';
@@ -54,6 +55,11 @@ export interface ServeOptions {
    * 不给则只有启动令牌（纯本机工具形态）。
    */
   auth?: AuthService;
+  /**
+   * 实时广播器。给了就挂载 `GET /api/v1/chat/stream`（SSE）。
+   * 前端用它接收推理/正文的增量，而不是等完整消息。
+   */
+  broadcaster?: Broadcaster;
 }
 
 export interface ServeHandle {
@@ -169,6 +175,7 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
       options.auth ?? null,
       resolveSelf,
       workers,
+      options.broadcaster ?? null,
     ).catch(
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -214,6 +221,7 @@ async function handle(
   auth: AuthService | null,
   resolveSelf: (req: IncomingMessage) => Promise<SelfIdentity>,
   workers: readonly AgentWorker[],
+  broadcaster: Broadcaster | null,
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -268,6 +276,57 @@ async function handle(
   // GET /api/v1/chat/conversations
   if (method === 'GET' && path === '/api/v1/chat/conversations') {
     writeJson(res, 200, await listConversations(root, self));
+    return;
+  }
+
+  // GET /api/v1/chat/stream?conversationId=c1 —— SSE 实时增量
+  if (method === 'GET' && path === '/api/v1/chat/stream') {
+    const conversationId = url.searchParams.get('conversationId') ?? '';
+    if (broadcaster === null) {
+      writeJson(res, 503, { code: 'STREAM_UNAVAILABLE', message: '没有启用流式' });
+      return;
+    }
+    if (conversationId === '') {
+      writeJson(res, 400, { code: 'INVALID', message: '需要 conversationId' });
+      return;
+    }
+
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    // 某些反向代理会缓冲 SSE，这个头让它直通
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    // 心跳：让中间的代理/浏览器知道连接是活的
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        /* 连接已断，下面的 close 会清理 */
+      }
+    }, 15_000);
+    heartbeat.unref?.();
+
+    const unsubscribe = broadcaster.subscribe(conversationId, (event) => {
+      try {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      } catch {
+        // 写失败说明连接断了——取消订阅，别让这个死连接一直占着
+        unsubscribe();
+      }
+    });
+
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    req.on('close', cleanup);
+    req.on('error', cleanup);
+
+    // 先发一条 ready，前端据此确认连接建立（避免"看起来连上了其实没连"）
+    res.write(`data: ${JSON.stringify({ kind: 'ready', conversationId, seq: 0 })}\n\n`);
     return;
   }
 

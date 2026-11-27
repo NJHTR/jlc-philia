@@ -30,6 +30,7 @@ import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
 import { markRead } from './conversation.js';
 import { toStepView } from './agent-activity.js';
+import type { Broadcaster } from './broadcast.js';
 import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
@@ -89,6 +90,8 @@ export interface AgentWorkerOptions {
    * 并按板上的 revision 做 CAS。
    */
   boardPath?: string;
+  /** 实时广播器：把推理/正文/工具增量推给在看的人。 */
+  broadcaster?: Broadcaster;
   /** 工具执行的审批通道是否可用；false 时 ask → deny。 */
   approvalAvailable?: boolean;
   now?: () => number;
@@ -193,6 +196,9 @@ export class AgentWorker {
           registry: this.options.tools,
           workspaceRoot: this.options.workspaceRoot ?? null,
           ...(this.options.boardPath === undefined ? {} : { boardPath: this.options.boardPath }),
+          ...(this.options.broadcaster === undefined ? {} : { broadcaster: this.options.broadcaster }),
+          turnId: `${this.agentId}-${wake.seq ?? 0}-${Date.now()}`,
+          conversationId: wake.conversationId,
           modelConfig,
           persona: this.options.persona,
           maxSteps: this.options.maxToolSteps ?? 8,

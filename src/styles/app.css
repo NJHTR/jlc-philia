@@ -124,7 +124,22 @@
     .member-avatar:nth-child(4) { background: #e7e0f3; color: #6a5a88; }
     .member-avatar.member-more { border-style: dashed; background: rgba(244,248,251,.94); color: #71828d; font-size: 10px; letter-spacing: 1px; }
     .member-avatar.member-tail { background: #e8edf7; color: #566b88; }
-    .messages { display: flex; flex-direction: column; justify-content: end; gap: 12px; overflow: auto; padding: 18px 18px; background: rgba(245,248,251,.25); }
+    .messages {
+  display: flex;
+  flex-direction: column;
+  /* ★ 不能用 justify-content: end —— 配 overflow:auto 时溢出的内容会被
+     推过滚动原点，导致"能看到最新几条但滚不上去"。改为正常流 + 底部留白。 */
+  justify-content: flex-start;
+  gap: 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
+  padding: 18px 18px 24px;
+  background: rgba(245,248,251,.25);
+  /* 滚动条的留白，避免内容贴住右边缘 */
+  scrollbar-gutter: stable;
+}
     .timestamp { margin-bottom: 5px; color: #667985; font-size: 10px; text-align: center; }
     .bubble { max-width: 74%; padding: 9px 11px; border: 1px solid #e5eaf0; border-radius: 7px; background: rgba(255,255,255,.91); color: #384751; font-size: 10px; line-height: 1.55; box-shadow: 0 1px 2px #24364b0a; }
     .bubble.outgoing { align-self: flex-end; border-color: #cde0fc; background: rgba(222,237,255,.93); }
@@ -698,4 +713,24 @@
   margin: 2px 0 0 14px;
   font-size: 11px;
   color: #b3261e;
+}
+
+/* ── 流式与稳定性 ───────────────────────────────
+   目标：追加内容时不引起布局跳动、不闪白、不让页面"跳来跳去"。 */
+.streaming-item {
+  /* 生成中的气泡给一个最小高度，避免"空 → 满"时整列高度塌陷再撑起。
+     min-height 只在生成中存在，落盘后由真实消息替换，高度只会增不会减。 */
+  min-height: 44px;
+}
+/* 气泡内容变化时不触发容器高度动画——那会造成阅读位置漂移。 */
+.message-item,
+.bubble {
+  transition: none;
+}
+/* 减少动效偏好的用户直接关掉呼吸/闪烁动画。 */
+@media (prefers-reduced-motion: reduce) {
+  .think-pulse.live,
+  .msg-text.is-streaming::after {
+    animation: none;
+  }
 }

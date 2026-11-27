@@ -30,6 +30,8 @@ export interface BuildWorkerOptions {
   persona?: WorkerPersona;
   /** 心跳间隔；不传则用 config 里的值。 */
   heartbeatMs?: number;
+  /** 实时广播器：给了就走流式。 */
+  broadcaster?: import('./broadcast.js').Broadcaster;
 }
 
 /**
@@ -117,6 +119,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     windowTokens: agentConfig.windowTokens,
     stateRoot: root,
     tools,
+    ...(options.broadcaster === undefined ? {} : { broadcaster: options.broadcaster }),
     workspaceRoot,
     // 任务板：让它能真的接活 / 拒活
     boardPath: boardPathOf(root),

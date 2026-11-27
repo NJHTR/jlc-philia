@@ -27,8 +27,10 @@ import { executeTool, type PreExecuteDecision, type ExecuteResult } from './tool
 import { toModelSchemas } from './tools.js';
 import type { AssembleResult } from './assemble.js';
 import type { WakeRequest } from './wake.js';
-import type { ChatMessage, ModelConfig, ToolCallRequest } from './model.js';
+import type { ChatMessage, ModelConfig, ModelResult, ToolCallRequest } from './model.js';
 import { chatComplete } from './model.js';
+import { chatCompleteStream, StreamError } from './model-stream.js';
+import type { Broadcaster } from './broadcast.js';
 import { decide, DecisionFormatError, buildMessages, parseDecision } from './decide.js';
 
 /** 模型这一次输出的形态。 */
@@ -56,6 +58,15 @@ export interface ToolLoopOptions {
   workspaceRoot: string | null;
   /** 任务板路径；不给则任务板工具报 forbidden。 */
   boardPath?: string | null;
+  /**
+   * 实时广播器。给了就走流式，把推理/正文/工具的增量推给在看的人。
+   * 不给则走非流式（测试用，避免网络）。
+   */
+  broadcaster?: Broadcaster;
+  /** 这一轮的唯一 id，用于把增量归到同一条"正在生成"的消息。 */
+  turnId?: string;
+  /** 会话 id——广播事件要带上它，否则前端分不清是不是当前会话。 */
+  conversationId?: string;
   modelConfig: ModelConfig;
   persona: Parameters<typeof decide>[2]['persona'];
   /**
@@ -159,16 +170,41 @@ export async function runToolLoop(
     // ── 调模型 ──
     let modelResult;
     try {
-      const callModel = options.callModel ?? chatComplete;
       // 剩余时间作为本次调用的上限：**超时必须在调用外层兜住**。
       // 只在循环头部检查是不够的——一次慢调用就能把总时长拖过 deadline，
       // 而那时循环还在等它返回。
       const remaining = deadline - Date.now();
       if (remaining <= 0) return { kind: 'timeout', steps, usage: usages };
-      modelResult = await withDeadline(
-        callModel(messages, options.modelConfig, schemas),
-        remaining,
-      );
+
+      const turnId = options.turnId ?? String(step);
+      const broadcast = options.broadcaster;
+
+      // 三条路，优先级：测试注入 > 流式（生产） > 非流式兜底
+      const call: Promise<ModelResult> =
+        options.callModel !== undefined
+          ? options.callModel(messages, options.modelConfig, schemas)
+          : broadcast !== undefined
+            ? (broadcast.publish({
+                kind: 'turn_start',
+                conversationId: options.conversationId ?? '',
+                agentId: options.agentId,
+                turnId,
+              }),
+              chatCompleteStream(messages, options.modelConfig, schemas, {
+                onDelta: (delta) => {
+                  broadcast.publish({
+                    kind: delta.kind,
+                    conversationId: options.conversationId ?? '',
+                    agentId: options.agentId,
+                    turnId,
+                    text: delta.text,
+                  });
+                },
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              }))
+            : chatComplete(messages, options.modelConfig, schemas);
+
+      modelResult = await withDeadline(call, remaining);
     } catch (e) {
       if (e instanceof Error && e.name === 'DeadlineError') {
         return { kind: 'timeout', steps, usage: usages };
@@ -273,6 +309,13 @@ export async function runToolLoop(
     try {
       const parsed = parseActions(modelResult.content);
       steps.push({ step, kind: 'actions', usage, error: null });
+      // 告诉前端这一轮结束了——它据此清掉临时气泡并拉完整消息。
+      options.broadcaster?.publish({
+        kind: 'turn_end',
+        conversationId: options.conversationId ?? '',
+        agentId: options.agentId,
+        turnId: options.turnId ?? String(step),
+      });
       options.onStep?.(steps[steps.length - 1]!);
       return { kind: 'actions', decision: parsed, steps, usage: usages };
     } catch (e) {
@@ -280,6 +323,13 @@ export async function runToolLoop(
       steps.push({ step, kind: 'invalid', usage, error });
       options.onStep?.(steps[steps.length - 1]!);
       // 不重试：把错误放进下一轮上下文由调用方处理（运行时 §7.1）
+      options.broadcaster?.publish({
+        kind: 'error',
+        conversationId: options.conversationId ?? '',
+        agentId: options.agentId,
+        turnId: options.turnId ?? String(step),
+        error,
+      });
       return { kind: 'failed', error, steps, usage: usages };
     }
   }
