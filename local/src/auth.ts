@@ -137,6 +137,16 @@ export type UserStatus = 'ACTIVE' | 'DISABLED';
 
 export interface User {
   id: number;
+  /**
+   * 这个用户在会话里的身份（`u-<id>`）。
+   *
+   * **为什么要有它**：local/ 的会话参与者 id 是 `u-1` / `a-1` 这种字符串，
+   * 而数据库式的自增 id 是数字。两者如果不挂钩，登录后的用户就对应不到
+   * 会话里的成员——前端 `member.id === currentUserId` 永远不成立。
+   *
+   * 本地运行时没有数据库序列，**身份就是 actorId**。所以对外一律暴露 actorId。
+   */
+  actorId: string;
   email: string;
   displayName: string;
   department: string;
@@ -178,7 +188,15 @@ export interface EmailVerification {
 // ── 响应形状（照 DTO，前端直接消费） ──
 
 export interface AuthUserResponse {
-  id: number;
+  /**
+   * 对外暴露的是 actorId（`u-1`），不是数据库自增 id。
+   *
+   * **这是对 Java 契约的一处有意偏离**：原后端用 Long 自增 id，
+   * 前端据此匹配成员。本地运行时的成员 id 是字符串 actorId，
+   * 若这里仍返回数字，匹配永远失败。
+   * 偏离的代价是前端 `AuthUser.id` 要改成 string（已同步改）。
+   */
+  id: string;
   email: string;
   displayName: string;
   role: string;
@@ -195,7 +213,7 @@ export interface AuthSessionResponse {
 
 export function toUserResponse(user: User): AuthUserResponse {
   return {
-    id: user.id,
+    id: user.actorId,
     email: user.email,
     displayName: user.displayName,
     role: user.role,
@@ -550,6 +568,7 @@ export class AuthService {
 
     const user: User = {
       id: store.nextUserId,
+      actorId: `u-${store.nextUserId}`,
       email: record.email,
       displayName: displayName.trim(),
       department: AUTH_CONSTANTS.defaultDepartment,

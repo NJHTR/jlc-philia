@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 17,
+  "iteration": 18,
   "currentTask": null,
   "completed": [
     "patch",
@@ -17,7 +17,8 @@
     "tools",
     "tool-loop",
     "workspace",
-    "auth"
+    "auth",
+    "frontend"
   ],
   "history": [
     {
@@ -253,6 +254,19 @@
       "accept": "node --test local/dist/test/auth.test.js (27/27)",
       "acceptExit": 0,
       "approach": "AuthService 类 + serve 挂 /api/v1/auth/*；本地无 SMTP，默认\"控制台通道\"把验证码写入 auth/last-code.txt"
+    },
+    {
+      "n": 18,
+      "task": "frontend",
+      "title": "前端联调——浏览器里能看到 agent 读代码",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "三处契约偏差：① chat id number→string（local 的 id 本来就是 c1/u-1）② AuthUser.id 改成 actorId（原 auth id=1 与会话成员 u-1 两个 id 空间没连起来，前端 member.id===currentUserId 永远不成立）③ serve 启动身份变可选（有用户系统时登录用户自己就是身份）。两套令牌都认（启动令牌给 CLI，会话令牌给前端）。★ agent 读 tools.ts 时发现一个真 bug：参数校验失败和输出校验失败都用 invalid，上层只能靠文案区分——已加 output_invalid。",
+      "testsBefore": 342,
+      "testsAfter": 342,
+      "accept": "npx vue-tsc -b (0 错误) + npx vite build + 端到端旅程",
+      "acceptExit": 0,
+      "approach": "前端类型跟事实走（string）；serve 请求级身份；邮件模块从路由与 tsconfig 排除但不删文件"
     }
   ],
   "blocked": [],
@@ -260,7 +274,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "前端联调：Vue 改 3 处（id 类型、去掉注册流程可保留、去掉邮件/工作台）",
+  "next": "把 agent 的工具轨迹显示到界面（recentToolSteps 已有数据，人看不见）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

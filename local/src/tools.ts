@@ -43,7 +43,22 @@ export type SideEffect = 'none' | 'reversible' | 'irreversible';
  * **为什么必须有**：缺了它，模型会把"查询失败"当成"查询为空"继续往下推——
  * 这是最常见的幻觉来源。
  */
-export type FailureCode = 'not_found' | 'forbidden' | 'transient' | 'invalid' | 'unknown';
+export type FailureCode =
+  | 'not_found'
+  | 'forbidden'
+  | 'transient'
+  /** 调用方给的参数不合法（模型填错了）。 */
+  | 'invalid'
+  /**
+   * 工具自己的返回值不符合声明的 output schema。
+   *
+   * **为什么不复用 `invalid`**：这两件事的处置完全不同——
+   * `invalid` 该告诉模型"你参数填错了，改一下重试"；
+   * 而输出不合规是**工具实现有 bug**，重试没有意义，应该上报给人。
+   * 混在同一个码里，上层只能靠文案字符串去猜。
+   */
+  | 'output_invalid'
+  | 'unknown';
 
 export class ToolError extends Error {
   readonly code: FailureCode;
@@ -451,7 +466,8 @@ export async function executeTool(
   try {
     validateAgainst(def.output, value, `${name}(output)`, ToolOutputError);
   } catch (e) {
-    return fail('invalid', e instanceof Error ? e.message : String(e));
+    // 工具实现返回了不符合声明的东西——是工具的问题，不是调用方的问题
+    return fail('output_invalid', e instanceof Error ? e.message : String(e));
   }
 
   // ⑦ 截断

@@ -214,7 +214,7 @@ test('执行：参数不合法 → invalid，且执行体不被调用', async ()
   assert.equal(called, false, '参数不合法时不该执行');
 });
 
-test('执行：输出不合 output schema → invalid', async () => {
+test('★ 输出不合 output schema → output_invalid（与参数错区分开）', async () => {
   const r = new ToolRegistry();
   r.register(minimalTool({
     output: { type: 'object', properties: { v: { type: 'integer' } }, required: ['v'] },
@@ -223,8 +223,10 @@ test('执行：输出不合 output schema → invalid', async () => {
 
   const res = await executeTool(r, 'a-1', 'noop', {}, ctxOf(null));
   assert.equal(res.ok, false);
-  assert.equal(res.code, 'invalid');
-  assert.match(res.content, /INVALID|应为 integer/);
+  // 这是**工具实现的问题**，不是调用方参数的问题——两者必须能区分，
+  // 否则上层只能靠文案字符串猜（这是 agent 读代码时指出的真问题）。
+  assert.equal(res.code, 'output_invalid');
+  assert.match(res.content, /应为 integer/);
 });
 
 test('执行：超时 → transient', async () => {

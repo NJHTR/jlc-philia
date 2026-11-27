@@ -18,5 +18,10 @@
     "erasableSyntaxOnly": true,
     "jsx": "preserve"
   },
-  "include": ["src/**/*.ts", "src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.vue"],
+  "exclude": [
+    "src/views/MailView.vue",
+    "src/api/mail.ts",
+    "src/types/mail.ts"
+  ]
 }

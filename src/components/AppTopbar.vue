@@ -6,7 +6,7 @@ defineProps<{
   notificationsOpen: boolean;
   settingsOpen: boolean;
   userName: string;
-  userId: number | null;
+  userId: string | null;
   authenticated: boolean;
   unreadNotifications: number;
 }>();

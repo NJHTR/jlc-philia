@@ -17,7 +17,7 @@ const draft = ref('');
 const conversations = ref<ConversationSummary[]>([]);
 const contacts = ref<Contact[]>([]);
 const detail = ref<ConversationDetail | null>(null);
-const selectedId = ref<number | null>(null);
+const selectedId = ref<string | null>(null);
 const loading = ref(true);
 const detailLoading = ref(false);
 const sending = ref(false);
@@ -25,7 +25,7 @@ const error = ref('');
 const messageError = ref('');
 const messageList = ref<HTMLElement | null>(null);
 const newConversationOpen = ref(false);
-const selectedContacts = ref<number[]>([]);
+const selectedContacts = ref<string[]>([]);
 const groupName = ref('');
 const creating = ref(false);
 const newConversationError = ref('');
@@ -44,8 +44,9 @@ async function loadConversations() {
   error.value = '';
   try {
     conversations.value = await listConversations();
-    const requested = Number(route.query.conversation);
-    const target = Number.isFinite(requested) && conversations.value.some((item) => item.id === requested)
+    // 会话 id 是字符串（c1），不再做 Number() 转换
+    const requested = typeof route.query.conversation === 'string' ? route.query.conversation : '';
+    const target = requested !== '' && conversations.value.some((item) => item.id === requested)
       ? requested
       : conversations.value[0]?.id;
     if (target) await selectConversation(target, false);
@@ -57,7 +58,7 @@ async function loadConversations() {
   }
 }
 
-async function selectConversation(id: number, updateRoute = true) {
+async function selectConversation(id: string, updateRoute = true) {
   if (selectedId.value === id && detail.value) return;
   selectedId.value = id;
   detailLoading.value = true;
@@ -69,10 +70,11 @@ async function selectConversation(id: number, updateRoute = true) {
       conversation.unreadCount = 0;
       await markConversationRead(id);
       const currentUserId = authState.user?.id;
-      if (currentUserId && detail.value?.id === id) {
-        const lastMessageId = detail.value.messages.at(-1)?.id ?? 0;
+      if (currentUserId !== undefined && detail.value?.id === id) {
+        // 消息 id 也是字符串了，不能用 Math.max 比大小——直接取最后一条
+        const lastMessageId = detail.value.messages.at(-1)?.id ?? null;
         const currentMember = detail.value.members.find((member) => member.id === currentUserId);
-        if (currentMember) currentMember.lastReadMessageId = Math.max(currentMember.lastReadMessageId ?? 0, lastMessageId);
+        if (currentMember && lastMessageId !== null) currentMember.lastReadMessageId = lastMessageId;
       }
     }
     if (updateRoute) {
@@ -128,7 +130,7 @@ async function openNewConversation() {
   }
 }
 
-function toggleContact(id: number) {
+function toggleContact(id: string) {
   selectedContacts.value = selectedContacts.value.includes(id)
     ? selectedContacts.value.filter((item) => item !== id)
     : [...selectedContacts.value, id];
@@ -229,8 +231,8 @@ onBeforeUnmount(() => {
   window.clearInterval(readStateTimer);
 });
 watch(() => route.query.conversation, (value) => {
-  const id = Number(value);
-  if (Number.isFinite(id) && id > 0 && id !== selectedId.value) void selectConversation(id, false);
+  const id = typeof value === 'string' ? value : '';
+  if (id !== '' && id !== selectedId.value) void selectConversation(id, false);
 });
 </script>
 

@@ -30,7 +30,7 @@ const searchError = ref('');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ui = reactive({ asset: 'wave' as AssetKey, placement: (reducedMotion ? 'off' : 'full') as BackgroundPlacement, playback: !reducedMotion, intensity: 32 });
 const isStandalone = computed(() => route.name === 'module');
-const currentView = computed<RouteName>(() => route.name === 'messages' || route.name === 'mail' ? route.name : 'workbench');
+const currentView = computed<RouteName>(() => (route.name === 'messages' ? 'messages' : 'workbench'));
 const currentWallpaper = computed(() => assetOptions[ui.asset].poster);
 const currentUserName = computed(() => authState.user?.displayName || '用户');
 const currentUserId = computed(() => authState.user?.id ?? null);

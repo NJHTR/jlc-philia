@@ -1,5 +1,6 @@
 export interface AuthUser {
-  id: number;
+  /** 会话里的身份（`u-1`），不是数据库自增 id——见 local/src/auth.ts 的说明。 */
+  id: string;
   email: string;
   displayName: string;
   role: string;

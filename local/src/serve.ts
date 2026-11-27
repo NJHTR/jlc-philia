@@ -71,8 +71,45 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
   const token = options.token ?? randomBytes(24).toString('base64url');
   const allowedOrigins = options.allowedOrigins ?? ALLOWED_ORIGIN_DEFAULT;
 
-  // 启动即校验身份：没有身份的消息署名不可预期
-  const self = await requireSelf(root);
+  /**
+   * 本机默认身份。
+   *
+   * **有用户系统时它是可选的**：登录用户以自己身份说话，不需要本机身份。
+   * 没有用户系统（纯 CLI/agent 形态）时才必须——因为没有身份的消息署名不可预期。
+   */
+  const hasAuth = options.auth !== undefined;
+  let self: SelfIdentity;
+  if (hasAuth) {
+    self = await requireSelf(root).catch(() => ({
+      actorId: 'local',
+      displayName: '本地用户',
+    }));
+  } else {
+    self = await requireSelf(root);
+  }
+
+  /**
+   * 每个请求的实际身份。
+   *
+   * **为什么不能只在启动时定一次**：登录后每个用户应该以自己的身份说话。
+   * 启动时的 `self` 只是"本机默认身份"，用于 CLI/agent 那条不登录的路径。
+   *
+   * 优先级：
+   *   ① 认证令牌有效 → 用它的 actorId（多用户聊天）
+   *   ② 否则 → 启动身份（本机工具路径的兜底）
+   *
+   * 〔为什么不要求必须登录〕因为 `jlc serve` 的原始用途是本机 agent 服务，
+   * 它自己带启动令牌。要求登录会让 CLI 路径也依赖用户系统。
+   */
+  const resolveSelf = async (req: IncomingMessage): Promise<SelfIdentity> => {
+    const authService = options.auth ?? null;
+    if (authService === null) return self;
+    const presented = bearerOf(req);
+    if (presented === null) return self;
+    const user = await authService.findByAccessToken(presented);
+    if (user === null) return self;
+    return { actorId: user.actorId, displayName: user.displayName };
+  };
 
   // 常驻 agent：启动时开始等收件箱
   const workers = options.workers ?? [];
@@ -110,7 +147,16 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
   };
 
   const server = createServer((req, res) => {
-    handle(req, res, root, self, token, allowedOrigins, notifyWorkers, options.auth ?? null).catch(
+    handle(
+      req,
+      res,
+      root,
+      token,
+      allowedOrigins,
+      notifyWorkers,
+      options.auth ?? null,
+      resolveSelf,
+    ).catch(
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         writeJson(res, 500, { code: 'INTERNAL', message });
@@ -149,11 +195,11 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   root: string,
-  self: SelfIdentity,
   token: string,
   allowedOrigins: readonly string[],
   notifyWorkers: NotifyWorkers,
   auth: AuthService | null,
+  resolveSelf: (req: IncomingMessage) => Promise<SelfIdentity>,
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -186,12 +232,24 @@ async function handle(
   }
 
   // --- 令牌校验 ---
+  //
+  // **两套令牌都要认**：
+  //   · 启动令牌 token —— CLI / agent 工具路径（不登录）
+  //   · 登录会话令牌   —— 浏览器用户路径
+  //
+  // 只认其中一套都会让另一条路径失效：只认启动令牌则前端登录后所有请求 401；
+  // 只认会话令牌则 CLI 用不了。
   const authorization = req.headers.authorization ?? '';
   const presented = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
-  if (presented !== token) {
+  const sessionUser =
+    auth !== null && presented !== '' ? await auth.findByAccessToken(presented) : null;
+  if (presented !== token && sessionUser === null) {
     writeJson(res, 401, { code: 'UNAUTHORIZED', message: '缺少或错误的令牌' });
     return;
   }
+
+  // 到这里身份可以定了：认证端点已处理完，令牌也已校验
+  const self = await resolveSelf(req);
 
   // GET /api/v1/chat/conversations
   if (method === 'GET' && path === '/api/v1/chat/conversations') {

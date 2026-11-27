@@ -1,4 +1,4 @@
-export type RouteName = 'messages' | 'mail' | 'workbench';
+export type RouteName = 'messages' | 'workbench';
 export type AssetKey = 'wave' | 'orange' | 'ink';
 export type BackgroundPlacement = 'full' | 'hero' | 'off';
 

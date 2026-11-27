@@ -380,7 +380,10 @@ test('响应形状与前端 AuthUser / AuthSession 完全一致', async () => {
       Object.keys(s.user).sort(),
       ['avatarColor', 'department', 'displayName', 'email', 'id', 'jobTitle', 'role'],
     );
-    assert.equal(typeof s.user.id, 'number');
+    // 对外暴露的是 actorId（字符串），不是数据库自增 id——
+    // 因为会话成员 id 是 u-1 这种字符串，两者必须同一个 id 空间。
+    assert.equal(typeof s.user.id, 'string');
+    assert.equal(s.user.id, 'u-1', '第一个用户应是 u-1');
     assert.equal(s.user.role, 'MEMBER');
     assert.equal(s.user.department, AUTH_CONSTANTS.defaultDepartment);
     assert.equal(s.user.jobTitle, AUTH_CONSTANTS.defaultJobTitle);
