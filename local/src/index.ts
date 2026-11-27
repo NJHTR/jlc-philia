@@ -21,3 +21,5 @@ export * from './turn.js';
 export * from './wake.js';
 export * from './assemble.js';
 export * from './runtime.js';
+export * from './model.js';
+export * from './decide.js';

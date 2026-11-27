@@ -27,6 +27,8 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureLayout, resolveHome } from './paths.js';
+import { chat } from './agent-chat.js';
+import { writeFileAtomic, ensureDir } from './fsx.js';
 import {
   addWorkspace,
   listWorkspaces,
@@ -279,6 +281,36 @@ async function main(): Promise<void> {
       }
     }
 
+    case 'agent': {
+      const sub = args.positional[0];
+
+      if (sub === 'chat') {
+        const conversationId = args.positional[1];
+        const agentId = args.flags['agent'];
+        const text = args.flags['text'];
+        if (!conversationId) throw new Error('缺少 conversationId');
+        if (!agentId) throw new Error('缺少 --agent <agentId>');
+        if (!text) throw new Error('缺少 --text <要发送的话>');
+        await ensureLayout(root);
+        const outcome = await chat({ agentId, conversationId, text });
+        if (!outcome.ok) process.exitCode = 1;
+        return;
+      }
+
+      if (sub === 'config') {
+        if (args.positional[1] !== 'set-key') throw new Error('用法：jlc agent config set-key <key>');
+        const key = args.positional[2];
+        if (!key) throw new Error('缺少 key');
+        const secretsPath = `${resolveHome()}/secrets.json`;
+        await ensureDir(resolveHome());
+        await writeFileAtomic(secretsPath, JSON.stringify({ deepseekApiKey: key }, null, 2) + '\n');
+        print({ saved: secretsPath });
+        return;
+      }
+
+      throw new Error('未知子命令，可用：chat | config');
+    }
+
     case 'conv': {
       const sub = args.positional[0];
       const conversationId = args.positional[1];
@@ -433,6 +465,8 @@ function usage(): string {
   jlc conv read-upto <id> --actor <actorId> --seq <seq>
   jlc conv last <id>
   jlc conv flush <id>
+  jlc agent config set-key <key>                    保存模型 key 到 ~/.jlc/secrets.json
+  jlc agent chat <conversationId> --agent <agentId> --text <话>   让 agent 真的跑一轮
 
 环境变量：
   JLC_HOME  覆盖 ~/.jlc

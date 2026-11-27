@@ -1,0 +1,369 @@
+/**
+ * `jlc agent chat` —— 让一个 agent 真的跑一轮，全过程打在终端上。
+ *
+ * 这是"能试用"的最小入口：发一条消息 → 唤醒 → 装配 → 决策 → 说话，
+ * 每一步都可见。没有它，前面 195 个测试只是测试。
+ *
+ * 刻意做成"一轮就退出"，而不是常驻进程——先让人看到它怎么想，
+ * 再谈守护进程和事件循环。
+ */
+
+import { readTextFile, writeFileAtomic, ensureDir } from './fsx.js';
+import { dirname, join } from 'node:path';
+import { resolveHome } from './paths.js';
+import type { Segment } from './assemble.js';
+import { assemble } from './assemble.js';
+import { WakeQueue, createWakeLog, routeEvent, type ConversationRef } from './wake.js';
+import { AgentRuntime } from './runtime.js';
+import { decide } from './decide.js';
+import { loadModelConfig, type ModelConfig } from './model.js';
+import { readMessages } from './message.js';
+import { loadCursor } from './conversation.js';
+import type { TurnDrivers, TurnPermissions } from './turn.js';
+
+export interface ChatOptions {
+  agentId: string;
+  conversationId: string;
+  /** 人要发的这句话。 */
+  text: string;
+  /** 覆盖模型配置（测试用）。 */
+  modelConfig?: ModelConfig;
+  /** 打印函数，默认 process.stdout.write。 */
+  write?: (line: string) => void;
+}
+
+export interface ChatOutcome {
+  ok: boolean;
+  wakeReason: string | null;
+  contextSegments: number;
+  contextTokens: number;
+  label: string | null;
+  spoken: string[];
+  reasoning: string | null;
+  usage: { promptTokens: number; completionTokens: number; reasoningTokens: number } | null;
+  latencyMs: number | null;
+  error: string | null;
+}
+
+/**
+ * 跑一次完整链路。
+ *
+ * 会真的写一条消息进会话镜像——这是"它说出的话"。
+ */
+export async function chat(options: ChatOptions): Promise<ChatOutcome> {
+  const out = options.write ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const root = resolveHome();
+  const conversationId = options.conversationId;
+
+  // ① 读会话成员，确认 agent 在里面
+  const metaPath = join(root, 'mirror', conversationId, 'meta.json');
+  const metaText = await readTextFile(metaPath);
+  if (metaText === null) {
+    return fail(out, `会话不存在：${conversationId}（先 jlc conv create）`);
+  }
+  const meta = JSON.parse(metaText) as { participants?: Array<{ actorId: string; kind?: string }> };
+  const participants = meta.participants ?? [];
+  const agentIds = participants
+    .filter((p) => p.actorId.startsWith('a-') || p.kind === 'agent')
+    .map((p) => p.actorId);
+  const humanIds = participants
+    .filter((p) => !(p.actorId.startsWith('a-') || p.kind === 'agent'))
+    .map((p) => p.actorId);
+
+  if (!participants.some((p) => p.actorId === options.agentId)) {
+    return fail(out, `agent ${options.agentId} 不在会话 ${conversationId} 里`);
+  }
+
+  // ② 先把人的话写进去（这样才能算出 seq）
+  const lastSeq = await lastSeqOf(root, conversationId);
+  const humanSeq = lastSeq + 1;
+  await appendToMirror(root, conversationId, {
+    seq: humanSeq,
+    ts: new Date().toISOString(),
+    actorId: humanIds[0] ?? 'u-1',
+    kind: 'text',
+    text: options.text,
+  });
+
+  // ③ 路由唤醒
+  const conv: ConversationRef = {
+    conversationId,
+    memberIds: participants.map((p) => p.actorId),
+    agentIds,
+    isDirect: participants.length === 2,
+  };
+  const wakes = routeEvent({
+    kind: 'message',
+    conversation: conv,
+    seq: humanSeq,
+    actorId: humanIds[0] ?? 'u-1',
+    text: options.text,
+    mentions: options.text.includes(`@${options.agentId}`) ? [options.agentId] : [],
+  });
+
+  const myWake = wakes.find((w) => w.agentId === options.agentId);
+  if (!myWake) {
+    out(`（没有唤醒 ${options.agentId}——群聊里没点名它）`);
+    return {
+      ok: true,
+      wakeReason: null,
+      contextSegments: 0,
+      contextTokens: 0,
+      label: null,
+      spoken: [],
+      reasoning: null,
+      usage: null,
+      latencyMs: null,
+      error: null,
+    };
+  }
+
+  out(`→ 唤醒：${myWake.reason}（seq ${myWake.seq}）`);
+
+  // ④ 装配
+  const segments = await collectSegments(root, conversationId, myWake, options.agentId);
+  const context = assemble({
+    segments,
+    windowTokens: 32_000,
+    contextWatermark: myWake.seq ?? 0,
+  });
+  out(
+    `→ 装配：${context.kept.length} 段，${context.tokensUsed}/${context.budget} token` +
+      (context.evicted.length ? `（驱逐 ${context.evicted.length} 段）` : ''),
+  );
+  if (!context.ok) {
+    return fail(out, `装配失败：${context.reason}`);
+  }
+
+  // ⑤ 决策
+  const modelConfig = options.modelConfig ?? (await loadModelConfig());
+  out(`→ 决策：调 ${modelConfig.model}…`);
+
+  let decided;
+  try {
+    decided = await decide(context, myWake, {
+      modelConfig,
+      persona: {
+        name: options.agentId,
+        description: '一个本地 agent，和其他参与者一起在一个协作会话里工作。',
+        abilities: ['读会话里的消息', '说话', '认领任务板上的任务', '改工作区里的文件'],
+        boundaries: ['不能替别人做决定', '不能改别人的工作区', '不确定的时候可以只说一句确认'],
+      },
+    });
+  } catch (e) {
+    out(`✗ 决策失败：${e instanceof Error ? e.message : String(e)}`);
+    return {
+      ok: false,
+      wakeReason: myWake.reason,
+      contextSegments: context.kept.length,
+      contextTokens: context.tokensUsed,
+      label: null,
+      spoken: [],
+      reasoning: null,
+      usage: null,
+      latencyMs: null,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+
+  const r = decided.model;
+  out(`  usage: prompt ${r.usage.promptTokens} / completion ${r.usage.completionTokens}` +
+      `（其中思考 ${r.usage.reasoningTokens}）/ ${r.latencyMs}ms`);
+  if (r.reasoning) {
+    out(`  思考：${r.reasoning.replace(/\s+/g, ' ').slice(0, 200)}`);
+  }
+  out(`  决定：${decided.decision.reason || '（未给理由）'}`);
+
+  // ⑥ 跑 turn（真写消息）
+  const queue = new WakeQueue();
+  const log = createWakeLog();
+  queue.enqueue(myWake);
+
+  const spoken: string[] = [];
+  const drivers: TurnDrivers = {
+    async appendMessages(segmentsToWrite) {
+      const seqs: number[] = [];
+      let seq = await lastSeqOf(root, conversationId);
+      for (const text of segmentsToWrite) {
+        seq += 1;
+        await appendToMirror(root, conversationId, {
+          seq,
+          ts: new Date().toISOString(),
+          actorId: options.agentId,
+          kind: segmentsToWrite.length > 1 ? 'burst' : 'text',
+          text,
+        });
+        spoken.push(text);
+        seqs.push(seq);
+      }
+      return seqs;
+    },
+    async applyTaskOps() {
+      // chat 命令不碰任务板；任务板操作留给 agent run
+    },
+  };
+
+  const runtime = new AgentRuntime({
+    agentId: options.agentId,
+    conversationId,
+    wakeQueue: queue,
+    wakeLog: log,
+    windowTokens: 32_000,
+    collectSegments: () => segments,
+    decide: () => decided.decision,
+    drivers,
+    permissions: () => {
+      const permissions: TurnPermissions = {
+        isConversationMember: true,
+        canWriteTasks: false,
+        reachableAgents: [],
+      };
+      return permissions;
+    },
+  });
+
+  const step = await runtime.step();
+  if (step.trace?.state !== 'DONE') {
+    out(`✗ turn ${step.trace?.state ?? '未执行'}：${step.error ?? step.trace?.issues.map((i) => i.code).join(',') ?? ''}`);
+    return {
+      ok: false,
+      wakeReason: myWake.reason,
+      contextSegments: context.kept.length,
+      contextTokens: context.tokensUsed,
+      label: step.trace?.label ?? null,
+      spoken,
+      reasoning: r.reasoning,
+      usage: {
+        promptTokens: r.usage.promptTokens,
+        completionTokens: r.usage.completionTokens,
+        reasoningTokens: r.usage.reasoningTokens,
+      },
+      latencyMs: r.latencyMs,
+      error: step.error,
+    };
+  }
+
+  out(`\n${options.agentId}：`);
+  if (spoken.length === 0) {
+    out('  （没说话）');
+  } else {
+    for (const s of spoken) out(`  ${s}`);
+  }
+
+  return {
+    ok: true,
+    wakeReason: myWake.reason,
+    contextSegments: context.kept.length,
+    contextTokens: context.tokensUsed,
+    label: step.trace.label,
+    spoken,
+    reasoning: r.reasoning,
+    usage: {
+      promptTokens: r.usage.promptTokens,
+      completionTokens: r.usage.completionTokens,
+      reasoningTokens: r.usage.reasoningTokens,
+    },
+    latencyMs: r.latencyMs,
+    error: null,
+  };
+}
+
+function fail(out: (line: string) => void, message: string): ChatOutcome {
+  out(`✗ ${message}`);
+  return {
+    ok: false,
+    wakeReason: null,
+    contextSegments: 0,
+    contextTokens: 0,
+    label: null,
+    spoken: [],
+    reasoning: null,
+    usage: null,
+    latencyMs: null,
+    error: message,
+  };
+}
+
+async function lastSeqOf(root: string, conversationId: string): Promise<number> {
+  const { messages } = await readMessages(root, conversationId);
+  return messages.length === 0 ? 0 : (messages[messages.length - 1]?.seq ?? 0);
+}
+
+interface MirrorMessage {
+  seq: number;
+  ts: string;
+  actorId: string;
+  kind: string;
+  text: string;
+}
+
+async function appendToMirror(
+  root: string,
+  conversationId: string,
+  message: MirrorMessage,
+): Promise<void> {
+  const dir = join(root, 'mirror', conversationId);
+  await ensureDir(dir);
+  const path = join(dir, 'messages.ndjson');
+  const existing = (await readTextFile(path)) ?? '';
+  const line = `${JSON.stringify(message)}\n`;
+  await writeFileAtomic(path, existing + line);
+}
+
+/** 装配段：身份 + 最近消息 + 点名我的那条。 */
+async function collectSegments(
+  root: string,
+  conversationId: string,
+  wake: { seq: number | null; source: string },
+  agentId: string,
+): Promise<Segment[]> {
+  const { messages } = await readMessages(root, conversationId);
+  const watermark = wake.seq ?? 0;
+  const visible = messages.filter((m) => m.seq <= watermark);
+
+  const recent = visible.slice(-10);
+  const recentText = recent
+    .map((m) => `${m.actorId}: ${m.text}`)
+    .join('\n');
+
+  const segments: Segment[] = [
+    {
+      id: 'identity',
+      kind: 'identity',
+      retention: { kind: 'Required' },
+      text: `你是 ${agentId}。这是一个协作会话，参与者可能有人也有 agent。`,
+    },
+    {
+      id: `trigger-${watermark}`,
+      kind: 'mentioned',
+      retention: { kind: 'Required' },
+      text: visible[visible.length - 1]
+        ? `${visible[visible.length - 1]?.actorId}: ${visible[visible.length - 1]?.text}`
+        : '',
+      seq: watermark,
+    },
+  ];
+
+  if (recentText !== '') {
+    segments.push({
+      id: 'recent',
+      kind: 'recent',
+      retention: { kind: 'Historical' },
+      text: recentText,
+      age: 1,
+    });
+  }
+
+  // 游标里的待办（如果存在）
+  const cursor = await loadCursor(root, conversationId, agentId).catch(() => null);
+  if (cursor && cursor.pendingSet.length > 0) {
+    segments.push({
+      id: 'pending',
+      kind: 'pending',
+      retention: { kind: 'Optional', priority: 5 },
+      text: `待处理的消息 seq：${cursor.pendingSet.join(', ')}`,
+    });
+  }
+
+  return segments;
+}

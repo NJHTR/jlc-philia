@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 7,
+  "iteration": 8,
   "currentTask": null,
   "completed": [
     "patch",
@@ -9,7 +9,8 @@
     "R1",
     "R3",
     "G",
-    "runtime"
+    "runtime",
+    "model"
   ],
   "history": [
     {
@@ -102,6 +103,19 @@
       "accept": "node --test local/dist/test/runtime.test.js",
       "acceptExit": 0,
       "approach": "step = 取唤醒→beginTurn→装配（失败不跑turn但留痕）→决策（抛错记WATCH）→runTurn→留痕→endTurn；drain 带 maxSteps 防打转"
+    },
+    {
+      "n": 8,
+      "task": "model",
+      "title": "模型接入 + 可试用入口",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第一次真的端到端跑通：真调 deepseek-flash，agent 醒来→装配→决策→回了三段话（拆解需求并反问）。发现围栏处理最初冗余（indexOf 已够），补了一个\"解释文字里带大括号\"的用例证明它必要，破坏验证通过。",
+      "testsBefore": 195,
+      "testsAfter": 211,
+      "accept": "node --test local/dist/test/decide.test.js",
+      "acceptExit": 0,
+      "approach": "零依赖 fetch；thinking 默认开启；非法 JSON 不重试而是把错误留到下一轮；CLI 加 jlc agent chat 一次性入口"
     }
   ],
   "blocked": [],
@@ -109,6 +123,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "模型接入：OpenAI 兼容 client + 结构化决策",
+  "next": "R4 压缩（shadowedSeqs + 回读）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }
