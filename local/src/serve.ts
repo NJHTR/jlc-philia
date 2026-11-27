@@ -29,6 +29,7 @@ import {
 } from './conversation.js';
 import { requireSelf, type SelfIdentity } from './identity.js';
 import type { AgentWorker } from './worker.js';
+import { AuthError, type AuthService } from './auth.js';
 import { listWorkspaces } from './workspace.js';
 
 export interface ServeOptions {
@@ -44,6 +45,11 @@ export interface ServeOptions {
    * 为空表示"纯消息服务"（当前默认）——不启动任何 agent。
    */
   workers?: AgentWorker[];
+  /**
+   * 用户认证服务。给了就挂载 `/api/v1/auth/*`（完整用户模块）；
+   * 不给则只有启动令牌（纯本机工具形态）。
+   */
+  auth?: AuthService;
 }
 
 export interface ServeHandle {
@@ -104,10 +110,12 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
   };
 
   const server = createServer((req, res) => {
-    handle(req, res, root, self, token, allowedOrigins, notifyWorkers).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      writeJson(res, 500, { code: 'INTERNAL', message });
-    });
+    handle(req, res, root, self, token, allowedOrigins, notifyWorkers, options.auth ?? null).catch(
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        writeJson(res, 500, { code: 'INTERNAL', message });
+      },
+    );
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -145,6 +153,7 @@ async function handle(
   token: string,
   allowedOrigins: readonly string[],
   notifyWorkers: NotifyWorkers,
+  auth: AuthService | null,
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -165,6 +174,17 @@ async function handle(
     return;
   }
 
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+  const path = url.pathname;
+  const method = req.method ?? 'GET';
+
+  // ── 认证端点：必须在令牌校验**之前**处理 ──
+  // 因为登录时用户还没有令牌。这些端点自己决定要不要鉴权。
+  if (auth !== null) {
+    const handled = await handleAuth(req, res, auth, method, path);
+    if (handled) return;
+  }
+
   // --- 令牌校验 ---
   const authorization = req.headers.authorization ?? '';
   const presented = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
@@ -172,10 +192,6 @@ async function handle(
     writeJson(res, 401, { code: 'UNAUTHORIZED', message: '缺少或错误的令牌' });
     return;
   }
-
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
-  const path = url.pathname;
-  const method = req.method ?? 'GET';
 
   // GET /api/v1/chat/conversations
   if (method === 'GET' && path === '/api/v1/chat/conversations') {
@@ -466,3 +482,95 @@ export async function workspacesForPanel(root: string) {
 }
 
 export { join };
+
+// ── 认证端点（照 server/ 的 AuthController） ──────────
+
+/**
+ * 处理 `/api/v1/auth/*`。返回 true 表示已处理。
+ *
+ * 契约完全照 Java 后端：路径、请求体字段、响应形状、错误码都一致，
+ * 所以 `src/api/auth.ts` 一行都不用改。
+ */
+async function handleAuth(
+  req: IncomingMessage,
+  res: ServerResponse,
+  auth: AuthService,
+  method: string,
+  path: string,
+): Promise<boolean> {
+  const PREFIX = '/api/v1/auth';
+  if (!path.startsWith(PREFIX)) return false;
+
+  try {
+    // POST /auth/registration-codes
+    if (method === 'POST' && path === `${PREFIX}/registration-codes`) {
+      const body = await readJsonBody(req);
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientAddress =
+        typeof forwarded === 'string'
+          ? forwarded
+          : (req.socket.remoteAddress ?? null);
+      writeJson(res, 200, await auth.requestRegistrationCode(body['email'], clientAddress));
+      return true;
+    }
+
+    // POST /auth/registration-codes/verify
+    if (method === 'POST' && path === `${PREFIX}/registration-codes/verify`) {
+      const body = await readJsonBody(req);
+      writeJson(res, 200, await auth.verifyRegistrationCode(body['email'], body['code']));
+      return true;
+    }
+
+    // POST /auth/registrations
+    if (method === 'POST' && path === `${PREFIX}/registrations`) {
+      const body = await readJsonBody(req);
+      writeJson(
+        res,
+        200,
+        await auth.register({
+          verificationToken: body['verificationToken'],
+          displayName: body['displayName'],
+          password: body['password'],
+          birthday: body['birthday'],
+          gender: body['gender'],
+        }),
+      );
+      return true;
+    }
+
+    // POST /auth/login
+    if (method === 'POST' && path === `${PREFIX}/login`) {
+      const body = await readJsonBody(req);
+      writeJson(res, 200, await auth.login(body['email'], body['password']));
+      return true;
+    }
+
+    // GET /auth/me
+    if (method === 'GET' && path === `${PREFIX}/me`) {
+      writeJson(res, 200, await auth.currentUser(bearerOf(req)));
+      return true;
+    }
+
+    // POST /auth/logout
+    if (method === 'POST' && path === `${PREFIX}/logout`) {
+      await auth.logout(bearerOf(req));
+      res.statusCode = 204;
+      res.end();
+      return true;
+    }
+
+    writeJson(res, 404, { code: 'NOT_FOUND', message: `没有这个接口：${path}` });
+    return true;
+  } catch (error: unknown) {
+    if (error instanceof AuthError) {
+      writeJson(res, error.status, { code: error.code, message: error.message });
+      return true;
+    }
+    throw error;
+  }
+}
+
+function bearerOf(req: IncomingMessage): string | null {
+  const authorization = req.headers.authorization ?? '';
+  return authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : null;
+}

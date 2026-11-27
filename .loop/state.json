@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 15,
+  "iteration": 17,
   "currentTask": null,
   "completed": [
     "patch",
@@ -16,7 +16,8 @@
     "R4",
     "tools",
     "tool-loop",
-    "workspace"
+    "workspace",
+    "auth"
   ],
   "history": [
     {
@@ -239,6 +240,19 @@
       "accept": "jlc-sandbox.exe --policy <f> -- node -e \"writeFileSync(homedir/sb-probe.txt)\" → EPERM",
       "acceptExit": 0,
       "approach": "logonSid 扫描 TokenGroups + workspaceSid 派生 + restricting=[logon,Everyone,wsSid] + GRANT wsSid"
+    },
+    {
+      "n": 17,
+      "task": "auth",
+      "title": "完整用户模块（照 server/ 契约）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户要求\"完整的用户模块不要最小的\"。照 server/ 的 Java 后端逐条对齐：6 个端点、DTO 形状、错误码、安全语义。零依赖实现：bcrypt→scrypt，令牌只存 sha256，验证码 HMAC，dummy hash 防时序，已注册邮箱返回同样消息防枚举。三次破坏验证（枚举/令牌明文/验证码重放）全部抓到。端到端 HTTP 跑通完整注册登录流程。",
+      "testsBefore": 315,
+      "testsAfter": 342,
+      "accept": "node --test local/dist/test/auth.test.js (27/27)",
+      "acceptExit": 0,
+      "approach": "AuthService 类 + serve 挂 /api/v1/auth/*；本地无 SMTP，默认\"控制台通道\"把验证码写入 auth/last-code.txt"
     }
   ],
   "blocked": [],
@@ -246,7 +260,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把沙箱接进 run_command 工具（工具层已就绪，沙箱已验证）",
+  "next": "前端联调：Vue 改 3 处（id 类型、去掉注册流程可保留、去掉邮件/工作台）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
