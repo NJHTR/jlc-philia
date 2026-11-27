@@ -226,18 +226,30 @@
       "accept": "sandbox/target/release/jlc-sandbox.exe --policy <f> -- cmd /c whoami（三种模式全失败）",
       "acceptExit": 1,
       "approach": "对照实验 JLC_SB_MODE=restrict|disable|none，均为读可执行不可"
+    },
+    {
+      "n": 17,
+      "task": "S1",
+      "title": "沙箱 S1 通过——照 DSH 实现改对",
+      "outcome": "PASS",
+      "strategy": "NEW_APPROACH",
+      "note": "用户提示\"直接看他们怎么做\"。查 DSH packages/sandbox/sandbox-windows-acl（纯 TS + koffi，~10 文件，比 codex 的 1 万行务实）。对照后发现三个错：① restricting 列表漏了 logonSid（DSH 注释：需要它给 WinSta0/desktop，这是外部 exe 无法执行的根因）② 不该用 LUA_TOKEN ③ GRANT 要授给私有 workspace SID（S-1-4-x-y，路径 sha256 派生），不是用户 SID。改后 node 能跑，验收矩阵通过：写 USERPROFILE 无沙箱 WROTE/有沙箱 DENIED:EPERM，写工作区两边都成功。",
+      "testsBefore": 315,
+      "testsAfter": 315,
+      "accept": "jlc-sandbox.exe --policy <f> -- node -e \"writeFileSync(homedir/sb-probe.txt)\" → EPERM",
+      "acceptExit": 0,
+      "approach": "logonSid 扫描 TokenGroups + workspaceSid 派生 + restricting=[logon,Everyone,wsSid] + GRANT wsSid"
     }
   ],
-  "blocked": [
-    "S1"
-  ],
+  "blocked": [],
   "streak": {
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "沙箱押后（AppContainer 路线）；先做别的功能，暂不加 run_command",
+  "next": "把沙箱接进 run_command 工具（工具层已就绪，沙箱已验证）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
-    "S1": 2
+    "S1": 2,
+    "resolved": "S1 已通过"
   }
 }

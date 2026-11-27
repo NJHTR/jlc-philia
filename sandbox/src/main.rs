@@ -35,13 +35,15 @@ use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, ACCESS_MODE,
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
+    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::{
     ACL, ACE_FLAGS, CONTAINER_INHERIT_ACE, CreateRestrictedToken, CreateWellKnownSid,
     DACL_SECURITY_INFORMATION, SID_AND_ATTRIBUTES, WELL_KNOWN_SID_TYPE, WinWorldSid,
     DISABLE_MAX_PRIVILEGE, GetTokenInformation, LUA_TOKEN, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR,
-    PSID, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_INFORMATION_CLASS, TOKEN_USER, TokenUser,
+    PSID, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_INFORMATION_CLASS, TOKEN_USER, TokenGroups,
+    TokenUser,
     WRITE_RESTRICTED,
 };
 use windows::Win32::System::Threading::{
@@ -109,49 +111,169 @@ fn run() -> Res<u8> {
         ));
     }
 
-    // ① 创建受限令牌
-    let token = unsafe { create_restricted_token() }?;
+    let workspace = match policy.workspace.canonicalize() {
+        Ok(p) => p,
+        Err(e) => return Err(format!("工作区不存在 {:?}: {e}", policy.workspace)),
+    };
 
-    // ② 取受限令牌的 SID —— ACL 的 trustee 必须是它，不是 Everyone
-    let (sid_buf, sid) = match unsafe { token_user_sid(token) } {
+    // ── 照 DSH sandbox-windows-acl 的四步 ──────────────
+    //
+    // ① 打开当前进程令牌（CreateRestrictedToken 的输入）
+    let base = unsafe { open_current_token() }?;
+
+    // ② 找 logon SID —— **这是原实现漏掉的，也是外部 exe 无法执行的根因**
+    //    DSH 注释原话："The restricted token needs it for WinSta0/desktop and
+    //    other per-logon objects."
+    let (logon_buf, logon_sid) = match unsafe { find_logon_sid(base) } {
         Ok(v) => v,
         Err(e) => {
-            unsafe { let _ = CloseHandle(token); }
+            unsafe { let _ = CloseHandle(base); }
             return Err(e);
         }
     };
 
-    // ③ 白名单：给受限 SID 授予工作区写权限
-    let workspace = match policy.workspace.canonicalize() {
-        Ok(p) => p,
+    // ③ 派生这个工作区的私有写 SID（S-1-4-x-y，从规范路径 sha256 得出）
+    //    为什么用私有 SID 而不是用户 SID：访问检查取所有 SID 的交集，
+    //    授给用户 SID 在 restricted 令牌下无效（实测验证过）。
+    let ws_sid_sddl = workspace_write_sid(&workspace);
+    let (ws_sid_buf, ws_sid) = match unsafe { sid_from_sddl(&ws_sid_sddl) } {
+        Ok(v) => v,
         Err(e) => {
-            unsafe { let _ = CloseHandle(token); }
-            return Err(format!("工作区不存在 {:?}: {e}", policy.workspace));
+            unsafe { let _ = CloseHandle(base); }
+            return Err(format!("构造工作区 SID 失败: {e}"));
         }
     };
-    if let Err(e) = unsafe { set_ace(&workspace, sid, GRANT_ACCESS) } {
+
+    // Everyone
+    let mut everyone_buf = vec![0u8; 68];
+    let mut everyone_size: u32 = everyone_buf.len() as u32;
+    let psid_everyone = PSID(everyone_buf.as_mut_ptr() as *mut core::ffi::c_void);
+    unsafe {
+        CreateWellKnownSid(WinWorldSid, None, psid_everyone, &mut everyone_size)
+            .map_err(|e| format!("CreateWellKnownSid: {e}"))?;
+    }
+
+    // ④ 创建受限令牌：restricting = [logonSid, Everyone, workspaceSid]
+    let entries = [
+        SID_AND_ATTRIBUTES { Sid: logon_sid, Attributes: 0 },
+        SID_AND_ATTRIBUTES { Sid: psid_everyone, Attributes: 0 },
+        SID_AND_ATTRIBUTES { Sid: ws_sid, Attributes: 0 },
+    ];
+    let mut token = HANDLE::default();
+    unsafe {
+        CreateRestrictedToken(
+            base,
+            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            None,
+            None,
+            Some(&entries),
+            &mut token,
+        )
+        .map_err(|e| format!("CreateRestrictedToken: {e}"))?;
+        let _ = CloseHandle(base);
+    }
+
+    // ⑤ 白名单：给**工作区 SID** 授予写权限（不是用户 SID）
+    if let Err(e) = unsafe { set_ace(&workspace, ws_sid, GRANT_ACCESS) } {
         unsafe { let _ = CloseHandle(token); }
         return Err(format!("授予工作区写权限失败: {e}"));
     }
 
-    // ④ 工作区内仍要保护的子目录
+    // ⑥ 工作区内仍要保护的子目录
     for sub in &policy.protect_subdirs {
         let target = workspace.join(sub);
         if target.exists() {
-            if let Err(e) = unsafe { set_ace(&target, sid, ACCESS_MODE(3)) } {
-                // DENY_ACCESS = 3；用数值避免多导入
+            if let Err(e) = unsafe { set_ace(&target, ws_sid, ACCESS_MODE(3)) } {
                 eprintln!("jlc-sandbox: 保护 {sub} 失败: {e}");
             }
         }
     }
 
-    // ⑤ 执行
+    // ⑦ 执行
     let code = unsafe { spawn_with_token(token, &command) };
     unsafe { let _ = CloseHandle(token); }
-    // sid_buf 在这里才释放——保证 ACL 操作期间 SID 有效
-    drop(sid_buf);
+    drop((logon_buf, ws_sid_buf, everyone_buf));
 
     Ok(map_exit_code(code?))
+}
+
+/// 打开当前进程令牌。
+unsafe fn open_current_token() -> Res<HANDLE> {
+    unsafe {
+        let mut process_token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ACCESS_MASK(TOKEN_ALL_ACCESS.0),
+            &mut process_token,
+        )
+        .map_err(|e| format!("OpenProcessToken: {e}"))?;
+        Ok(process_token)
+    }
+}
+
+/// 扫 TokenGroups 找 SE_GROUP_LOGON_ID（S-1-5-5-x-y）。
+unsafe fn find_logon_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {
+    unsafe {
+        const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenGroups, None, 0, &mut needed);
+        if needed == 0 {
+            return Err("GetTokenInformation(TokenGroups) 返回 0 长度".into());
+        }
+        let mut buf = vec![0u8; needed as usize];
+        GetTokenInformation(
+            token,
+            TokenGroups,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        )
+        .map_err(|e| format!("GetTokenInformation(TokenGroups): {e}"))?;
+
+        // TOKEN_GROUPS { ULONG GroupCount; SID_AND_ATTRIBUTES Groups[] }
+        let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        let offset = 8; // 4 字节 count + 4 字节对齐
+        for i in 0..count {
+            let base = offset + i * 16; // sizeof(SID_AND_ATTRIBUTES) = 16 on x64
+            if base + 16 > buf.len() {
+                break;
+            }
+            let sid_ptr = usize::from_le_bytes([
+                buf[base], buf[base + 1], buf[base + 2], buf[base + 3],
+                buf[base + 4], buf[base + 5], buf[base + 6], buf[base + 7],
+            ]) as *mut core::ffi::c_void;
+            let attrs = u32::from_le_bytes([
+                buf[base + 8], buf[base + 9], buf[base + 10], buf[base + 11],
+            ]);
+            if attrs & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID && !sid_ptr.is_null() {
+                return Ok((buf, PSID(sid_ptr)));
+            }
+        }
+        Err("令牌里找不到 logon SID".into())
+    }
+}
+
+/// 从工作区规范路径派生写 SID：`S-1-4-x-y`（照 DSH workspace-sid.ts）。
+fn workspace_write_sid(workspace: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(workspace.to_string_lossy().as_bytes());
+    let d = h.finalize();
+    let a = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) % (2u32.pow(30) - 1) + 1;
+    let b = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) % (2u32.pow(30) - 1) + 1;
+    format!("S-1-4-{a}-{b}")
+}
+
+/// SDDL 字符串 → 二进制 SID。
+unsafe fn sid_from_sddl(sddl: &str) -> Res<(Vec<u8>, PSID)> {
+    unsafe {
+        let mut wide: Vec<u16> = OsStr::new(sddl).encode_wide().collect();
+        wide.push(0);
+        let mut psid: PSID = PSID::default();
+        ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &mut psid)
+            .map_err(|e| format!("ConvertStringSidToSidW({sddl}): {e}"))?;
+        Ok((Vec::new(), psid))
+    }
 }
 
 /// 被拒绝时统一映射到 126，其余原样透出。
@@ -166,6 +288,7 @@ fn map_exit_code(code: u32) -> u8 {
     }
 }
 
+#[allow(dead_code)]
 unsafe fn create_restricted_token() -> Res<HANDLE> {
     unsafe {
         let mut process_token = HANDLE::default();
@@ -176,7 +299,15 @@ unsafe fn create_restricted_token() -> Res<HANDLE> {
         )
         .map_err(|e| format!("OpenProcessToken: {e}"))?;
 
-        let flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED;
+        // 照 DSH sandbox-windows-acl/src/token.ts：
+        //   flags = DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED（**不含 LUA_TOKEN**）
+        //   restricting = [logonSid, Everyone, ...writeSids]
+        //
+        // logonSid 是关键：DSH 注释原话——
+        //   "The restricted token needs it for WinSta0/desktop and other
+        //    per-logon objects"
+        // 缺了它，进程创建成功但任何外部 exe 都无法映成进程。
+        let flags = DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED;
 
         // ★ 关键：必须传 SidsToRestrict，否则 WRITE_RESTRICTED 会把**你自己**的
         // 用户 SID 也变成 deny-only，导致连 System32 里的 exe 都读不了
@@ -224,6 +355,7 @@ unsafe fn create_restricted_token() -> Res<HANDLE> {
 
 /// 取令牌的 user SID，返回（缓冲区，SID 指针）。
 /// 缓冲区必须活得比 SID 久——调用方负责持有它。
+#[allow(dead_code)]
 unsafe fn token_user_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {
     unsafe {
         let mut needed: u32 = 0;

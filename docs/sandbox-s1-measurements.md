@@ -138,3 +138,72 @@ cmd /c whoami       ❌  （外部 exe）
 
 **建议：先不上 `run_command`，沙箱押后到 AppContainer 那条路。
 理由是"没有 run_command 就没有绕过路径"，这是当下唯一的真边界。**
+
+---
+
+# ★ S1 已通过（照 DSH 的实现改对了）
+
+**转折点：去看 DSH 的 `packages/sandbox/sandbox-windows-acl`。**
+它是纯 TypeScript + koffi FFI，~10 个文件，比 codex 的 ~10000 行 Rust 务实得多。
+
+## 之前错在哪（三条，都是对照 DSH 源码发现的）
+
+| # | 我原来做的 | DSH 做的 | 后果 |
+|---|---|---|---|
+| 1 | restricting 列表只有 Everyone | `[logonSid, Everyone, ...writeSids]` | **缺 logonSid → 外部 exe 全无法执行** |
+| 2 | flags 含 `LUA_TOKEN` | 只有 `DISABLE_MAX_PRIVILEGE \| WRITE_RESTRICTED` | 多余且有害 |
+| 3 | GRANT 授给**用户 SID** | 授给**私有 workspace SID**（`S-1-4-x-y`，路径 sha256 派生） | 授给用户 SID 在 restricted 令牌下无效 |
+
+**第 1 条是根因。** DSH 的注释原话：
+
+> "The restricted token needs it for **WinSta0/desktop and other per-logon objects**."
+
+## 改后实测
+
+### exe 能跑了
+
+```text
+沙箱内 node -e "console.log('NODE-OK')"  →  NODE-OK   (exit 0)
+```
+
+### 验收矩阵（这才是文档要的判据）
+
+| 操作 | 无沙箱 | 有沙箱 |
+|---|---|---|
+| 写 `%USERPROFILE%\sb-probe.txt` | `WROTE` | **`DENIED:EPERM`** ✅ |
+| 写工作区 `sb-ws\b.txt` | `WROTE` | `WROTE` ✅ |
+| 读 `package.json` | OK | `READ-OK len=731` ✅ |
+
+**同一命令跑两遍，沙箱外能写、沙箱内被拒，而工作区仍可写。**
+
+## 完整策略（可直接实现）
+
+```text
+① OpenProcessToken(当前进程)
+② 扫 TokenGroups 找 SE_GROUP_LOGON_ID → logonSid
+③ workspaceSid = "S-1-4-" + sha256(规范路径) 前两个 u32 % (2^30-1) + 1
+④ CreateRestrictedToken(
+     flags = DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+     restricting = [logonSid, Everyone, workspaceSid])
+⑤ GRANT workspaceSid 写权限 → 工作区根
+⑥ DENY  workspaceSid 写权限 → 工作区内 .jlc/.git 等
+⑦ CreateProcessAsUserW(受限令牌, lpDesktop="winsta0\\default", 继承标准句柄)
+```
+
+**关键认知：这是白名单。** workspaceSid 只被授在工作区树上，
+所以"能写的地方"是显式列出来的；其余一律写不了，不需要枚举。
+
+## 与 DSH 的差异（我们简化了什么）
+
+| DSH | 我们 | 为什么可以省 |
+|---|---|---|
+| 每 session 私有临时目录 + temp SID | 无 | 我们暂不需要 agent 写临时文件 |
+| `additionalWritableRoots` 多根授权 | 单根 | 当前一个 agent 一个工作区 |
+| capability SID 体系 | 无 | 不做能力委托 |
+
+## 遗留
+
+- `whoami` 类命令仍失败（要读 SAM，需要管理员）——**这是正确行为**
+- 未做网络过滤（S5）
+- 未做违规事件上报（S2）
+- 沙箱还没接进 `run_command` 工具（工具还没写）
