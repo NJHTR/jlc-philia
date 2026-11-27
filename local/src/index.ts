@@ -37,3 +37,4 @@ export * from './agent-taskboard.js';
 export * from './tools-taskboard.js';
 export * from './model-stream.js';
 export * from './broadcast.js';
+export * from './process.js';

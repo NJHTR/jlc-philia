@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 35,
+  "iteration": 36,
   "currentTask": null,
   "completed": [
     "patch",
@@ -26,7 +26,8 @@
     "read-receipt",
     "mention-wake",
     "streaming",
-    "ui-design"
+    "ui-design",
+    "process-block"
   ],
   "history": [
     {
@@ -496,6 +497,19 @@
       "accept": "serve-worker 5/5（含旧格式兼容测试）",
       "acceptExit": 0,
       "approach": "边界归一化而非组件内兼容；前端防御性出口"
+    },
+    {
+      "n": 36,
+      "task": "process-block",
+      "title": "过程块照 DSH 复刻",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读了 DSH 真实源码：reasoning-text.ts / process-activity.ts / process-groups.ts。复刻三点：① 思考与工具合成一个过程块，正文在块外（DSH 原文 \"reasoning joins the step run, a reply stands outside it\"）② 摘要按活动类别计数、次数降序（搜索 3 · 读取 2），不是列工具名 ③ 实时详情按 key 优先级只取一项、截 160 字素。另加两处细节：Intl.Segmenter 按字素截断（按码元切会坏 emoji）、剥 <signature> 包装。删掉死字段 process.reasoningChars（一直硬编码 0，还误伤\"不含 reasoning\"断言）。",
+      "testsBefore": 448,
+      "testsAfter": 469,
+      "accept": "node --test local/dist/test/process.test.js (21/21)",
+      "acceptExit": 0,
+      "approach": "activityOf 归类表照抄 DSH；summarizeProcess 按次数降序；交互规则：生成中展开、结束后收起、手动优先"
     }
   ],
   "blocked": [],
@@ -503,7 +517,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "接通任务板状态到界面；或处理 speak 被当工具调",
+  "next": "浏览器验收过程块观感；或处理 speak 被当工具调",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

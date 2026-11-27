@@ -1,31 +1,27 @@
 <script setup lang="ts">
 /**
- * 一条 agent 的回复（含流式状态与过程轨迹）。
+ * 一条 agent 的回复。**结构照 DSH 复刻。**
  *
- * ── 设计决定（为什么是这个样子）────────────────────────
+ * ── 从 DSH 源码读到的三件事 ──────────────────────────
  *
- * 1. **信息层级：先结果，后过程。**
- *    人打开会话是为了读它说了什么。所以正文永远在上，过程（思考 / 工具）
- *    折叠在下面。展开是可选动作，不是默认阅读路径。
+ * 1. **一个过程块，两层内容**（`process-groups.ts` 原文）：
+ *      "One Node, two rows: reasoning joins the step run, a reply stands outside it."
+ *    思考与工具调用属于**同一个「过程」**，正文独立站在过程之外。
+ *    所以这里只有一个折叠块，而不是「思考块 + 轨迹块」两个。
  *
- * 2. **思考块：生成时可见，结束后自动收起。**
- *    生成中显示"正在思考…"和实时文字（有节制的滚动，不抢视焦）；
- *    一旦正文开始，思考块**自动折叠成一行**，因为此刻人想看的是答案。
- *    折叠不改变高度以外的布局——所以不会"页面跳一下"。
+ * 2. **摘要按类别计数，不是列工具名**（`process-activity.ts` 的 processActivity）：
+ *      `搜索 3 · 读取 2 · 3.9s`    按次数降序
+ *    人关心"读了几次、搜了几次"，具体工具名留到展开后看。
  *
- * 3. **工具轨迹：夹在思考与正文之间，一条一行。**
- *    和 Claude Code 一样：`read_file path=... ✓ 第 1-20 行 / 共 246 行`。
- *    不展示文件内容（那是第二次读代码），只给指针。
+ * 3. **实时详情只取最关键的一项**（`LIVE_TOOL_DETAIL_KEYS`）：
+ *    参数里按优先级挑一个（command/query/pattern/path…），截 160 字素。
+ *    一行摘要里只读得下一个短语——「读 tools.ts」比
+ *    「path=local/src/tools.ts offset=40 limit=30」更接近人话。
  *
- * 4. **流式时的稳定性：**
- *    · 消息占位**先用固定最小高度**，避免"空 → 满"的塌陷跳动
- *    · 光标用 CSS 伪元素，不改 DOM 结构
- *    · 增量只 append 到同一个节点，不重新渲染整条消息
- *    · 完成后不再有任何高度突变（思考块收起的高度上限固定为一行）
- *
- * 5. **不展示原始 CoT 作为"证据"。**
- *    思考块是**过程展示**，用词是"思考"不是"推理依据"；真正的依据是
- *    工具轨迹里的指针（读了第几行、搜到了几条）。
+ * ── 展开/收起规则（可预测，不玩花样）──────────────
+ *   · 生成中：过程块**自动展开**并跟随最新内容（人在看它干活）
+ *   · 生成结束：**自动收起**成一行摘要（此时人要读答案）
+ *   · 任何时候：可手动切换；手动状态优先于自动，直到下一轮开始
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
@@ -33,45 +29,112 @@ import { avatarForId } from '../utils/avatar';
 
 const props = defineProps<{
   message: ChatMessage;
-  /** 正在流式生成中。 */
   streaming?: boolean;
-  /** 流式中的思考文本（只在 streaming 时有意义）。 */
   liveReasoning?: string;
-  /** 流式中的实时工具调用（只在 streaming 时有意义）。 */
+  liveContent?: string;
   liveTools?: Array<{ name: string; args: string; ok: boolean; digest?: string }>;
 }>();
 
-/** 思考块展开状态。生成中自动展开，结束后自动收起。 */
-const reasoningOpen = ref(false);
-/** 轨迹展开状态。默认收起——先读它说的话。 */
-const traceOpen = ref(false);
-
-/**
- * 哪些工具结果被展开。
- *
- * **为什么单独一层**：轨迹展开只是"看过程"，而工具结果展开是
- * "核对证据"——比如摘要说"6 条命中，涉及 3 个文件"，
- * 想核对就得看具体是哪几行。codex / Claude Code / DSH 都是两层。
- */
+/** 过程块是否展开。生成中自动展开，结束后自动收起。 */
+const processOpen = ref(false);
+/** 用户是否手动切换过——手动优先，直到下一轮开始。 */
+const manualOverride = ref(false);
+/** 哪些工具结果被展开（第二层：核对证据）。 */
 const expandedTools = ref(new Set<string>());
+const thinkBody = ref<HTMLElement | null>(null);
 
-/**
- * 把任意 detail 安全地降级成文本。
- *
- * 这是一个**防御性出口**：detail 的格式变过一次，
- * 未来还会再变。任何认不出的形状都应该显示出内容，
- * 而不是渲染成空白让人以为"没数据"。
- */
-function detailText(detail: unknown): string {
-  if (detail === null || detail === undefined) return '';
-  if (typeof detail === 'string') return detail;
-  const maybe = detail as { kind?: unknown; text?: unknown };
-  if (typeof maybe.text === 'string') return maybe.text;
-  try {
-    return JSON.stringify(detail, null, 2);
-  } catch {
-    return String(detail);
+const reasoningText = computed(() => {
+  const liveText = props.liveReasoning ?? '';
+  if (liveText !== '') return liveText;
+  return props.message.reasoning ?? '';
+});
+
+const traceSteps = computed(() => props.message.trace ?? []);
+
+/** 工具类别 → 中文标签（与服务端 process.ts 同一套）。 */
+const ACTIVITY_LABEL: Record<string, string> = {
+  read: '读取', readImage: '看图', search: '搜索', write: '写入', edit: '编辑',
+  commands: '执行命令', code: '运行代码', webSearch: '联网搜索', webFetch: '抓取网页',
+  subagents: '子任务', plan: '规划', questions: '询问', tools: '工具',
+};
+
+/** 与服务端 activityOf 一致的归类。 */
+function activityOf(name: string): string {
+  if (name === 'read_file' || name === 'read') return 'read';
+  if (name === 'read_image') return 'readImage';
+  if (name === 'grep' || name === 'glob' || name === 'list' || name.endsWith('_inspect')) return 'search';
+  if (name === 'write' || name === 'write_file') return 'write';
+  if (name === 'edit' || name === 'apply_patch') return 'edit';
+  if (name === 'bash' || name === 'pwsh' || name === 'exec_command' || name.startsWith('terminal_')) return 'commands';
+  if (name === 'run_code') return 'code';
+  if (name === 'web_search') return 'webSearch';
+  if (name === 'web_fetch') return 'webFetch';
+  if (name === 'subagent' || name.startsWith('subagent_')) return 'subagents';
+  if (['list_tasks', 'claim_task', 'decline_task', 'complete_task', 'release_task', 'todo_write'].includes(name)) return 'plan';
+  if (name === 'ask_user_question' || name === 'request_user_input') return 'questions';
+  return 'tools';
+}
+
+/** 按类别计数，次数降序——和 DSH 一样。 */
+const counts = computed(() => {
+  const map = new Map<string, number>();
+  for (const step of traceSteps.value) {
+    for (const tool of step.tools ?? []) {
+      const kind = activityOf(tool.name);
+      map.set(kind, (map.get(kind) ?? 0) + 1);
+    }
   }
+  for (const tool of props.liveTools ?? []) {
+    const kind = activityOf(tool.name);
+    map.set(kind, (map.get(kind) ?? 0) + 1);
+  }
+  return [...map.entries()]
+    .map(([kind, count]) => ({ label: ACTIVITY_LABEL[kind] ?? '工具', count }))
+    .sort((a, b) => b.count - a.count);
+});
+
+const totalLatency = computed(() => traceSteps.value.reduce((n, s) => n + s.latencyMs, 0));
+
+/** 一行摘要：`搜索 3 · 读取 2 · 思考 320 字 · 3.9s` */
+const summary = computed(() => {
+  const parts = counts.value.map((c) => `${c.label} ${c.count}`);
+  if (reasoningText.value.length > 0) parts.push(`思考 ${reasoningText.value.length} 字`);
+  if (totalLatency.value > 0) parts.push(fmtMs(totalLatency.value));
+  if (props.streaming === true) parts.push('进行中');
+  return parts.join(' · ') || '过程';
+});
+
+/** 正在跑的实时提示：最后一段思考（去掉 **）或最近一次工具的参数。 */
+const runningHint = computed(() => {
+  if (props.streaming !== true) return '';
+  const live = props.liveTools ?? [];
+  const last = live[live.length - 1];
+  if (last !== undefined) return shortDetail(last.args);
+  const text = reasoningText.value;
+  if (text === '') return '正在思考';
+  const paragraphs = text.split(/\r?\n\s*\r?\n/);
+  for (let i = paragraphs.length - 1; i >= 0; i -= 1) {
+    const t = (paragraphs[i] ?? '').replaceAll('**', '').replace(/\s+/g, ' ').trim();
+    if (t !== '') return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+  }
+  return '正在思考';
+});
+
+/** 从参数里挑最关键的一项——照 DSH 的 key 优先级。 */
+function shortDetail(args: string): string {
+  const match = /(?:command|query|pattern|path|file_path|url|name)=([^ ]+)/.exec(args);
+  const raw = match?.[1] ?? args;
+  const text = raw.replace(/\s+/g, ' ').trim();
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+}
+
+function fmtMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
+function toggleProcess(): void {
+  manualOverride.value = true;
+  processOpen.value = !processOpen.value;
 }
 
 function toggleTool(key: string): void {
@@ -81,585 +144,252 @@ function toggleTool(key: string): void {
   expandedTools.value = next;
 }
 
-/** 优先用实时增量；没有则用消息里落盘的。刷新页面后就靠后者。 */
-const reasoningText = computed(() => {
-  const liveText = props.liveReasoning ?? '';
-  if (liveText !== '') return liveText;
-  return props.message.reasoning ?? '';
-});
-const hasReasoning = computed(() => reasoningText.value.length > 0);
-const traceSteps = computed(() => props.message.trace ?? []);
-const hasTrace = computed(() => traceSteps.value.length > 0 || (props.liveTools?.length ?? 0) > 0);
-
-/** 折叠时的摘要：让收起状态下也知道"发生过什么"。 */
-const traceSummary = computed(() => {
-  const steps = traceSteps.value;
-  const tools = steps.reduce((n, s) => n + (s.tools?.length ?? 0), 0);
-  const total = steps.reduce((n, s) => n + s.latencyMs, 0);
-  if (tools === 0) return '看过程';
-  return `看过程 · ${tools} 次工具 · ${fmtMs(total)}`;
-});
-
-/** 思考块折叠后的那一行。 */
-const reasoningSummary = computed(() => {
-  const chars = reasoningText.value.length;
-  if (chars === 0) return '思考过程';
-  return `思考过程 · ${chars} 字`;
-});
-
-function fmtMs(value: number): string {
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${value}ms`;
+/** 防御性出口：认不出的 detail 也要显示内容，不能渲染成空白。 */
+function detailText(detail: unknown): string {
+  if (detail === null || detail === undefined) return '';
+  if (typeof detail === 'string') return detail;
+  const maybe = detail as { text?: unknown };
+  if (typeof maybe.text === 'string') return maybe.text;
+  try { return JSON.stringify(detail, null, 2); } catch { return String(detail); }
 }
 
-// 生成中：思考块展开；正文开始出现后自动收起一次。
+// ── 自动展开/收起 ───────────────────────────────────
+
 watch(
   () => props.streaming,
-  (now) => {
-    if (now === true) reasoningOpen.value = true;
+  (now, before) => {
+    if (now === true) {
+      manualOverride.value = false;
+      processOpen.value = true;
+      expandedTools.value = new Set();
+    } else if (before === true && !manualOverride.value) {
+      processOpen.value = false;
+    }
   },
   { immediate: true },
 );
 
-/**
- * 流式过程中**不自动收起思考块**。
- *
- * 〔为什么〕原来"正文一出现就收起"，会把思考区突然压成一行，
- * 高度瞬间变化，读起来像"思考消失了"。而且它只收一次，
- * 之后又因为新一步的增量重新出现——前后不一致。
- *
- * 现在的规则简单可预测：
- *   流式中 —— 一直展开（内容在增长，收起没有意义）
- *   流结束后 —— 默认收起成一行（这时才有"回头看"的需要）
- */
-watch(
-  () => props.streaming,
-  (now, before) => {
-    if (before === true && now === false) {
-      // 一轮结束：收起思考，让正文成为主角
-      reasoningOpen.value = false;
-    }
-  },
-);
-
-/**
- * 生成中让思考区自动跟到底部。
- *
- * 〔为什么〕思考是**边写边看的**——固定高度时如果不跟着滚，
- * 人只能看到开头，而结尾才是"它现在想到哪了"。
- *
- * 只用 scrollTop 赋值，不用 smooth，避免和追加内容打架。
- */
-const thinkBody = ref<HTMLElement | null>(null);
+// 生成中：思考区跟随到底
 watch(
   () => reasoningText.value,
   async () => {
-    if (props.streaming !== true) return;
+    if (props.streaming !== true || !processOpen.value) return;
     await nextTick();
     const el = thinkBody.value;
     if (el === null) return;
     el.scrollTop = el.scrollHeight;
   },
 );
-
-function toggleReasoning(): void {
-  // 生成中不允许收起（否则看不到实时思考），结束后可自由切换。
-  if (props.streaming === true) return;
-  reasoningOpen.value = !reasoningOpen.value;
-}
-
 </script>
 
 <template>
   <div class="bubble agent-bubble" :class="{ streaming }">
-    <!-- 抬头：头像 + 昵称 + 细线。线把"谁说的"和"说了什么"分开。 -->
     <div class="msg-head">
       <img class="msg-avatar" :src="avatarForId(message.senderId)" alt="" loading="lazy" />
       <span class="msg-sender">{{ message.senderName }}</span>
       <hr class="msg-rule" />
     </div>
-    <!-- 思考：生成中可见，之后折叠成一行 -->
-    <div v-if="hasReasoning" class="think-wrap" :class="{ open: reasoningOpen }">
-      <button
-        type="button"
-        class="think-head"
-        :aria-expanded="reasoningOpen"
-        :disabled="streaming"
-        @click="toggleReasoning"
-      >
-        <span class="think-pulse" :class="{ live: streaming }" aria-hidden="true" />
-        <span class="think-label">
-          {{ streaming ? '正在思考' : reasoningSummary }}
-        </span>
-        <span v-if="!streaming" class="think-toggle">{{ reasoningOpen ? '收起' : '展开' }}</span>
-      </button>
-      <div
-        v-if="reasoningOpen"
-        ref="thinkBody"
-        class="think-body"
-        :class="{ 'is-live': streaming, 'is-full': !streaming }"
-      >{{ reasoningText }}</div>
-    </div>
 
-    <!-- 工具轨迹：夹在思考与正文之间，一条一行 -->
-    <div v-if="hasTrace" class="trace-block">
-      <ol v-if="liveTools?.length" class="live-tools">
-        <li v-for="(tool, i) in liveTools" :key="i" class="live-tool">
-          <code class="tool-name">{{ tool.name }}</code>
-          <span class="tool-args">{{ tool.args }}</span>
-          <span class="tool-mark" :class="tool.ok ? 'ok' : 'fail'">{{ tool.ok ? '✓' : '✗' }}</span>
-          <span v-if="tool.digest" class="tool-digest">{{ tool.digest }}</span>
-        </li>
-      </ol>
-
-      <button
-        v-if="!liveTools?.length || !streaming"
-        type="button"
-        class="trace-head"
-        :aria-expanded="traceOpen"
-        @click="traceOpen = !traceOpen"
-      >
-        <span class="trace-label">{{ traceSummary }}</span>
-        <span class="trace-toggle">{{ traceOpen ? '收起' : '展开' }}</span>
+    <!-- ★ 一个过程块：思考与工具在同一层（照 DSH） -->
+    <div class="process-block" :class="{ open: processOpen }">
+      <button type="button" class="process-head" :aria-expanded="processOpen" @click="toggleProcess">
+        <span class="process-pulse" :class="{ live: streaming }" aria-hidden="true" />
+        <span class="process-summary">{{ summary }}</span>
+        <span class="process-toggle">{{ processOpen ? '收起' : '展开' }}</span>
       </button>
 
-      <ol v-if="traceOpen" class="trace-steps">
-        <li v-for="step in traceSteps" :key="step.step" class="trace-step">
-          <span class="trace-kind-text" :class="step.kind">
-            {{ step.kind === 'tool' ? '调工具' : step.kind === 'decided' ? '得出答案' : '出错' }}
-          </span>
-          <span class="trace-meta">{{ step.outputTokens }} tok · {{ fmtMs(step.latencyMs) }}</span>
-          <ul v-if="step.tools?.length" class="trace-tools">
-            <li v-for="(tool, ti) in step.tools" :key="ti" class="trace-tool">
-              <code class="tool-name">{{ tool.name }}</code>
-              <span class="tool-args">{{ tool.args }}</span>
-              <span class="tool-mark" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
-                {{ tool.ok ? '成功' : (tool.code || '失败') }}
-              </span>
-              <button
-                v-if="tool.detail"
-                type="button"
-                class="tool-digest is-clickable"
-                :aria-expanded="expandedTools.has(step.step + '-' + ti)"
-                @click="toggleTool(step.step + '-' + ti)"
-              >
-                {{ tool.digest }}<span class="tool-more">{{ expandedTools.has(step.step + '-' + ti) ? ' 收起' : ' 展开' }}</span>
-              </button>
-              <span v-else class="tool-digest">{{ tool.digest }}</span>
+      <!-- 收起时的实时提示：不用展开也知道它此刻在干什么 -->
+      <div v-if="streaming && !processOpen && runningHint" class="process-hint">{{ runningHint }}</div>
 
-              <!-- 展开的详情：按类型渲染成可读的样子，不摊 JSON -->
-              <div
-                v-if="tool.detail && expandedTools.has(step.step + '-' + ti)"
-                class="tool-detail"
-              >
-                <!-- grep：按文件分组，显示 行号 + 命中文本 -->
-                <template v-if="tool.detail.kind === 'matches'">
-                  <div class="detail-head">
-                    {{ tool.detail.total }} 条命中 · 涉及 {{ tool.detail.files }} 个文件 · 扫了 {{ tool.detail.scannedFiles }} 个文件
-                  </div>
-                  <ul class="detail-matches">
-                    <li v-for="(m, mi) in tool.detail.items" :key="mi" class="detail-match">
-                      <span class="m-loc">{{ m.path }}:{{ m.line }}</span>
-                      <span class="m-text">{{ m.text }}</span>
-                    </li>
-                  </ul>
-                  <div v-if="tool.detail.truncated" class="detail-more">
-                    还有 {{ tool.detail.total - tool.detail.items.length }} 条未显示
-                  </div>
-                </template>
+      <div v-if="processOpen" class="process-body">
+        <div v-if="reasoningText" ref="thinkBody" class="think-body" :class="{ 'is-live': streaming }">{{ reasoningText }}</div>
 
-                <!-- read_file：带行号 -->
-                <template v-else-if="tool.detail.kind === 'lines'">
-                  <div class="detail-head">
-                    {{ tool.detail.path }} · 第 {{ tool.detail.offset }}-{{ tool.detail.offset + tool.detail.lines.length - 1 }} 行 / 共 {{ tool.detail.totalLines }} 行
-                  </div>
-                  <ol class="detail-lines">
-                    <li v-for="(line, li) in tool.detail.lines" :key="li" class="detail-line">
-                      <span class="l-no">{{ tool.detail.offset + li }}</span>
-                      <span class="l-text">{{ line }}</span>
-                    </li>
-                  </ol>
-                  <div v-if="tool.detail.hasMore" class="detail-more">文件还有更多行</div>
-                </template>
+        <ol v-if="traceSteps.length || liveTools?.length" class="steps">
+          <li v-for="step in traceSteps" :key="step.step" class="step">
+            <span class="step-kind" :class="step.kind">
+              {{ step.kind === 'tool' ? '调工具' : step.kind === 'decided' ? '得出答案' : '出错' }}
+            </span>
+            <span class="step-meta">{{ step.outputTokens }} tok · {{ fmtMs(step.latencyMs) }}</span>
+            <ul v-if="step.tools?.length" class="tools">
+              <li v-for="(tool, ti) in step.tools" :key="ti" class="tool">
+                <span class="tool-cat">{{ ACTIVITY_LABEL[activityOf(tool.name)] ?? '工具' }}</span>
+                <code class="tool-name">{{ tool.name }}</code>
+                <span class="tool-args">{{ tool.args }}</span>
+                <span class="tool-mark" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
+                  {{ tool.ok ? '成功' : (tool.code || '失败') }}
+                </span>
+                <button
+                  v-if="tool.detail"
+                  type="button"
+                  class="tool-digest is-clickable"
+                  @click="toggleTool(step.step + '-' + ti)"
+                >
+                  {{ tool.digest }}<span class="tool-more">{{ expandedTools.has(step.step + '-' + ti) ? ' 收起' : ' 展开' }}</span>
+                </button>
+                <span v-else class="tool-digest">{{ tool.digest }}</span>
 
-                <!-- list：条目 -->
-                <template v-else-if="tool.detail.kind === 'entries'">
-                  <div class="detail-head">{{ tool.detail.items.length }} 个条目</div>
-                  <ul class="detail-entries">
-                    <li v-for="(e, ei) in tool.detail.items" :key="ei" class="detail-entry">
-                      <span class="e-kind">{{ e.kind === 'dir' ? '▸' : '·' }}</span>
-                      <span class="e-name">{{ e.name }}</span>
-                    </li>
-                  </ul>
-                  <div v-if="tool.detail.truncated" class="detail-more">列表已截断</div>
-                </template>
-
-                <!--
-                  兜底：任何认不出的形状都当文本显示。
-                  〔为什么〕第一版这里写的是 {{ tool.detail.text }}——
-                  旧格式（字符串）没有 .text，渲染成空白，
-                  用户看到"展开是空的"却不知道为什么。
-                  宁可显示原始内容，也不要有空白块。
-                -->
-                <pre v-else class="detail-text">{{ detailText(tool.detail) }}</pre>
-              </div>
-            </li>
-          </ul>
-          <p v-if="step.error" class="trace-error">{{ step.error }}</p>
-        </li>
-      </ol>
+                <div v-if="tool.detail && expandedTools.has(step.step + '-' + ti)" class="tool-detail">
+                  <template v-if="tool.detail.kind === 'matches'">
+                    <div class="detail-head">{{ tool.detail.total }} 条命中 · {{ tool.detail.files }} 个文件 · 扫了 {{ tool.detail.scannedFiles }} 个</div>
+                    <ul class="detail-matches">
+                      <li v-for="(m, mi) in tool.detail.items" :key="mi" class="detail-match">
+                        <span class="m-loc">{{ m.path }}:{{ m.line }}</span>
+                        <span class="m-text">{{ m.text }}</span>
+                      </li>
+                    </ul>
+                    <div v-if="tool.detail.truncated" class="detail-more">还有 {{ tool.detail.total - tool.detail.items.length }} 条未显示</div>
+                  </template>
+                  <template v-else-if="tool.detail.kind === 'lines'">
+                    <div class="detail-head">{{ tool.detail.path }} · 第 {{ tool.detail.offset }}-{{ tool.detail.offset + tool.detail.lines.length - 1 }} 行 / 共 {{ tool.detail.totalLines }} 行</div>
+                    <ol class="detail-lines">
+                      <li v-for="(line, li) in tool.detail.lines" :key="li" class="detail-line">
+                        <span class="l-no">{{ tool.detail.offset + li }}</span>
+                        <span class="l-text">{{ line }}</span>
+                      </li>
+                    </ol>
+                    <div v-if="tool.detail.hasMore" class="detail-more">文件还有更多行</div>
+                  </template>
+                  <template v-else-if="tool.detail.kind === 'entries'">
+                    <div class="detail-head">{{ tool.detail.items.length }} 个条目</div>
+                    <ul class="detail-entries">
+                      <li v-for="(e, ei) in tool.detail.items" :key="ei" class="detail-entry">
+                        <span class="e-kind">{{ e.kind === 'dir' ? '▸' : '·' }}</span>
+                        <span class="e-name">{{ e.name }}</span>
+                      </li>
+                    </ul>
+                    <div v-if="tool.detail.truncated" class="detail-more">列表已截断</div>
+                  </template>
+                  <pre v-else class="detail-text">{{ detailText(tool.detail) }}</pre>
+                </div>
+              </li>
+            </ul>
+            <p v-if="step.error" class="step-error">{{ step.error }}</p>
+          </li>
+          <li v-if="liveTools?.length" class="step">
+            <span class="step-kind">进行中</span>
+            <ul class="tools">
+              <li v-for="(tool, i) in liveTools" :key="i" class="tool">
+                <span class="tool-cat">{{ ACTIVITY_LABEL[activityOf(tool.name)] ?? '工具' }}</span>
+                <code class="tool-name">{{ tool.name }}</code>
+                <span class="tool-args">{{ tool.args }}</span>
+                <span class="tool-mark" :class="tool.ok ? 'ok' : 'fail'">{{ tool.ok ? '✓' : '✗' }}</span>
+                <span v-if="tool.digest" class="tool-digest">{{ tool.digest }}</span>
+              </li>
+            </ul>
+          </li>
+        </ol>
+      </div>
     </div>
 
-    <!-- 正文：永远在最后，也是最重要的一块 -->
-    <div class="msg-text" :class="{ 'is-streaming': streaming }">{{ message.content }}</div>
+    <!-- 正文：独立站在过程之外（照 DSH） -->
+    <div class="msg-text" :class="{ 'is-streaming': streaming }">
+      {{ streaming ? (liveContent ?? message.content) : message.content }}
+    </div>
 
-    <p v-if="!streaming && message.content === '' && !hasReasoning" class="msg-empty">
-      （这一轮没有输出）
-    </p>
+    <p v-if="!streaming && message.content === '' && !reasoningText" class="msg-empty">（这一轮没有输出）</p>
   </div>
 </template>
 
 <style scoped>
-.agent-bubble {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* 头像：24px 圆，和抬头同一行。比姓名行更高一级的识别信号——
-   群聊里先认脸再读字。 */
+.agent-bubble { display: flex; flex-direction: column; gap: 6px; }
 .msg-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  object-fit: cover;
-  flex: 0 0 auto;
-  /* 极淡的一圈描边，让头像在浅背景上不飘 */
+  width: 24px; height: 24px; border-radius: 50%; object-fit: cover; flex: 0 0 auto;
   box-shadow: 0 0 0 1px rgba(60, 68, 80, 0.06);
 }
 
-/* ── 思考块 ─────────────────────────────────
-   不用底色区分，靠**字体**：
-   · 更小（11px vs 正文 14px）
-   · 更轻的字重
-   · 斜体——像旁白/心里话，而不是说出来的话
-   · 行高略松，读起来不压迫
-   底色会把思考变成"另一个盒子"，而它其实是正文的前奏。 */
-.think-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: none;
-  font-size: 12px;
-  font-style: italic;
-  color: #8a94a0;
-  cursor: pointer;
-  text-align: left;
+/* ── 过程块（思考 + 工具合一） ─────────────────── */
+.process-block { background: transparent; }
+.process-head {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  padding: 4px 0; background: none; border: none;
+  font-size: 12px; color: #6b7684; cursor: pointer; text-align: left;
 }
-.think-head:disabled {
-  cursor: default;
-}
-.think-pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #b9bec6;
-  flex: 0 0 auto;
-}
-.think-pulse.live {
-  background: #2f6f9f;
-  animation: think-breathe 1.4s ease-in-out infinite;
-}
-@keyframes think-breathe {
-  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+.process-pulse { width: 6px; height: 6px; border-radius: 50%; background: #b9bec6; flex: 0 0 auto; }
+.process-pulse.live { background: #2f6f9f; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.8); }
   50% { opacity: 1; transform: scale(1); }
 }
-.think-label {
-  color: #7a8591;
-  font-style: italic;
+.process-summary { color: #3c4450; font-variant-numeric: tabular-nums; }
+.process-toggle { margin-left: auto; color: #2f6f9f; }
+/* 收起时的实时提示：一行、浅色、斜体——不抢正文的位 */
+.process-hint {
+  padding: 0 0 4px 13px; font-size: 11px; font-style: italic;
+  color: #8a94a0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.think-toggle {
-  margin-left: auto;
-  color: #2f6f9f;
-}
-/* 思考正文。
-   纯字体区分：小一号、斜体、色浅、行高松。
-   左侧 1px 极淡竖线代替底板——不形成"盒子"。 */
+.process-body { padding: 2px 0 8px 13px; border-left: 1px solid rgba(60, 68, 80, 0.1); }
+
+/* 思考：小一号、斜体、浅色、行高松 */
 .think-body {
-  padding: 4px 0 10px 20px;
-  font-size: 12px;
-  font-style: italic;
-  line-height: 1.75;
-  color: #8a94a0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  border-left: 1px solid rgba(60, 68, 80, 0.1);
+  padding: 2px 0 8px; font-size: 12px; font-style: italic;
+  line-height: 1.75; color: #8a94a0; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-
-/* ── 展开后的高度：不定死 ────────────────────────────
-   〔为什么〕固定高度 + 内部滚动是个嵌套滚动框：又矮、又要滚两次，
-   长思考还会被截断。展开就该**完全展开**，让页面自然地滚。 */
-.think-body.is-full {
-  max-height: none;
-  overflow: visible;
-}
-
-/* ── 生成中才限制高度 ────────────────────────────────
-   因为这时内容在增长，不限高会把正文越推越远。
-   用视口相对高度而不是死像素：屏幕高时多看一点，矮屏时不至于只剩两行。 */
+/* 生成中才限高（内容在长）；展开后完全展开 */
 .think-body.is-live {
-  max-height: min(26vh, 240px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  /* 内部滚动条**隐藏**：两个滚动条叠在一起是最难受的观感。
-     内容会自动跟到底部，所以不需要人来滚。 */
+  max-height: min(26vh, 240px); overflow-y: auto; overscroll-behavior: contain;
   scrollbar-width: none;
 }
-.think-body.is-live::-webkit-scrollbar {
-  display: none;
-}
-/* 〔不做底部渐隐〕试过 mask——它会把**正在写的那一行**也淡掉，
-   而那正是人此刻要看的东西。宁可用硬边，也不要遮住正在生成的内容。 */
+.think-body.is-live::-webkit-scrollbar { display: none; }
 
-/* ── 工具轨迹 ─────────────────────────────── */
-.trace-block {
-  /* 同样不用底色——靠排版分组 */
-  background: transparent;
-}
-.trace-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: none;
-  font-size: 11px;
-  color: #6b7684;
-  cursor: pointer;
-  text-align: left;
-}
-.trace-label {
-  color: #3c4450;
-}
-.trace-toggle {
-  margin-left: auto;
-  color: #2f6f9f;
-}
-.live-tools,
-.trace-tools {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.live-tools {
-  padding: 4px 0 6px 20px;
-  border-left: 1px solid rgba(60, 68, 80, 0.1);
-}
-.live-tool,
-.trace-tool {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 11px;
-  padding: 2px 0;
-}
-.trace-steps {
-  list-style: none;
-  margin: 0;
-  padding: 4px 0 8px 20px;
-  /* 左侧一条 1px 极淡竖线代替底板，和思考块一致 */
-  border-left: 1px solid rgba(60, 68, 80, 0.1);
-}
-.trace-step {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  padding: 3px 0;
-  font-size: 11px;
-}
-/* 步骤类型：不用胶囊，而是**彩色小字**。
-   胶囊的问题是横向占位大、颜色块抢注意力；
-   而这里只是"这一步在干什么"的注脚，字色足够区分。 */
-.trace-kind-text {
-  font-size: 11px;
-  font-weight: 600;
-  color: #6b7684;
-}
-.trace-kind-text.decided {
-  color: #2f6f9f;
-}
-.trace-kind-text.invalid {
-  color: #b3261e;
-}
-.trace-meta {
-  font-size: 10px;
-  color: #b9bec6;
-}
-.trace-tools {
-  width: 100%;
-  padding-left: 12px;
-}
-.tool-name {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  color: #2f6f9f;
-}
-.tool-args {
-  color: #8a8f98;
-  font-family: ui-monospace, SFMono-Regular, monospace;
-}
-/* 工具状态同样是彩色字，不是胶囊。 */
-.tool-mark {
-  font-size: 11px;
-  font-weight: 600;
-  color: #6b7684;
-}
-.tool-mark.ok {
-  color: #107a57;
-}
-.tool-mark.forbidden,
-.tool-mark.invalid,
-.tool-mark.output_invalid,
-.tool-mark.unknown,
-.tool-mark.fail {
-  color: #b3261e;
-}
-.tool-digest {
-  color: #3c4450;
-}
-/* 可展开的摘要：整段是按钮，但看起来仍是文字——只加一个"展开"提示，
-   不加背景、不加边框，避免变成一堆小卡片。 */
+.steps { list-style: none; margin: 0; padding: 0; }
+.step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; padding: 3px 0; font-size: 11px; }
+.step-kind { font-size: 11px; font-weight: 600; color: #6b7684; }
+.step-kind.decided { color: #2f6f9f; }
+.step-kind.invalid { color: #b3261e; }
+.step-meta { font-size: 10px; color: #b9bec6; }
+.tools { list-style: none; margin: 0; padding: 0 0 0 12px; width: 100%; }
+.tool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 11px; padding: 1px 0; }
+.tool-cat { color: #8a94a0; flex: 0 0 auto; }
+.tool-name { font-family: ui-monospace, SFMono-Regular, monospace; color: #2f6f9f; }
+.tool-args { color: #8a8f98; font-family: ui-monospace, SFMono-Regular, monospace; }
+.tool-mark { font-size: 11px; font-weight: 600; color: #6b7684; }
+.tool-mark.ok { color: #107a57; }
+.tool-mark.forbidden, .tool-mark.invalid, .tool-mark.output_invalid,
+.tool-mark.unknown, .tool-mark.fail { color: #b3261e; }
+.tool-digest { color: #3c4450; }
 .tool-digest.is-clickable {
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  color: #3c4450;
-  cursor: pointer;
-  text-align: left;
+  background: none; border: none; padding: 0; font: inherit;
+  color: #3c4450; cursor: pointer; text-align: left;
 }
-.tool-digest.is-clickable:hover .tool-more {
-  text-decoration: underline;
-}
-.tool-more {
-  color: #2f6f9f;
-}
-/* 展开后的详情。
-   不是一段 JSON，而是**按类型渲染的证据**：
-     grep      → 行号 + 命中文本
-     read_file → 带行号的代码
-     list      → 条目清单
-   限高可滚：这是"核对证据"，二次滚动可接受。 */
+.tool-more { color: #2f6f9f; }
 .tool-detail {
-  width: 100%;
-  max-height: 260px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  margin: 4px 0 6px;
-  padding: 6px 0 6px 12px;
+  width: 100%; max-height: 260px; overflow: auto; overscroll-behavior: contain;
+  margin: 4px 0 6px; padding: 6px 0 6px 12px;
   border-left: 1px solid rgba(60, 68, 80, 0.12);
-  font-size: 11px;
-  line-height: 1.6;
-  color: #5a6470;
-  scrollbar-width: thin;
+  font-size: 11px; line-height: 1.6; color: #5a6470; scrollbar-width: thin;
 }
-/* 详情头：把"多少条、几个文件"这类**聚合事实**显眼放出来，
-   因为摘要里那句话人一眼要能对上。 */
-.detail-head {
-  font-size: 11px;
-  color: #3c4450;
-  font-variant-numeric: tabular-nums;
-  margin-bottom: 4px;
+.detail-head { font-size: 11px; color: #3c4450; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+.detail-matches, .detail-entries, .detail-lines { list-style: none; margin: 0; padding: 0; }
+.detail-match, .detail-line, .detail-entry { display: flex; gap: 8px; padding: 1px 0; }
+.m-loc, .l-no {
+  font-family: ui-monospace, SFMono-Regular, monospace; color: #8a94a0;
+  flex: 0 0 auto; font-variant-numeric: tabular-nums;
 }
-.detail-matches,
-.detail-entries,
-.detail-lines {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.detail-match,
-.detail-line,
-.detail-entry {
-  display: flex;
-  gap: 8px;
-  padding: 1px 0;
-}
-/* 位置用等宽字体，文本用正文字体——一眼分清"在哪"和"是什么" */
-.m-loc,
-.l-no {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  color: #8a94a0;
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-}
-.l-no {
-  min-width: 32px;
-  text-align: right;
-}
-.m-text,
-.l-text {
-  color: #3c4450;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.e-kind {
-  color: #8a94a0;
-  flex: 0 0 auto;
-}
-.e-name {
-  color: #3c4450;
-}
-.detail-more {
-  margin-top: 4px;
-  font-size: 10px;
-  color: #8a5a00;
-}
+.l-no { min-width: 32px; text-align: right; }
+.m-text, .l-text { color: #3c4450; white-space: pre-wrap; overflow-wrap: anywhere; }
+.e-kind { color: #8a94a0; flex: 0 0 auto; }
+.e-name { color: #3c4450; }
+.detail-more { margin-top: 4px; font-size: 10px; color: #8a5a00; }
 .detail-text {
-  margin: 0;
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  margin: 0; font-family: ui-monospace, SFMono-Regular, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.trace-error {
-  width: 100%;
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: #b3261e;
-}
+.step-error { width: 100%; margin: 2px 0 0 12px; font-size: 11px; color: #b3261e; }
 
-/* ── 正文 ───────────────────────────────────
-   与思考块的对比是**刻意设计**的：
-   正文 14px 正体深色 / 思考 12px 斜体浅色。
-   这样一眼能分出"这是它想的过程"和"这是它说的话"，不需要底色。 */
+/* ── 正文 ─────────────────────────────────────── */
 .msg-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-  line-height: 1.65;
-  color: #2b3138;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 14px; line-height: 1.65; color: #2b3138;
 }
-/* 流式光标：伪元素，不改 DOM 结构，所以不会引起重排抖动 */
 .msg-text.is-streaming::after {
-  content: '';
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  background: #2f6f9f;
-  animation: caret-blink 1s steps(2, start) infinite;
+  content: ''; display: inline-block; width: 2px; height: 1em;
+  margin-left: 2px; vertical-align: text-bottom; background: #2f6f9f;
+  animation: caret 1s steps(2, start) infinite;
 }
-@keyframes caret-blink {
-  0%, 50% { opacity: 1; }
-  50.01%, 100% { opacity: 0; }
-}
-.msg-empty {
-  margin: 0;
-  font-size: 11px;
-  color: #b9bec6;
+@keyframes caret { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
+.msg-empty { margin: 0; font-size: 11px; color: #b9bec6; }
+
+@media (prefers-reduced-motion: reduce) {
+  .process-pulse.live, .msg-text.is-streaming::after { animation: none; }
 }
 </style>

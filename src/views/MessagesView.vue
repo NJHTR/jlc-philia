@@ -531,6 +531,7 @@ watch(() => route.query.conversation, (value) => {
               }"
               :streaming="true"
               :live-reasoning="live.reasoning"
+              :live-content="live.content"
               :live-tools="live.tools"
             />
           </div>

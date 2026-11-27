@@ -24,6 +24,7 @@
 
 import type { ToolLoopStep } from './tool-loop.js';
 import type { WorkerStats } from './worker.js';
+import { summarizeProcess, type ProcessSummary } from './process.js';
 
 // ── L2：步骤时间线 ──────────────────────────────────
 
@@ -220,6 +221,13 @@ export interface AgentActivityView {
   lastError: string | null;
   /** L2：步骤时间线。 */
   steps: TraceStepView[];
+  /**
+   * 过程摘要（照 DSH）：按类别计数 + 一行说明。
+   *
+   * 形状：{ counts: [{label:'搜索',count:3},...], line: '搜索 3 · 读取 2 · 3.9s' }
+   * 人先看这一行，需要时再展开看细节。
+   */
+  process: ProcessSummary;
   /** 统计（来自 WorkerStats，已剔除 reasoningTokens）。 */
   stats: {
     wakesHandled: number;
@@ -242,6 +250,16 @@ export function toActivityView(
   stats: WorkerStats,
 ): AgentActivityView {
   const views = steps.map(toStepView);
+  // 过程摘要：把 steps 里的工具按类别计数
+  const process = summarizeProcess(
+    steps.map((s) => ({
+      kind: s.kind,
+      latencyMs: s.usage?.latencyMs ?? 0,
+      outputTokens: s.usage?.completionTokens ?? 0,
+      tools: (s.results ?? []).map((r) => ({ name: r.call.function.name })),
+    })),
+  );
+
   const cacheHit = steps.reduce((n, s) => n + (s.usage?.cacheHitTokens ?? 0), 0);
   const cacheMiss = steps.reduce((n, s) => n + (s.usage?.cacheMissTokens ?? 0), 0);
   const cacheTotal = cacheHit + cacheMiss;
@@ -257,6 +275,7 @@ export function toActivityView(
     cacheHitRatio: cacheTotal === 0 ? 0 : cacheHit / cacheTotal,
     lastError: stats.lastError,
     steps: views,
+    process,
     stats: {
       wakesHandled: stats.wakesHandled,
       messagesSpoken: stats.messagesSpoken,
