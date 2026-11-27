@@ -419,6 +419,28 @@ test('list：列一层，区分 file/dir', async () => {
   });
 });
 
+test('★ list 的输出能过自己的 output schema（目录没有 size）', async () => {
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'f.txt'), 'x');
+    await mkdir(join(root, 'sub'));
+    const tool = listTool();
+    const out = await tool.execute({}, ctxOf(root));
+
+    // 目录条目不该带 size（null 会让 output schema 校验失败 → output_invalid）。
+    // 这是实测踩到的真 bug：agent 调 list 得到 output_invalid。
+    const dir = out.entries.find((e) => e.kind === 'dir');
+    assert.ok(dir !== undefined);
+    assert.equal('size' in dir, false, '目录不应有 size 字段');
+
+    // 并且整份输出要能过 schema
+    const r = new ToolRegistry();
+    r.register(tool as never);
+    const res = await executeTool(r, 'a-1', 'list', {}, ctxOf(root));
+    assert.equal(res.ok, true, `实际：${res.code} ${res.content}`);
+    assert.equal(res.code, null);
+  });
+});
+
 test('list：recursive 能进子目录', async () => {
   await withWorkspace(async (root) => {
     await mkdir(join(root, 'sub'));

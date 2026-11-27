@@ -11,6 +11,7 @@
 import { readTextFile, writeFileAtomic, ensureDir } from './fsx.js';
 import { dirname, join } from 'node:path';
 import { resolveHome } from './paths.js';
+import { aggregateBoard, boardPathOf, type TaskAggregate } from './agent-taskboard.js';
 import type { Segment } from './assemble.js';
 import { assemble } from './assemble.js';
 import { WakeQueue, createWakeLog, routeEvent, type ConversationRef } from './wake.js';
@@ -354,6 +355,23 @@ export async function collectSegments(
     });
   }
 
+  // ★ 任务板：这个 agent 能看到的活。
+  //
+  // 〔为什么必须给〕不给的话，agent 根本不知道有任务存在——
+  // 那"四种参与方式"就只是数据结构的可能性，不是真实行为。
+  //
+  // 〔为什么是 Required〕"当前任务"属于 Required（运行时 §5.2）。
+  // 但如果板太大，全量塞进去会撑爆窗口——所以只给**还没满、还没做完**的那些。
+  const openTasks = await loadOpenTasks(root, agentId).catch(() => []);
+  if (openTasks.length > 0) {
+    segments.push({
+      id: 'taskboard',
+      kind: 'pending',
+      retention: { kind: 'Required' },
+      text: renderTaskboard(openTasks, agentId),
+    });
+  }
+
   // 游标里的待办（如果存在）
   const cursor = await loadCursor(root, conversationId, agentId).catch(() => null);
   if (cursor && cursor.pendingSet.length > 0) {
@@ -366,4 +384,67 @@ export async function collectSegments(
   }
 
   return segments;
+}
+
+/**
+ * 读出这个 agent 能看到的需求：还没满、还没做完、且它在候选里（或没指定候选）。
+ *
+ * **过滤掉已满的**——否则满板会挤占窗口，而它根本接不了。
+ */
+async function loadOpenTasks(root: string, agentId: string): Promise<TaskAggregate[]> {
+  const all = await aggregateBoard(boardPathOf(root));
+  return all.filter((t) => {
+    if (t.state === 'completed' || t.state === 'stalled') return false;
+    if (t.remaining <= 0) return false;
+    // 指定了候选：只给候选；没指定：都能看到
+    if (t.candidates.length > 0 && !t.candidates.includes(agentId)) return false;
+    // 已经接了的不用再提示
+    if (t.accepted.includes(agentId)) return false;
+    return true;
+  });
+}
+
+/**
+ * 把任务渲染成一段可读文本。
+ *
+ * **只给"接不接"需要的信息**：标题、模式、空位、验收标准。
+ * 不给完整描述——那是接之后才需要读的（按需读，反模式 #8）。
+ */
+function renderTaskboard(tasks: readonly TaskAggregate[], agentId: string): string {
+  const lines = [
+    '任务板上有这些还没人接的活。',
+    '',
+    '**板的用途是让所有人知道谁在做**——它不是待办清单，是共享状态。',
+    '所以「做完了但没在板上认领」这种情况下，别人看到的是一个没人接的活：',
+    '可能有人重复做一遍，也可能人以为没人管而自己去接手。',
+    '',
+    'claim 需要带 expectedRevision（就是下面每个任务标的 revision），',
+    '这是为了防止你基于过时信息做决定——如果那时被别人改了，claim 会被拒，',
+    '你应该重读任务再决定。',
+    '',
+    '不想接就 decline，并给出具体原因。原因会聚合：如果所有人都拒绝，',
+    '人能看到「大家拒绝的理由是同一个」，那通常说明派活的人没写清楚，',
+    '而不是所有 agent 都有问题。',
+    '',
+    '**硬接比不接更糟**：做坏之后要返工，而且人以为你接了。',
+    '',
+  ];
+  for (const t of tasks) {
+    const modeLabel =
+      t.mode === 'solo'
+        ? '单接（只有一个人做）'
+        : t.mode === 'coop'
+          ? '协作（多人各做一片）'
+          : '竞争（多人各做一份，最后选最好的）';
+    lines.push(`· ${t.taskId}：${t.subject}`);
+    lines.push(`  ${modeLabel}，还有 ${t.remaining} 个空位，revision=${t.revision}`);
+    if (t.declined.length > 0) {
+      lines.push(
+        `  已有 ${t.declined.length} 人拒绝：${t.declined.map((d) => `${d.agentId}（${d.reason}）`).join('、')}`,
+      );
+    }
+    lines.push('');
+  }
+  void agentId;
+  return lines.join('\n');
 }

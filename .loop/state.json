@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 19,
+  "iteration": 20,
   "currentTask": null,
   "completed": [
     "patch",
@@ -19,7 +19,8 @@
     "workspace",
     "auth",
     "frontend",
-    "activity"
+    "activity",
+    "taskboard"
   ],
   "history": [
     {
@@ -281,6 +282,19 @@
       "accept": "node --test local/dist/test/agent-activity.test.js (25/25)",
       "acceptExit": 0,
       "approach": "GET /api/v1/agents/activity + /api/v1/agents/:id/wakes；前端 AgentActivityPanel 每 3 秒刷新"
+    },
+    {
+      "n": 20,
+      "task": "taskboard",
+      "title": "任务板接入：四种参与方式",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按体系 §4.4 + 运行时 §4.6 接任务板。新增 agent-taskboard.ts：权限视图（按板上真实 revision）、动作翻译（每条独立成败）、聚合状态（active/stalled/pending 三态必须区分）。补 ClaimOptions.expectedRevision 实现 CAS 并放在容量检查之前。defaultAcceptance 从空 criteria 改成实质判据（§4.5 要求）。任务板注入装配为 Required 段。49 个任务板测试全过，并发压测 20 次 0 失败。两种破坏验证：去掉 CAS→3 条挂；stalled 判定退化→1 条挂。",
+      "testsBefore": 367,
+      "testsAfter": 395,
+      "accept": "node --test local/dist/test/agent-taskboard.test.js (27/27) + taskboard.test.js (22/22)",
+      "acceptExit": 0,
+      "approach": "worker 接 boardPath，permissions 按板重算，applyTaskActions 逐条执行；装配注入未满的任务"
     }
   ],
   "blocked": [],
@@ -288,10 +302,18 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "任务板接入：多 agent 认领/竞争（canWriteTasks 一直是 false，最核心的产品能力还没接）",
+  "next": "把 claim/decline 做成工具（而不是动作），验证模型是否会主动调",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
     "resolved": "S1 已通过"
-  }
+  },
+  "knownGaps": [
+    {
+      "what": "agent 自主 claim（认领）不可靠",
+      "evidence": "同一任务下，agent 用 list/grep 把活干完了，但任务仍是 pending，recentTaskOps 为空，messagesSpoken 0。已用 debug 打印确认任务板段和 claim 动作都在 prompt 里。改了两轮装配文本仍未触发。",
+      "decision": "停止改提示词（文档 §7 反模式 #4/#5 反对用提示词拧行为）。API 层四种参与方式已用 49 个测试验证；模型自主认领需另找架构手段。",
+      "next": "考虑把 claim/decline 做成工具而不是动作——工具是模型更熟悉、更常调用的形态。"
+    }
+  ]
 }

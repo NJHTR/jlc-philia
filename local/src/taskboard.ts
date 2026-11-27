@@ -88,6 +88,13 @@ export interface CreateTaskInput {
 export interface ClaimOptions {
   /** 租约时长，默认 5 分钟。 */
   leaseMs?: number;
+  /**
+   * 期望的任务 revision。给了就做 CAS：板上 revision 不等于它就拒绝（CONFLICT）。
+   *
+   * 〔为什么必须有〕agent 是"先看到任务、再决定认领"的。它看到的是 revision=3；
+   * 若期间别人改成了 4，它基于旧信息做的决定就该作废，而不是覆盖别人的改动（体系 §4.2）。
+   */
+  expectedRevision?: number;
   /** coop 时声明自己要哪一片。 */
   share?: string;
   /** 注入"当前时间"，便于测试租约过期。 */
@@ -220,8 +227,19 @@ function isStalled(task: Task): boolean {
 
 // ── 操作 ────────────────────────────────────────────
 
+/**
+ * 默认验收标准。
+ *
+ * **空 criteria 是错的**（体系 §4.5："委派必须带验收标准，且委派者负责验收"）。
+ * 没有验收标准的任务，接的人不知道做到什么算完，判的人也判不出来——
+ * 这正是协作实验里"交了就不管"的成因。
+ */
 export function defaultAcceptance(): Acceptance {
-  return { kind: 'auto', criteria: '', judgeId: null };
+  return {
+    kind: 'auto',
+    criteria: '产出可被复核：改动有提交或补丁，验收者能按描述复现',
+    judgeId: null,
+  };
 }
 
 export async function createTask(boardPath: string, input: CreateTaskInput): Promise<Task> {
@@ -236,6 +254,17 @@ export async function createTask(boardPath: string, input: CreateTaskInput): Pro
       throw new Error('solo 模式的 capacity 必须是 1');
     }
 
+    const acceptance: Acceptance = {
+      kind: input.acceptance?.kind ?? 'auto',
+      criteria: input.acceptance?.criteria ?? defaultAcceptance().criteria,
+      judgeId: input.acceptance?.judgeId ?? null,
+    };
+    // 验收标准必须有实质内容（体系 §4.5："委派必须带验收标准"）。
+    // 空串不是"无所谓"，是"没写清楚"——那样接的人不知道做到什么算完。
+    if (acceptance.criteria.trim() === '') {
+      throw new Error('任务必须有验收标准（acceptance.criteria）——空标准等于没有标准');
+    }
+
     const task: Task = {
       id: input.id,
       revision: 1,
@@ -246,7 +275,7 @@ export async function createTask(boardPath: string, input: CreateTaskInput): Pro
       capacity,
       participants: [],
       declines: [],
-      acceptance: { ...defaultAcceptance(), ...input.acceptance },
+      acceptance,
       blockedBy: input.blockedBy ?? [],
       writeScopes: input.writeScopes ?? [],
       candidates: input.candidates ?? [],
@@ -268,6 +297,17 @@ export async function claim(
   return transact(boardPath, (board) => {
     const task = requireTask(board, taskId);
     assertNotBlocked(board, task);
+
+    // CAS：agent 基于 revision=3 做的决定，不能在板上已经变成 4 时生效。
+    // **必须在容量检查之前**——否则"已满"会掩盖"你已经过时了"，
+    // 而这两件事对 agent 的下一步动作含义完全不同：
+    // 过时 → 重读任务再决定；已满 → 换别的任务。
+    if (options.expectedRevision !== undefined && task.revision !== options.expectedRevision) {
+      throw new TaskBoardError(
+        'CONFLICT',
+        `任务已变更：期望 revision=${options.expectedRevision}，实际 ${task.revision}`,
+      );
+    }
 
     if (task.status === 'completed') {
       throw new TaskBoardError('CONFLICT', `任务已完成: ${taskId}`);

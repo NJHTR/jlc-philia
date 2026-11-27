@@ -28,6 +28,7 @@ import { decide } from './decide.js';
 import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
 import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
+import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
   name: string;
@@ -81,6 +82,11 @@ export interface AgentWorkerOptions {
   maxToolSteps?: number;
   /** 内核强制的单轮总超时。默认 60s。 */
   turnTimeoutMs?: number;
+  /**
+   * 任务板路径。给了就打开任务板写入权限（claim/release/complete/decline），
+   * 并按板上的 revision 做 CAS。
+   */
+  boardPath?: string;
   /** 工具执行的审批通道是否可用；false 时 ask → deny。 */
   approvalAvailable?: boolean;
   now?: () => number;
@@ -125,6 +131,8 @@ export class AgentWorker {
   private turnSignal = new AbortController().signal;
   /** 本轮的工具步骤（进 trace 用）。 */
   private toolSteps: ToolLoopStep[] = [];
+  /** 本轮的任务板动作结果。 */
+  private taskOpResults: TaskOpResult[] = [];
 
   private recordToolStep(step: ToolLoopStep): void {
     this.toolSteps.push(step);
@@ -210,17 +218,32 @@ export class AgentWorker {
           return this.options.drivers(conversationId).appendMessages(segments);
         },
         applyTaskOps: async (ops) => {
-          const conversationId = this.currentConversationId;
-          if (conversationId === '') throw new Error('worker 没有当前会话');
-          return this.options.drivers(conversationId).applyTaskOps(ops);
+          if (this.options.boardPath === undefined) {
+            // 没配任务板：交给会话驱动（它可能什么都不做）
+            const conversationId = this.currentConversationId;
+            if (conversationId === '') return;
+            return this.options.drivers(conversationId).applyTaskOps(ops);
+          }
+          // 有任务板：真正写进去。每条动作独立成败，
+          // 一个 claim 失败不该让同一轮的 decline 也不执行。
+          this.taskOpResults = await applyTaskActions(
+            this.options.boardPath,
+            this.agentId,
+            ops,
+          );
         },
       },
       permissions: async () => {
         const conversationId = this.currentConversationId;
-        if (conversationId === '') {
-          return { isConversationMember: false, canWriteTasks: false, reachableAgents: [] };
-        }
-        return this.options.permissions(conversationId);
+        const base =
+          conversationId === ''
+            ? { isConversationMember: false, canWriteTasks: false, reachableAgents: [] as string[] }
+            : await Promise.resolve(this.options.permissions(conversationId));
+
+        // 有任务板就按板上的真实 revision 算权限——
+        // 用旧 revision 做 CAS 会失败，而那正是 CAS 的意义。
+        if (this.options.boardPath === undefined) return base;
+        return permissionsFromBoard(this.options.boardPath, this.agentId, base);
       },
       ...(this.options.now === undefined ? {} : { now: this.options.now }),
     });
@@ -321,6 +344,7 @@ export class AgentWorker {
     // 每轮独立的取消信号与工具轨迹
     this.turnSignal = new AbortController().signal;
     this.toolSteps = [];
+    this.taskOpResults = [];
     try {
       // 直接把唤醒交给 step：它负责 beginTurn → … → endTurn。
       // 不再塞回队列再取——那会多一次往返，且容易漏标记。
@@ -386,6 +410,11 @@ export class AgentWorker {
       pending: this.queue.diagnostics(this.agentId).pendingDepth,
       wakeLogSize: this.log.list({ agentId: this.agentId }).length,
     };
+  }
+
+  /** 最近一轮的任务板动作结果（供界面/诊断读取）。 */
+  recentTaskOps(): TaskOpResult[] {
+    return [...this.taskOpResults];
   }
 
   /** 最近一轮的工具调用轨迹（供界面/诊断读取）。 */

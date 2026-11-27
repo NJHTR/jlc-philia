@@ -33,3 +33,4 @@ export * from './tool-loop.js';
 export * from './agent-workspace.js';
 export * from './auth.js';
 export * from './agent-activity.js';
+export * from './agent-taskboard.js';

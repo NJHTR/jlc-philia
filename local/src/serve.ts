@@ -32,6 +32,8 @@ import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
 import { toActivityView, toWakeViews } from './agent-activity.js';
 import { readWakeTraces } from './agent-state.js';
+import { aggregateBoard, boardPathOf, stalledTasks } from './agent-taskboard.js';
+import { createTask, defaultAcceptance } from './taskboard.js';
 import { listWorkspaces } from './workspace.js';
 
 export interface ServeOptions {
@@ -258,6 +260,57 @@ async function handle(
   // GET /api/v1/chat/conversations
   if (method === 'GET' && path === '/api/v1/chat/conversations') {
     writeJson(res, 200, await listConversations(root, self));
+    return;
+  }
+
+  // GET /api/v1/tasks —— 任务板聚合视图（四种参与方式的状态）
+  if (method === 'GET' && path === '/api/v1/tasks') {
+    const board = boardPathOf(root);
+    try {
+      const tasks = await aggregateBoard(board);
+      writeJson(res, 200, { tasks, stalled: stalledTasks(tasks).map((t) => t.taskId) });
+    } catch {
+      // 还没有板：返回空，不是错误
+      writeJson(res, 200, { tasks: [], stalled: [] });
+    }
+    return;
+  }
+
+  // POST /api/v1/tasks —— 建任务
+  if (method === 'POST' && path === '/api/v1/tasks') {
+    const body = await readJsonBody(req);
+    const subject = typeof body['subject'] === 'string' ? body['subject'].trim() : '';
+    if (subject === '') {
+      writeJson(res, 400, { code: 'INVALID_TASK', message: 'subject 不能为空' });
+      return;
+    }
+    const modeRaw = body['mode'];
+    const mode = modeRaw === 'coop' || modeRaw === 'compete' ? modeRaw : 'solo';
+    const capacityRaw = body['capacity'];
+    const capacity =
+      typeof capacityRaw === 'number' && Number.isInteger(capacityRaw) && capacityRaw > 0
+        ? capacityRaw
+        : mode === 'solo'
+          ? 1
+          : 2;
+    const candidatesRaw = body['candidates'];
+    const candidates = Array.isArray(candidatesRaw)
+      ? candidatesRaw.filter((x): x is string => typeof x === 'string')
+      : [];
+
+    const task = await createTask(boardPathOf(root), {
+      id: typeof body['id'] === 'string' ? body['id'] : `task-${Date.now()}`,
+      subject,
+      description: typeof body['description'] === 'string' ? body['description'] : '',
+      mode,
+      capacity,
+      candidates,
+      acceptance:
+        typeof body['criteria'] === 'string' && body['criteria'].trim() !== ''
+          ? { kind: 'auto', criteria: body['criteria'], judgeId: null }
+          : defaultAcceptance(),
+    });
+    writeJson(res, 201, task);
     return;
   }
 

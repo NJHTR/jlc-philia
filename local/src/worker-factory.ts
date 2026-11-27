@@ -18,6 +18,7 @@ import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type Wor
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
 import { appendToMirror, collectSegments, lastSeqOf } from './agent-chat.js';
+import { boardPathOf } from './agent-taskboard.js';
 import type { TurnDrivers } from './turn.js';
 
 export interface BuildWorkerOptions {
@@ -96,8 +97,8 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     drivers,
     permissions: () => ({
       isConversationMember: true,
-      // 只说话，不动任务板——先让人看到"它会回应"，再谈它去抢任务
-      canWriteTasks: false,
+      // 任务板写入由 agent-taskboard 按板上真实 revision 覆写（见 worker.ts）
+      canWriteTasks: true,
       reachableAgents: [],
     }),
     // 模型配置来自这个 agent 自己的 config，而不是全局常量。
@@ -112,6 +113,8 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     stateRoot: root,
     tools,
     workspaceRoot,
+    // 任务板：让它能真的接活 / 拒活
+    boardPath: boardPathOf(root),
     ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
   });
 }

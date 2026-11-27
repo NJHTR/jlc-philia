@@ -307,7 +307,7 @@ export interface ListArgs {
 
 export interface ListOutput {
   path: string;
-  entries: Array<{ name: string; kind: 'file' | 'dir'; size: number | null }>;
+  entries: Array<{ name: string; kind: 'file' | 'dir'; size?: number }>;
   truncated: boolean;
 }
 
@@ -380,11 +380,13 @@ export function listTool(): ToolDefinition<ListArgs, ListOutput> {
           if (SKIP_DIRS.has(entry.name)) continue;
           const name = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
           if (entry.isDirectory()) {
-            entries.push({ name, kind: 'dir', size: null });
+            // 目录没有 size —— 省略字段，不要塞 null。
+            // schema 里 size 是可选整数字段，塞 null 会让输出校验失败（output_invalid）。
+            entries.push({ name, kind: 'dir' });
             if (args.recursive === true) await walk(join(current, entry.name), name, depth + 1);
           } else if (entry.isFile()) {
             const s = await stat(join(current, entry.name)).catch(() => null);
-            entries.push({ name, kind: 'file', size: s?.size ?? null });
+            entries.push(s === null ? { name, kind: 'file' } : { name, kind: 'file', size: s.size });
           }
         }
       };
