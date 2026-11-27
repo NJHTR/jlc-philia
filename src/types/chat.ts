@@ -59,6 +59,27 @@ export interface ChatMessage {
   reasoning?: string | null;
 }
 
+/** 工具结果的可展开详情。按类型渲染，不是一段 JSON。 */
+export type ToolDetail =
+  | {
+      kind: 'matches';
+      total: number;
+      files: number;
+      scannedFiles: number;
+      items: Array<{ path: string; line: number; text: string }>;
+      truncated: boolean;
+    }
+  | {
+      kind: 'lines';
+      path: string;
+      offset: number;
+      totalLines: number;
+      lines: string[];
+      hasMore: boolean;
+    }
+  | { kind: 'entries'; items: Array<{ name: string; kind: string }>; truncated: boolean }
+  | { kind: 'text'; text: string };
+
 /** L2 步骤 + L3 证据指针（与服务端 TraceStepView 同形）。 */
 export interface TraceStep {
   step: number;
@@ -72,8 +93,8 @@ export interface TraceStep {
     ok: boolean;
     code?: string;
     digest: string;
-    /** 可展开的详情（截断）。默认折叠，点开看具体内容。 */
-    detail?: string;
+    /** 可展开的详情——结构化，按类型渲染。 */
+    detail?: ToolDetail;
     truncated?: boolean;
     durationMs: number;
   }>;

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 33,
+  "iteration": 34,
   "currentTask": null,
   "completed": [
     "patch",
@@ -470,6 +470,19 @@
       "accept": "vue-tsc 0 + vite build + 接口实测 detail 存在",
       "acceptExit": 0,
       "approach": "detail 截断 1200 字符；摘要点击仍是文字不加背景；详情用等宽字+左竖线"
+    },
+    {
+      "n": 34,
+      "task": "structured-detail",
+      "title": "工具详情结构化渲染（不再摊 JSON）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户贴界面指出展开是原始 JSON、且 1200 字符截断丢了信息。根因：上轮直接把 result.content 截断当 detail。改为 ToolDetail 判别联合（matches/lines/entries/text），服务端按工具输出形状构建，前端按类型渲染成「6 条命中 · 1 个文件 · 扫了 35 个文件」+ 行号明细。上限从字符数改为条数（命中60/行120/条目60/文本2000），保证每条完整。实测 grep detail.kind=matches，聚合数据与明细都对。顺带记录：模型把 speak 动作当工具调过一次。",
+      "testsBefore": 447,
+      "testsAfter": 447,
+      "accept": "接口实测 detail.kind=matches 且聚合/明细正确",
+      "acceptExit": 0,
+      "approach": "ToolDetail 判别联合；按条数而非字符截断；前端分类渲染"
     }
   ],
   "blocked": [],
@@ -477,7 +490,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收头像/彩色字/展开交互",
+  "next": "处理 speak 被当工具调的问题（动作 vs 工具两套形态混淆）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

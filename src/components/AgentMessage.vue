@@ -226,7 +226,57 @@ function toggleReasoning(): void {
                 {{ tool.digest }}<span class="tool-more">{{ expandedTools.has(step.step + '-' + ti) ? ' 收起' : ' 展开' }}</span>
               </button>
               <span v-else class="tool-digest">{{ tool.digest }}</span>
-              <pre v-if="tool.detail && expandedTools.has(step.step + '-' + ti)" class="tool-detail">{{ tool.detail }}</pre>
+
+              <!-- 展开的详情：按类型渲染成可读的样子，不摊 JSON -->
+              <div
+                v-if="tool.detail && expandedTools.has(step.step + '-' + ti)"
+                class="tool-detail"
+              >
+                <!-- grep：按文件分组，显示 行号 + 命中文本 -->
+                <template v-if="tool.detail.kind === 'matches'">
+                  <div class="detail-head">
+                    {{ tool.detail.total }} 条命中 · 涉及 {{ tool.detail.files }} 个文件 · 扫了 {{ tool.detail.scannedFiles }} 个文件
+                  </div>
+                  <ul class="detail-matches">
+                    <li v-for="(m, mi) in tool.detail.items" :key="mi" class="detail-match">
+                      <span class="m-loc">{{ m.path }}:{{ m.line }}</span>
+                      <span class="m-text">{{ m.text }}</span>
+                    </li>
+                  </ul>
+                  <div v-if="tool.detail.truncated" class="detail-more">
+                    还有 {{ tool.detail.total - tool.detail.items.length }} 条未显示
+                  </div>
+                </template>
+
+                <!-- read_file：带行号 -->
+                <template v-else-if="tool.detail.kind === 'lines'">
+                  <div class="detail-head">
+                    {{ tool.detail.path }} · 第 {{ tool.detail.offset }}-{{ tool.detail.offset + tool.detail.lines.length - 1 }} 行 / 共 {{ tool.detail.totalLines }} 行
+                  </div>
+                  <ol class="detail-lines">
+                    <li v-for="(line, li) in tool.detail.lines" :key="li" class="detail-line">
+                      <span class="l-no">{{ tool.detail.offset + li }}</span>
+                      <span class="l-text">{{ line }}</span>
+                    </li>
+                  </ol>
+                  <div v-if="tool.detail.hasMore" class="detail-more">文件还有更多行</div>
+                </template>
+
+                <!-- list：条目 -->
+                <template v-else-if="tool.detail.kind === 'entries'">
+                  <div class="detail-head">{{ tool.detail.items.length }} 个条目</div>
+                  <ul class="detail-entries">
+                    <li v-for="(e, ei) in tool.detail.items" :key="ei" class="detail-entry">
+                      <span class="e-kind">{{ e.kind === 'dir' ? '▸' : '·' }}</span>
+                      <span class="e-name">{{ e.name }}</span>
+                    </li>
+                  </ul>
+                  <div v-if="tool.detail.truncated" class="detail-more">列表已截断</div>
+                </template>
+
+                <!-- 兜底：纯文本 -->
+                <pre v-else class="detail-text">{{ tool.detail.text }}</pre>
+              </div>
             </li>
           </ul>
           <p v-if="step.error" class="trace-error">{{ step.error }}</p>
@@ -472,23 +522,82 @@ function toggleReasoning(): void {
 .tool-more {
   color: #2f6f9f;
 }
-/* 展开后的详情：等宽字体 + 左侧竖线，和工具轨迹同一套视觉语言。
-   限高并允许滚动——这是"查看证据"，二次滚动是可接受的。 */
+/* 展开后的详情。
+   不是一段 JSON，而是**按类型渲染的证据**：
+     grep      → 行号 + 命中文本
+     read_file → 带行号的代码
+     list      → 条目清单
+   限高可滚：这是"核对证据"，二次滚动可接受。 */
 .tool-detail {
   width: 100%;
-  max-height: 220px;
+  max-height: 260px;
   overflow: auto;
   overscroll-behavior: contain;
   margin: 4px 0 6px;
   padding: 6px 0 6px 12px;
   border-left: 1px solid rgba(60, 68, 80, 0.12);
-  font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: 11px;
   line-height: 1.6;
   color: #5a6470;
+  scrollbar-width: thin;
+}
+/* 详情头：把"多少条、几个文件"这类**聚合事实**显眼放出来，
+   因为摘要里那句话人一眼要能对上。 */
+.detail-head {
+  font-size: 11px;
+  color: #3c4450;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.detail-matches,
+.detail-entries,
+.detail-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.detail-match,
+.detail-line,
+.detail-entry {
+  display: flex;
+  gap: 8px;
+  padding: 1px 0;
+}
+/* 位置用等宽字体，文本用正文字体——一眼分清"在哪"和"是什么" */
+.m-loc,
+.l-no {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: #8a94a0;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+.l-no {
+  min-width: 32px;
+  text-align: right;
+}
+.m-text,
+.l-text {
+  color: #3c4450;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
+}
+.e-kind {
+  color: #8a94a0;
+  flex: 0 0 auto;
+}
+.e-name {
+  color: #3c4450;
+}
+.detail-more {
+  margin-top: 4px;
+  font-size: 10px;
+  color: #8a5a00;
+}
+.detail-text {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .trace-error {
   width: 100%;

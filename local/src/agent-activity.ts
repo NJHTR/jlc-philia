@@ -46,6 +46,32 @@ export interface TraceStepView {
   error?: string;
 }
 
+/** 工具结果的可展开详情。按类型渲染，而不是丢一段 JSON 给人。 */
+export type ToolDetail =
+  | {
+      kind: 'matches';
+      /** 总命中数（可能大于 items.length，见 truncated）。 */
+      total: number;
+      files: number;
+      scannedFiles: number;
+      items: Array<{ path: string; line: number; text: string }>;
+      truncated: boolean;
+    }
+  | {
+      kind: 'lines';
+      path: string;
+      offset: number;
+      totalLines: number;
+      lines: string[];
+      hasMore: boolean;
+    }
+  | {
+      kind: 'entries';
+      items: Array<{ name: string; kind: string }>;
+      truncated: boolean;
+    }
+  | { kind: 'text'; text: string };
+
 export interface ToolCallView {
   name: string;
   /** 参数摘要——只给**有意义的字段**，不 dump 整个 JSON。 */
@@ -56,15 +82,14 @@ export interface ToolCallView {
   /** L3 证据：结果摘要（不是全文）。 */
   digest: string;
   /**
-   * 可展开的详情（截断）。
+   * 可展开的详情——**结构化**，不是原始 JSON 字符串。
    *
-   * **为什么需要**：摘要只给"6 条命中，涉及 3 个文件"——
-   * 人想核对时得能展开看具体是哪几行。codex / Claude Code / DSH
-   * 都是这么做的：默认折叠摘要，点开看内容。
-   *
-   * 上限 1200 字符：够看清几条命中，又不至于把消息日志撑大。
+   * 〔为什么不用字符串〕第一版直接把 `result.content`（JSON 文本）
+   * 存进来，展开后看到的是一串 `{"pattern":...,"matches":[...]}`。
+   * 人能读的是"哪一行有什么"，不是 JSON。所以这里按工具类型给出结构，
+   * 由前端渲染成可读的样子。
    */
-  detail?: string;
+  detail?: ToolDetail;
   /** 结果被截断了吗。 */
   truncated?: boolean;
   /** 耗时。 */
@@ -155,9 +180,8 @@ export function toStepView(step: ToolLoopStep): TraceStepView {
         digest: digestToolResult(name, result.value, result.content),
         durationMs: result.durationMs,
       };
-      // 详情只在有实际内容时带——成功但空结果不需要展开
-      const detail = result.content.length > 0 ? result.content.slice(0, 1200) : '';
-      if (detail !== '' && detail !== tool.digest) tool.detail = detail;
+      const detail = buildDetail(name, result.value, result.content);
+      if (detail !== undefined) tool.detail = detail;
       if (!result.ok && result.code !== null) tool.code = result.code;
       if (result.truncated) tool.truncated = true;
       return tool;
@@ -278,4 +302,84 @@ export function toWakeViews(
     decision: t.decision,
     ...(t.skippedReason === undefined ? {} : { skippedReason: t.skippedReason }),
   }));
+}
+
+// ── 结构化详情 ──────────────────────────────────────
+//
+// 每个上限都是"够核对"而不是"够全量":
+//   命中 60 条 / 行 120 行 / 条目 60 个 / 纯文本 2000 字符
+// 超出就标记 truncated，前端显示"还有 N 条未显示"。
+// 〔为什么〕人核对时看的是"有没有这几行"，不是"把 200 条全读完"。
+
+const MAX_MATCHES = 60;
+const MAX_LINES = 120;
+const MAX_ENTRIES = 60;
+const MAX_TEXT = 2000;
+
+/**
+ * 从工具的规范化返回值里提取可展开的结构。
+ *
+ * **只在认得这个工具的输出形状时给结构**——认不出就走纯文本兜底。
+ * 这样新增工具不用改这里也能展开。
+ */
+export function buildDetail(
+  name: string,
+  value: unknown,
+  content: string,
+): ToolDetail | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const v = value as Record<string, unknown>;
+
+  // grep → 命中明细
+  if (Array.isArray(v['matches'])) {
+    const all = v['matches'] as Array<{ path?: unknown; line?: unknown; text?: unknown }>;
+    const items = all.slice(0, MAX_MATCHES).map((m) => ({
+      path: String(m.path ?? ''),
+      line: typeof m.line === 'number' ? m.line : 0,
+      text: String(m.text ?? ''),
+    }));
+    return {
+      kind: 'matches',
+      total: all.length,
+      files: new Set(all.map((m) => String(m.path ?? ''))).size,
+      scannedFiles: typeof v['scannedFiles'] === 'number' ? v['scannedFiles'] : 0,
+      items,
+      truncated: all.length > MAX_MATCHES,
+    };
+  }
+
+  // read_file → 带行号的行
+  if (typeof v['path'] === 'string' && Array.isArray(v['lines'])) {
+    const all = v['lines'] as unknown[];
+    return {
+      kind: 'lines',
+      path: v['path'],
+      offset: typeof v['offset'] === 'number' ? v['offset'] : 1,
+      totalLines: typeof v['totalLines'] === 'number' ? v['totalLines'] : all.length,
+      lines: all.slice(0, MAX_LINES).map((l) => String(l)),
+      hasMore: all.length > MAX_LINES || v['hasMore'] === true,
+    };
+  }
+
+  // list → 条目
+  if (Array.isArray(v['entries'])) {
+    const all = v['entries'] as Array<{ name?: unknown; kind?: unknown }>;
+    return {
+      kind: 'entries',
+      items: all.slice(0, MAX_ENTRIES).map((e) => ({
+        name: String(e.name ?? ''),
+        kind: String(e.kind ?? ''),
+      })),
+      truncated: all.length > MAX_ENTRIES || v['truncated'] === true,
+    };
+  }
+
+  // 兜底：认不出形状就给文本，但**只在内容不是 JSON 时**——
+  // 认不出形状的 JSON 直接摊给人看没意义。
+  if (content !== '' && !content.trimStart().startsWith('{') && !content.trimStart().startsWith('[')) {
+    return { kind: 'text', text: content.slice(0, MAX_TEXT) };
+  }
+
+  void name;
+  return undefined;
 }
