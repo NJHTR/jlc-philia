@@ -1,6 +1,6 @@
 {
-  "goal": "G1–G4 最小可用：唤醒→说话、任务板抢占、补丁写入、上下文不溢出",
-  "iteration": 6,
+  "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
+  "iteration": 7,
   "currentTask": null,
   "completed": [
     "patch",
@@ -8,7 +8,8 @@
     "R2",
     "R1",
     "R3",
-    "G"
+    "G",
+    "runtime"
   ],
   "history": [
     {
@@ -88,6 +89,19 @@
       "accept": "node --test local/dist/test/integration.test.js",
       "acceptExit": 0,
       "approach": "不调真实模型，决策用桩；G1 消息→唤醒→装配→turn→说话；G2 20路并发认领只有1个赢家；G3 补丁改真实文件并写出 diff；G4 小窗口下 Required 必在与预算不破"
+    },
+    {
+      "n": 7,
+      "task": "runtime",
+      "title": "运行时主循环：把 5 个模块串起来",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第一次跑测试挂一条，是我测试的桩写错（decide 每次都塞唤醒）。三次破坏验证：装配失败仍跑 turn→1 条挂；不调用 endTurn→4 条挂；WATCH 不写留痕→2 条挂。",
+      "testsBefore": 181,
+      "testsAfter": 195,
+      "accept": "node --test local/dist/test/runtime.test.js",
+      "acceptExit": 0,
+      "approach": "step = 取唤醒→beginTurn→装配（失败不跑turn但留痕）→决策（抛错记WATCH）→runTurn→留痕→endTurn；drain 带 maxSteps 防打转"
     }
   ],
   "blocked": [],
@@ -95,6 +109,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "目标达成：G1–G4 全部通过（181 tests / 180 pass / 0 fail）。停止。",
-  "goalAchieved": true
+  "next": "模型接入：OpenAI 兼容 client + 结构化决策",
+  "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }
