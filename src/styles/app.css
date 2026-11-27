@@ -734,3 +734,69 @@
     animation: none;
   }
 }
+
+/* ── 滚动条：默认隐藏，滚动/悬停时浮现 ──────────────────
+   要点：**宽度恒为 8px，只改颜色**。
+   如果用 width:0 -> width:8px 切换，每滚一次页面就会横向抖一下。 */
+.messages::-webkit-scrollbar,
+.think-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.messages::-webkit-scrollbar-track,
+.think-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.messages::-webkit-scrollbar-thumb,
+.think-body::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+  transition: background 240ms ease;
+}
+/* 只在"有交互"时把滑块显形 */
+.messages.is-scrolling::-webkit-scrollbar-thumb,
+.messages:hover::-webkit-scrollbar-thumb,
+.think-body.is-scrolling::-webkit-scrollbar-thumb,
+.think-body:hover::-webkit-scrollbar-thumb {
+  background: rgba(60, 68, 80, 0.22);
+}
+.messages.is-scrolling::-webkit-scrollbar-thumb:hover,
+.think-body.is-scrolling::-webkit-scrollbar-thumb:hover {
+  background: rgba(60, 68, 80, 0.34);
+}
+/* Firefox 走标准属性，不支持 hover 切换，用 thin + 自动色 */
+.messages,
+.think-body {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.messages.is-scrolling,
+.messages:hover,
+.think-body.is-scrolling,
+.think-body:hover {
+  scrollbar-color: rgba(60, 68, 80, 0.22) transparent;
+}
+
+/* ── 消息抬头：昵称 + 细线 + 正文 ─────────────────────
+   细线的作用是把"谁说的"和"说了什么"分开，
+   不加线时昵称和正文黏在一起，群聊里很难扫读。 */
+.msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.msg-sender {
+  font-size: 11px;
+  font-weight: 600;
+  color: #5d7285;
+  flex: 0 0 auto;
+}
+/* 浅浅的短线：占满剩余宽度，1px 发丝线 */
+.msg-rule {
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(to right, rgba(60, 68, 80, 0.16), rgba(60, 68, 80, 0.02));
+  border: none;
+  margin: 0;
+}

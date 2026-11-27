@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 24,
+  "iteration": 25,
   "currentTask": null,
   "completed": [
     "patch",
@@ -353,6 +353,19 @@
       "accept": "node --test local/dist/test/broadcast.test.js (11/11) + 真 SSE 端到端",
       "acceptExit": 0,
       "approach": "SSE + Broadcaster；前端 fetch 流解析；消息级轨迹折叠"
+    },
+    {
+      "n": 25,
+      "task": "ui-polish",
+      "title": "滚动条自动隐藏 + 消息抬头细线 + 幽灵气泡去重",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户三点要求：① 滚动条很久不动自动隐藏、动才显示 ② 昵称与正文之间加一条浅浅的短线（自己的消息也要）③ 消息重复问题。滚动条做法：宽度恒 8px 只改滑块颜色，避免 width:0→8px 切换造成横向抖动；用计时器 900ms 后移除 .is-scrolling（滚动结束没有事件）。抬头：.msg-head 里昵称 + 1px 渐变发丝线，agent 与自己消息都加。重复：加了幽灵气泡去重兜底——若最新落盘消息内容覆盖 ghost 内容，就清掉 ghost（turn_end 可能因断线丢失）。",
+      "testsBefore": 444,
+      "testsAfter": 444,
+      "accept": "npx vue-tsc -b (0 错误) + npx vite build + 落盘消息无重复",
+      "acceptExit": 0,
+      "approach": "滚动条只改颜色不改宽度；抬头用 flex + 渐变 hairline；ghost 去重按内容前缀匹配"
     }
   ],
   "blocked": [],
@@ -360,7 +373,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "真实浏览器验收：滚动/流式/无闪烁 三项都要亲眼确认",
+  "next": "真实浏览器验收滚动条手感与细线视觉；以及流式在页面上的观感",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

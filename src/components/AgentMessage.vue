@@ -100,6 +100,11 @@ void finalReasoning;
 
 <template>
   <div class="bubble agent-bubble" :class="{ streaming }">
+    <!-- 抬头：谁说的 / 细线 / 说了什么。线把两者分开，群聊里更好扫读。 -->
+    <div class="msg-head">
+      <span class="msg-sender">{{ message.senderName }}</span>
+      <hr class="msg-rule" />
+    </div>
     <!-- 思考：生成中可见，之后折叠成一行 -->
     <div v-if="hasReasoning" class="think-block" :class="{ open: reasoningOpen }">
       <button

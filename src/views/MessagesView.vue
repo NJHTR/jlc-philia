@@ -47,6 +47,25 @@ const atBottom = ref(true);
 
 let unsubscribe: (() => void) | null = null;
 
+/**
+ * 滚动条显隐计时器。
+ *
+ * 滚动/悬停时加 `.is-scrolling`，停下 900ms 后移除——
+ * 这就是 macOS 那种"动才出现"的手感。用计时器而不是 CSS，
+ * 因为滚动结束没有对应的事件。
+ */
+let scrollIdleTimer = 0;
+const SCROLL_IDLE_MS = 900;
+
+function markScrolling(el: HTMLElement | null): void {
+  if (el === null) return;
+  el.classList.add('is-scrolling');
+  window.clearTimeout(scrollIdleTimer);
+  scrollIdleTimer = window.setTimeout(() => {
+    el.classList.remove('is-scrolling');
+  }, SCROLL_IDLE_MS);
+}
+
 function toggleTrace(messageId: string): void {
   const next = new Set(expandedTraces.value);
   if (next.has(messageId)) next.delete(messageId);
@@ -167,8 +186,14 @@ const BOTTOM_TOLERANCE = 48;
 function onMessageScroll(): void {
   const el = messageList.value;
   if (el === null) return;
+  markScrolling(el);
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
   atBottom.value = distance <= BOTTOM_TOLERANCE;
+}
+
+/** 鼠标移入也让滚动条露出来——不然不知道还能滚。 */
+function onMessagesEnter(): void {
+  markScrolling(messageList.value);
 }
 
 /** 接入流式。切换会话时重新订阅。 */
@@ -247,6 +272,24 @@ async function refreshDetail(): Promise<void> {
     const next = await getConversation(selectedId.value);
     const previousCount = detail.value?.messages.length ?? 0;
     detail.value = next;
+
+    // ★ 幽灵气泡去重。
+    //
+    // 流式时我们用一个临时气泡显示增量；完整消息落盘后，那条消息会出现在
+    // messages 里。如果此时 ghost 还在，用户就**看到两条一模一样的话**。
+    //
+    // 正常情况下 turn_end 会先清掉 ghost；但事件可能丢（断线、代理缓冲）。
+    // 所以这里加一道兜底：只要最新落盘的 agent 消息内容覆盖了 ghost 的内容，
+    // 就认为它已经落盘，清掉 ghost。
+    if (live.value !== null) {
+      const ghost = live.value;
+      const landed = next.messages.some(
+        (m) => m.senderId === ghost.agentId && m.content.length >= ghost.content.length &&
+          (ghost.content === '' || m.content.startsWith(ghost.content.slice(0, 32))),
+      );
+      if (landed) live.value = null;
+    }
+
     if (next.messages.length > previousCount) await scrollToBottom();
   } catch {
     // 刷新失败不打扰用户——下一次事件或轮询会补上
@@ -389,6 +432,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribe?.();
   unsubscribe = null;
+  window.clearTimeout(scrollIdleTimer);
   window.clearInterval(relativeTimeTimer);
   window.clearInterval(readStateTimer);
 });
@@ -425,7 +469,7 @@ watch(() => route.query.conversation, (value) => {
             <span>{{ detail.members.length }} 位成员</span>
           </span>
         </div>
-        <div ref="messageList" class="messages" aria-live="polite" @scroll.passive="onMessageScroll">
+        <div ref="messageList" class="messages" aria-live="polite" @scroll.passive="onMessageScroll" @mouseenter="onMessagesEnter">
           <div v-if="detailLoading" class="inline-empty">正在加载消息…</div>
           <template v-for="message in detail.messages" :key="message.id">
             <div v-if="message.system" class="system-message">{{ message.content }}</div>
@@ -433,7 +477,12 @@ watch(() => route.query.conversation, (value) => {
               <!-- agent 的消息用带过程的组件；自己的消息保持简洁 -->
               <AgentMessage v-if="!message.own" :message="message" />
               <div v-else class="bubble outgoing">
-                {{ message.content }}
+                <!-- 自己发的也带抬头：群聊里"我"也要能一眼认出来 -->
+                <div class="msg-head">
+                  <span class="msg-sender">{{ message.senderName }}</span>
+                  <hr class="msg-rule" />
+                </div>
+                <div class="msg-text">{{ message.content }}</div>
               </div>
               <div class="message-meta">
                 <button type="button" class="message-timestamp" :title="exactTimeKeys.has(`message-${message.id}`) ? '切换为相对时间' : '点击查看精确时间'" @click.stop="toggleTime(`message-${message.id}`)">{{ timeLabel(`message-${message.id}`, message.createdAt) }}</button>
