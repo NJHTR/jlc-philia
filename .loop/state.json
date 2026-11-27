@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 31,
+  "iteration": 32,
   "currentTask": null,
   "completed": [
     "patch",
@@ -444,6 +444,19 @@
       "accept": "技术: turn_end 实测落盘已存在；不点名消息实测被唤醒并回应",
       "acceptExit": 0,
       "approach": "turn_end 移到落盘后；群聊默认唤醒；测试改到新契约并写明依据章节"
+    },
+    {
+      "n": 32,
+      "task": "think-height",
+      "title": "思考展开后不定死高度",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户觉得展开高度被定死不舒服。原 max-height:128px + overflow:auto 是嵌套滚动框。改为按状态分开：生成中 min(26vh,240px)+隐藏内部滚动条+自动跟随（内容在长，结尾才重要）；展开后 max-height:none 完全展开让页面滚。试过 mask 底部渐隐但放弃——会淡掉正在写的那一行。",
+      "testsBefore": 447,
+      "testsAfter": 447,
+      "accept": "vue-tsc 0 + vite build",
+      "acceptExit": 0,
+      "approach": "两态高度策略；视口相对而非死像素；隐藏内部滚动条"
     }
   ],
   "blocked": [],
@@ -451,7 +464,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收：回复不再消失、不点名也理睬",
+  "next": "浏览器验收思考展开高度观感",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

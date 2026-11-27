@@ -27,7 +27,7 @@
  *    思考块是**过程展示**，用词是"思考"不是"推理依据"；真正的依据是
  *    工具轨迹里的指针（读了第几行、搜到了几条）。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
 
 const props = defineProps<{
@@ -105,6 +105,26 @@ watch(
   },
 );
 
+/**
+ * 生成中让思考区自动跟到底部。
+ *
+ * 〔为什么〕思考是**边写边看的**——固定高度时如果不跟着滚，
+ * 人只能看到开头，而结尾才是"它现在想到哪了"。
+ *
+ * 只用 scrollTop 赋值，不用 smooth，避免和追加内容打架。
+ */
+const thinkBody = ref<HTMLElement | null>(null);
+watch(
+  () => reasoningText.value,
+  async () => {
+    if (props.streaming !== true) return;
+    await nextTick();
+    const el = thinkBody.value;
+    if (el === null) return;
+    el.scrollTop = el.scrollHeight;
+  },
+);
+
 function toggleReasoning(): void {
   // 生成中不允许收起（否则看不到实时思考），结束后可自由切换。
   if (props.streaming === true) return;
@@ -135,7 +155,12 @@ function toggleReasoning(): void {
         </span>
         <span v-if="!streaming" class="think-toggle">{{ reasoningOpen ? '收起' : '展开' }}</span>
       </button>
-      <div v-if="reasoningOpen" class="think-body">{{ reasoningText }}</div>
+      <div
+        v-if="reasoningOpen"
+        ref="thinkBody"
+        class="think-body"
+        :class="{ 'is-live': streaming, 'is-full': !streaming }"
+      >{{ reasoningText }}</div>
     </div>
 
     <!-- 工具轨迹：夹在思考与正文之间，一条一行 -->
@@ -244,22 +269,44 @@ function toggleReasoning(): void {
   margin-left: auto;
   color: #2f6f9f;
 }
-/* 生成中的思考正文：限定高度并自动滚到底，避免把消息撑得老高。
-   纯字体区分：小一号、斜体、色浅、行高松。 */
+/* 思考正文。
+   纯字体区分：小一号、斜体、色浅、行高松。
+   左侧 1px 极淡竖线代替底板——不形成"盒子"。 */
 .think-body {
-  max-height: 128px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 2px 0 8px 20px;
+  padding: 4px 0 10px 20px;
   font-size: 12px;
   font-style: italic;
-  line-height: 1.7;
+  line-height: 1.75;
   color: #8a94a0;
   white-space: pre-wrap;
-  scrollbar-gutter: stable;
-  /* 左侧一条极淡的竖线，代替底色——宽度 1px，不形成"盒子" */
+  overflow-wrap: anywhere;
   border-left: 1px solid rgba(60, 68, 80, 0.1);
 }
+
+/* ── 展开后的高度：不定死 ────────────────────────────
+   〔为什么〕固定高度 + 内部滚动是个嵌套滚动框：又矮、又要滚两次，
+   长思考还会被截断。展开就该**完全展开**，让页面自然地滚。 */
+.think-body.is-full {
+  max-height: none;
+  overflow: visible;
+}
+
+/* ── 生成中才限制高度 ────────────────────────────────
+   因为这时内容在增长，不限高会把正文越推越远。
+   用视口相对高度而不是死像素：屏幕高时多看一点，矮屏时不至于只剩两行。 */
+.think-body.is-live {
+  max-height: min(26vh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 内部滚动条**隐藏**：两个滚动条叠在一起是最难受的观感。
+     内容会自动跟到底部，所以不需要人来滚。 */
+  scrollbar-width: none;
+}
+.think-body.is-live::-webkit-scrollbar {
+  display: none;
+}
+/* 〔不做底部渐隐〕试过 mask——它会把**正在写的那一行**也淡掉，
+   而那正是人此刻要看的东西。宁可用硬边，也不要遮住正在生成的内容。 */
 
 /* ── 工具轨迹 ─────────────────────────────── */
 .trace-block {
