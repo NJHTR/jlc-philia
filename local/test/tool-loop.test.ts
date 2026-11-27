@@ -30,6 +30,7 @@ import { assemble } from '../src/assemble.js';
 import type { WakeRequest } from '../src/wake.js';
 import type { ModelConfig, ModelResult, ToolCallRequest } from '../src/model.js';
 import { runToolLoop, type ToolLoopStep } from '../src/tool-loop.js';
+import { Broadcaster, type BroadcastEvent } from '../src/broadcast.js';
 
 const modelConfig: ModelConfig = {
   baseUrl: 'https://example.invalid',
@@ -512,3 +513,120 @@ test('过滤：被 deny 的工具调用返回 forbidden', async () => {
   });
 });
 
+// ── 流式事件协议 ────────────────────────────────────
+//
+// 这一组盯的是**事件的次数与顺序**，不是"有没有事件"。
+// 上一轮的闪烁 bug 正是因为没人断言次数：turn_start 被每步发一次，
+// 前端每步重置累积状态，表现为"思考出来又消失"。
+//
+// 教训：事件的语义（turn ⊃ step）必须被断言钉住，
+// 否则词义会在代码和文档之间漂移。
+
+test('★ 协议：turn_start 整轮只发一次，无论跑了几步', async () => {
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'a.txt'), 'x');
+    const b = new Broadcaster();
+    const kinds: string[] = [];
+    b.subscribe('c1', (e: BroadcastEvent) => kinds.push(e.kind));
+
+    const out = await runToolLoop(context(), wake(), {
+      agentId: 'a-1',
+      registry: registryOf([readFileTool() as unknown as ToolDefinition]),
+      workspaceRoot: root,
+      modelConfig,
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: new AbortController().signal,
+      broadcaster: b,
+      conversationId: 'c1',
+      turnId: 'turn-1',
+      // 三步工具调用 + 一次收敛
+      callModel: stubModel([
+        { kind: 'call', calls: [toolCall('read_file')] },
+        { kind: 'call', calls: [toolCall('read_file')] },
+        { kind: 'call', calls: [toolCall('read_file')] },
+        { kind: 'actions', text: ACTIONS_TEXT },
+      ]),
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(out.kind, 'actions');
+    const starts = kinds.filter((k) => k === 'turn_start');
+    assert.equal(starts.length, 1, `turn_start 应整轮一次，实际 ${starts.length} 次`);
+
+    // 每一步都有 step_start。
+    // 脚本是 3 次工具调用 + 1 次收敛 = **4 次模型调用**，
+    // 所以 step_start 是 4 次而不是 3 次——收敛那一步也是一步。
+    const stepStarts = kinds.filter((k) => k === 'step_start');
+    assert.equal(stepStarts.length, 4, `step_start 应每步一次，实际 ${stepStarts.length} 次`);
+  });
+});
+
+test('★ 协议：turn_start 在第一个事件，turn_end 在最后', async () => {
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'a.txt'), 'x');
+    const b = new Broadcaster();
+    const kinds: string[] = [];
+    b.subscribe('c1', (e: BroadcastEvent) => kinds.push(e.kind));
+
+    await runToolLoop(context(), wake(), {
+      agentId: 'a-1',
+      registry: registryOf([readFileTool() as unknown as ToolDefinition]),
+      workspaceRoot: root,
+      modelConfig,
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: new AbortController().signal,
+      broadcaster: b,
+      conversationId: 'c1',
+      turnId: 'turn-1',
+      callModel: stubModel([
+        { kind: 'call', calls: [toolCall('read_file')] },
+        { kind: 'actions', text: ACTIONS_TEXT },
+      ]),
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(kinds[0], 'turn_start', '第一个事件必须是 turn_start');
+    assert.equal(kinds[kinds.length - 1], 'turn_end', '最后一个事件必须是 turn_end');
+    // turn_start 不能在中间再出现
+    assert.equal(kinds.indexOf('turn_start'), kinds.lastIndexOf('turn_start'), '不该重复出现');
+  });
+});
+
+test('协议：事件都带 conversationId 与 turnId（前端据此过滤与归属）', async () => {
+  await withWorkspace(async (root) => {
+    await writeFile(join(root, 'a.txt'), 'x');
+    const b = new Broadcaster();
+    const events: Array<{ kind: string; conversationId: string; turnId: string }> = [];
+    b.subscribe('c1', (e: BroadcastEvent) =>
+      events.push({ kind: e.kind, conversationId: e.conversationId, turnId: e.turnId }),
+    );
+
+    await runToolLoop(context(), wake(), {
+      agentId: 'a-1',
+      registry: registryOf([readFileTool() as unknown as ToolDefinition]),
+      workspaceRoot: root,
+      modelConfig,
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: new AbortController().signal,
+      broadcaster: b,
+      conversationId: 'c1',
+      turnId: 'turn-1',
+      callModel: stubModel([{ kind: 'actions', text: ACTIONS_TEXT }]),
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    for (const e of events) {
+      assert.equal(e.conversationId, 'c1', `${e.kind} 缺 conversationId`);
+      assert.equal(e.turnId, 'turn-1', `${e.kind} 缺 turnId`);
+    }
+  });
+});

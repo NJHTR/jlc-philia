@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 29,
+  "iteration": 30,
   "currentTask": null,
   "completed": [
     "patch",
@@ -418,6 +418,19 @@
       "accept": "SSE 实测 turn_start 次数 = 1 + vue-tsc 0",
       "acceptExit": 0,
       "approach": "turn_start 整轮一次；step_start 不清状态；ghost 原子替换；思考只在流结束后收起"
+    },
+    {
+      "n": 30,
+      "task": "protocol-test",
+      "title": "钉住流式事件协议（turn ⊃ step 两级）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户问 turn_start 写循环里是 bug 还是深意。查 git 得三条证据说明是 bug：turnId 兜底成 String(step)、我报告里写了 turn_start:2 却没觉得不对、当时没有断言次数的测试。根因是 turn 一词在文档（整轮发言周期）与代码（一次模型调用）里含义不同，我把文档的两级（turn ⊃ step）拍平成了单级。补三条协议测试；顺带修 step_start 只在流式分支发的不一致（注入桩时不发，导致测试与生产序列不同）。还原 bug 后 2 条测试立刻挂。",
+      "testsBefore": 444,
+      "testsAfter": 447,
+      "accept": "node --test local/dist/test/tool-loop.test.js (21/21)",
+      "acceptExit": 0,
+      "approach": "turn_start 移出循环；step_start 移到分支外；协议测试断言次数与顺序"
     }
   ],
   "blocked": [],
@@ -425,7 +438,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收闪烁是否消失",
+  "next": "继续等用户浏览器反馈；或把事件协议写进 docs",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

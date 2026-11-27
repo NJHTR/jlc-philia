@@ -215,18 +215,22 @@ export async function runToolLoop(
       const turnId = options.turnId ?? String(step);
       const broadcast = options.broadcaster;
 
+      // step_start 要在**分支外面**发：不管走哪条路（注入桩 / 流式 / 非流式），
+      // 事件协议都得一样。否则测试看到的事件序列和生产不同，
+      // 协议断言就失去意义。
+      broadcast?.publish({
+        kind: 'step_start',
+        conversationId: options.conversationId ?? '',
+        agentId: options.agentId,
+        turnId,
+      });
+
       // 三条路，优先级：测试注入 > 流式（生产） > 非流式兜底
       const call: Promise<ModelResult> =
         options.callModel !== undefined
           ? options.callModel(messages, options.modelConfig, schemas)
           : broadcast !== undefined
-            ? (broadcast.publish({
-                kind: 'step_start',
-                conversationId: options.conversationId ?? '',
-                agentId: options.agentId,
-                turnId,
-              }),
-              chatCompleteStream(messages, options.modelConfig, schemas, {
+            ? (chatCompleteStream(messages, options.modelConfig, schemas, {
                 onDelta: (delta) => {
                   broadcast.publish({
                     kind: delta.kind,
