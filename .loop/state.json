@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 10,
+  "iteration": 11,
   "currentTask": null,
   "completed": [
     "patch",
@@ -12,7 +12,8 @@
     "runtime",
     "model",
     "worker",
-    "agent-state"
+    "agent-state",
+    "R4"
   ],
   "history": [
     {
@@ -144,6 +145,19 @@
       "accept": "node --test local/dist/test/agent-state.test.js",
       "acceptExit": 0,
       "approach": "agents/<id>/ 下建 config.json + wakes.ndjson + workspace/ + memory/；配置浅合并向前兼容；痕迹 append-only 落盘"
+    },
+    {
+      "n": 11,
+      "task": "R4",
+      "title": "压缩与回读（shadowedSeqs）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户纠正：\"每次写代码前都要看文档，不要老是猜测\"。先把\"读文档\"写成协议 §3 的第 ⓪ 步（判据：计划里必须引用具体章节）。然后按体系 §5.8 + 运行时 §5.4 逐条实现：三条硬要求、四条推论、触发条件、回读工具。字段名按文档用 createdAt 而不是我习惯的 at。",
+      "testsBefore": 236,
+      "testsAfter": 255,
+      "accept": "node --test local/dist/test/compaction.test.js",
+      "acceptExit": 0,
+      "approach": "compaction/start|summary|end 三事件只写日志；deriveSurface 从事件算视图；readShadowed 读真相按 seq 回读；compact 前校验被遮蔽消息真实存在"
     }
   ],
   "blocked": [],
@@ -151,6 +165,6 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R4 压缩（shadowedSeqs + 回读）",
+  "next": "工具层：八要素 + 权限校验（范式 §2.2）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。"
 }
