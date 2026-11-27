@@ -29,6 +29,7 @@
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
+import { avatarForId } from '../utils/avatar';
 
 const props = defineProps<{
   message: ChatMessage;
@@ -44,6 +45,22 @@ const props = defineProps<{
 const reasoningOpen = ref(false);
 /** 轨迹展开状态。默认收起——先读它说的话。 */
 const traceOpen = ref(false);
+
+/**
+ * 哪些工具结果被展开。
+ *
+ * **为什么单独一层**：轨迹展开只是"看过程"，而工具结果展开是
+ * "核对证据"——比如摘要说"6 条命中，涉及 3 个文件"，
+ * 想核对就得看具体是哪几行。codex / Claude Code / DSH 都是两层。
+ */
+const expandedTools = ref(new Set<string>());
+
+function toggleTool(key: string): void {
+  const next = new Set(expandedTools.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedTools.value = next;
+}
 
 /** 优先用实时增量；没有则用消息里落盘的。刷新页面后就靠后者。 */
 const reasoningText = computed(() => {
@@ -135,8 +152,9 @@ function toggleReasoning(): void {
 
 <template>
   <div class="bubble agent-bubble" :class="{ streaming }">
-    <!-- 抬头：谁说的 / 细线 / 说了什么。线把两者分开，群聊里更好扫读。 -->
+    <!-- 抬头：头像 + 昵称 + 细线。线把"谁说的"和"说了什么"分开。 -->
     <div class="msg-head">
+      <img class="msg-avatar" :src="avatarForId(message.senderId)" alt="" loading="lazy" />
       <span class="msg-sender">{{ message.senderName }}</span>
       <hr class="msg-rule" />
     </div>
@@ -169,9 +187,7 @@ function toggleReasoning(): void {
         <li v-for="(tool, i) in liveTools" :key="i" class="live-tool">
           <code class="tool-name">{{ tool.name }}</code>
           <span class="tool-args">{{ tool.args }}</span>
-          <span class="tool-status" :class="tool.ok ? 'ok' : 'fail'">
-            {{ tool.ok ? '✓' : '✗' }}
-          </span>
+          <span class="tool-mark" :class="tool.ok ? 'ok' : 'fail'">{{ tool.ok ? '✓' : '✗' }}</span>
           <span v-if="tool.digest" class="tool-digest">{{ tool.digest }}</span>
         </li>
       </ol>
@@ -189,16 +205,28 @@ function toggleReasoning(): void {
 
       <ol v-if="traceOpen" class="trace-steps">
         <li v-for="step in traceSteps" :key="step.step" class="trace-step">
-          <span class="trace-kind" :class="step.kind">{{ step.kind === 'tool' ? '调工具' : step.kind === 'decided' ? '得出答案' : '出错' }}</span>
+          <span class="trace-kind-text" :class="step.kind">
+            {{ step.kind === 'tool' ? '调工具' : step.kind === 'decided' ? '得出答案' : '出错' }}
+          </span>
           <span class="trace-meta">{{ step.outputTokens }} tok · {{ fmtMs(step.latencyMs) }}</span>
           <ul v-if="step.tools?.length" class="trace-tools">
             <li v-for="(tool, ti) in step.tools" :key="ti" class="trace-tool">
               <code class="tool-name">{{ tool.name }}</code>
               <span class="tool-args">{{ tool.args }}</span>
-              <span class="tool-status" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
+              <span class="tool-mark" :class="tool.ok ? 'ok' : (tool.code || 'fail')">
                 {{ tool.ok ? '成功' : (tool.code || '失败') }}
               </span>
-              <span class="tool-digest">{{ tool.digest }}</span>
+              <button
+                v-if="tool.detail"
+                type="button"
+                class="tool-digest is-clickable"
+                :aria-expanded="expandedTools.has(step.step + '-' + ti)"
+                @click="toggleTool(step.step + '-' + ti)"
+              >
+                {{ tool.digest }}<span class="tool-more">{{ expandedTools.has(step.step + '-' + ti) ? ' 收起' : ' 展开' }}</span>
+              </button>
+              <span v-else class="tool-digest">{{ tool.digest }}</span>
+              <pre v-if="tool.detail && expandedTools.has(step.step + '-' + ti)" class="tool-detail">{{ tool.detail }}</pre>
             </li>
           </ul>
           <p v-if="step.error" class="trace-error">{{ step.error }}</p>
@@ -220,6 +248,17 @@ function toggleReasoning(): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+/* 头像：24px 圆，和抬头同一行。比姓名行更高一级的识别信号——
+   群聊里先认脸再读字。 */
+.msg-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: 0 0 auto;
+  /* 极淡的一圈描边，让头像在浅背景上不飘 */
+  box-shadow: 0 0 0 1px rgba(60, 68, 80, 0.06);
 }
 
 /* ── 思考块 ─────────────────────────────────
@@ -367,17 +406,18 @@ function toggleReasoning(): void {
   padding: 3px 0;
   font-size: 11px;
 }
-.trace-kind {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.05);
+/* 步骤类型：不用胶囊，而是**彩色小字**。
+   胶囊的问题是横向占位大、颜色块抢注意力；
+   而这里只是"这一步在干什么"的注脚，字色足够区分。 */
+.trace-kind-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7684;
 }
-.trace-kind.decided {
-  background: rgba(47, 111, 159, 0.12);
+.trace-kind-text.decided {
   color: #2f6f9f;
 }
-.trace-kind.invalid {
-  background: rgba(179, 38, 30, 0.12);
+.trace-kind-text.invalid {
   color: #b3261e;
 }
 .trace-meta {
@@ -396,26 +436,59 @@ function toggleReasoning(): void {
   color: #8a8f98;
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
-.tool-status {
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.05);
+/* 工具状态同样是彩色字，不是胶囊。 */
+.tool-mark {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7684;
 }
-.tool-status.ok {
-  background: rgba(16, 122, 87, 0.14);
+.tool-mark.ok {
   color: #107a57;
 }
-.tool-status.forbidden,
-.tool-status.invalid,
-.tool-status.output_invalid,
-.tool-status.unknown,
-.tool-status.fail {
-  background: rgba(179, 38, 30, 0.14);
+.tool-mark.forbidden,
+.tool-mark.invalid,
+.tool-mark.output_invalid,
+.tool-mark.unknown,
+.tool-mark.fail {
   color: #b3261e;
 }
 .tool-digest {
   color: #3c4450;
+}
+/* 可展开的摘要：整段是按钮，但看起来仍是文字——只加一个"展开"提示，
+   不加背景、不加边框，避免变成一堆小卡片。 */
+.tool-digest.is-clickable {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: #3c4450;
+  cursor: pointer;
+  text-align: left;
+}
+.tool-digest.is-clickable:hover .tool-more {
+  text-decoration: underline;
+}
+.tool-more {
+  color: #2f6f9f;
+}
+/* 展开后的详情：等宽字体 + 左侧竖线，和工具轨迹同一套视觉语言。
+   限高并允许滚动——这是"查看证据"，二次滚动是可接受的。 */
+.tool-detail {
+  width: 100%;
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 4px 0 6px;
+  padding: 6px 0 6px 12px;
+  border-left: 1px solid rgba(60, 68, 80, 0.12);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #5a6470;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
 }
 .trace-error {
   width: 100%;

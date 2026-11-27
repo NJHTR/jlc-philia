@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 32,
+  "iteration": 33,
   "currentTask": null,
   "completed": [
     "patch",
@@ -457,6 +457,19 @@
       "accept": "vue-tsc 0 + vite build",
       "acceptExit": 0,
       "approach": "两态高度策略；视口相对而非死像素；隐藏内部滚动条"
+    },
+    {
+      "n": 33,
+      "task": "ui-avatar-text",
+      "title": "头像 + 去胶囊 + 工具证据可展开",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "三点：① 抬头加 24px 头像 ② 胶囊（trace-kind/tool-status）改成彩色小字——胶囊横向占位大且颜色块抢注意力，而这里只是注脚 ③ ToolCallView 加 detail（result.content 前 1200 字符），摘要变可点击文字，展开显示等宽详情（限高220可滚）。两层展开有意：轨迹展开=看过程，工具展开=核对证据。实测 grep「6 条命中，涉及1个文件，扫了35个文件」可展开610字符。",
+      "testsBefore": 447,
+      "testsAfter": 447,
+      "accept": "vue-tsc 0 + vite build + 接口实测 detail 存在",
+      "acceptExit": 0,
+      "approach": "detail 截断 1200 字符；摘要点击仍是文字不加背景；详情用等宽字+左竖线"
     }
   ],
   "blocked": [],
@@ -464,7 +477,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收思考展开高度观感",
+  "next": "浏览器验收头像/彩色字/展开交互",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

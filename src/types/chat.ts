@@ -72,6 +72,8 @@ export interface TraceStep {
     ok: boolean;
     code?: string;
     digest: string;
+    /** 可展开的详情（截断）。默认折叠，点开看具体内容。 */
+    detail?: string;
     truncated?: boolean;
     durationMs: number;
   }>;

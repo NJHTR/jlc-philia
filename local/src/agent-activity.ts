@@ -55,6 +55,16 @@ export interface ToolCallView {
   code?: string;
   /** L3 证据：结果摘要（不是全文）。 */
   digest: string;
+  /**
+   * 可展开的详情（截断）。
+   *
+   * **为什么需要**：摘要只给"6 条命中，涉及 3 个文件"——
+   * 人想核对时得能展开看具体是哪几行。codex / Claude Code / DSH
+   * 都是这么做的：默认折叠摘要，点开看内容。
+   *
+   * 上限 1200 字符：够看清几条命中，又不至于把消息日志撑大。
+   */
+  detail?: string;
   /** 结果被截断了吗。 */
   truncated?: boolean;
   /** 耗时。 */
@@ -145,6 +155,9 @@ export function toStepView(step: ToolLoopStep): TraceStepView {
         digest: digestToolResult(name, result.value, result.content),
         durationMs: result.durationMs,
       };
+      // 详情只在有实际内容时带——成功但空结果不需要展开
+      const detail = result.content.length > 0 ? result.content.slice(0, 1200) : '';
+      if (detail !== '' && detail !== tool.digest) tool.detail = detail;
       if (!result.ok && result.code !== null) tool.code = result.code;
       if (result.truncated) tool.truncated = true;
       return tool;
