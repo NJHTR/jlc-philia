@@ -458,11 +458,12 @@ export class AgentWorker {
       }
 
       // 痕迹落盘（含沉默）。内存日志重启就丢，这条不会。
+      //
+      // 〔为什么不再在这里算 skippedReason〕这里原本自己重算了一遍，
+      // 但只算了 SKIPPED 分支——于是 WAIT（稍后回）的留痕永远是空的。
+      // 同一件事有两份实现，修了 runtime 那份，这份还在。
+      // 现在直接取 runtime 算好的结果，算一次、用一次。
       if (this.options.stateRoot !== undefined) {
-        const skippedReason =
-          step.trace?.state === 'SKIPPED'
-            ? `校验未通过：${step.trace.issues.map((i) => i.code).join(', ')}`
-            : undefined;
         await appendWakeTrace(this.options.stateRoot, this.agentId, {
           at: new Date().toISOString(),
           agentId: this.agentId,
@@ -471,7 +472,7 @@ export class AgentWorker {
           seq: wake.seq,
           reason: wake.reason,
           decision: step.trace?.label ?? step.skipped ?? 'UNKNOWN',
-          ...(skippedReason === undefined ? {} : { skippedReason }),
+          ...(step.skippedReason === undefined ? {} : { skippedReason: step.skippedReason }),
         }).catch(() => {
           // 痕迹写失败不该影响 agent 工作——它不是真相源
         });

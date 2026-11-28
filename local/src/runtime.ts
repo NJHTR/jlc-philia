@@ -20,7 +20,7 @@
  */
 
 import type { TurnDecision, TurnDrivers, TurnPermissions, TurnTrace } from './turn.js';
-import { runTurn } from './turn.js';
+import { runTurn, type TurnAction } from './turn.js';
 import type { WakeLog, WakeRequest, WakeQueue } from './wake.js';
 import type { AssembleResult, Segment } from './assemble.js';
 import { assemble } from './assemble.js';
@@ -37,6 +37,14 @@ export interface RuntimeStep {
   skipped: 'IDLE' | 'CONTEXT_TOO_SMALL' | 'DECISION_FAILED' | null;
   /** 决策抛错时的信息。 */
   error: string | null;
+  /**
+   * 沉默原因（WATCH / WAIT / SKIPPED 时有值）。
+   *
+   * 〔为什么从 runtime 暴露出去〕之前 worker 自己又算了一遍，只算了 SKIPPED，
+   * 于是 WAIT 的留痕永远是空的。同一件事有两份实现，修了一份另一份还在。
+   * 现在只算一次，worker 直接用。
+   */
+  skippedReason?: string;
 }
 
 export interface RuntimeDeps {
@@ -181,12 +189,23 @@ export class AgentRuntime {
       });
 
       // ⑦ 留痕：**包括沉默**。没有这条就无法回答"它为什么没回"。
+      //
+      // 〔为什么 WAIT 也要填〕第一版只填了 WATCH。
+      // 但 WAIT（稍后回）才是最需要解释的状态：
+      //   人看到"它读了但没回"，会以为它漏了；实际上它是**主动选择**推迟。
+      // 运行时 §3.2 的样例里 decision 是 WATCH，但真实会话里 WAIT 更常见——
+      // 只填 WATCH 等于漏掉了绝大多数沉默。
+      //
+      // 〔为什么要带 seq〕只说"我先不回"没有信息量；
+      // 说"我把 seq 47 推迟了"才能让人核对是哪条、多久还没回。
       const skippedReason =
         trace.state === 'SKIPPED'
           ? `校验未通过：${trace.issues.map((i) => i.code).join(', ')}`
           : trace.label === 'WATCH'
             ? decision.reason
-            : null;
+            : trace.label === 'WAIT'
+              ? `稍后回${describeDeferredReason(decision.actions)}：${decision.reason}`
+              : null;
 
       const record = {
         agentId: this.deps.agentId,
@@ -202,7 +221,14 @@ export class AgentRuntime {
         skippedReason === null ? record : { ...record, skippedReason },
       );
 
-      return { wake, context, trace, skipped: null, error: null };
+      return {
+        wake,
+        context,
+        trace,
+        skipped: null,
+        error: null,
+        ...(skippedReason === null ? {} : { skippedReason }),
+      };
     } finally {
       // ⑧ 结束：合并进来的唤醒会在下一次 step 拿到
       this.deps.wakeQueue.endTurn(this.deps.agentId);
@@ -231,4 +257,18 @@ export class AgentRuntime {
   pending(): number {
     return this.deps.wakeQueue.diagnostics(this.deps.agentId).pendingDepth;
   }
+}
+
+/**
+ * 把 defer 动作描述成"哪几条被推迟了"。
+ *
+ * 〔为什么单独抽出来〕留痕里的措辞会被人读，也会被后续轮次的统计脚本解析。
+ * 两种用途都要求形状稳定，所以不要在各处拼字符串。
+ */
+export function describeDeferredReason(actions: TurnAction[]): string {
+  const seqs = actions
+    .filter((a): a is Extract<TurnAction, { type: 'defer' }> => a.type === 'defer')
+    .map((a) => a.seq);
+  if (seqs.length === 0) return '';
+  return `（seq ${seqs.join('、')}）`;
 }

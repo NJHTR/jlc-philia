@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 41,
+  "iteration": 42,
   "currentTask": null,
   "completed": [
     "patch",
@@ -32,7 +32,8 @@
     "replyto",
     "pending-set",
     "presence",
-    "proactive-skeleton"
+    "proactive-skeleton",
+    "skipped-reason"
   ],
   "history": [
     {
@@ -580,6 +581,19 @@
       "accept": "heartbeat 7/7 + 全量 514/513 + 真实心跳 end-to-end（conversationId=c1, decision=WAIT）",
       "acceptExit": 0,
       "approach": "listConversationsFor 扫目录；心跳按会话轮转；watermark 用消息流末尾"
+    },
+    {
+      "n": 42,
+      "task": "skipped-reason",
+      "title": "补齐 skippedReason 留痕 + 阶段 C 复测",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "两层缺口：① runtime 只给 WATCH 填 skippedReason，WAIT 留 null（WAIT 在真实会话里更常见）② ★真正的坑：worker 里有一份独立实现重算 skippedReason，只算 SKIPPED，而它才是写盘的——同一件事两份实现，修了一份另一份照样生效。修法：RuntimeStep 暴露 skippedReason，worker 直接取用。测试自身缺陷：四条纯函数测试全绿但破坏 runtime 分支后仍全绿——测了不被使用的东西；补两条用真实 AgentRuntime 跑 step() 断言留痕字段的接线测试。阶段 C 复测：3 条无 @ 消息仍全员回，但决策分布显示 WATCH 24/30 与 26/30——它大量在沉默，只是人说话时必然选说。",
+      "testsBefore": 514,
+      "testsAfter": 521,
+      "accept": "wake-trace 7/7 + 全量 521/520 + 真实服务留痕有内容",
+      "acceptExit": 0,
+      "approach": "runtime 算一次、worker 直接用；补接线测试而非纯函数测试"
     }
   ],
   "blocked": [],
@@ -587,7 +601,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 C 复测（有了等待时机，看 presence 是否开始生效）；或补齐 skippedReason 留痕",
+  "next": "阶段 C 深化或阶段 D：给 WATCH/WAIT 结构化原因，再评估是否需要更强的存在信号",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -625,16 +639,22 @@
       "next": "从\"等待时机\"入手：PROACTIVE 心跳 + pendingSet 组合，让\"现在不说、等下再看\"成为可行选项。"
     },
     {
-      "what": "WAIT 的 skippedReason 仍为空",
-      "evidence": "心跳决策序列里 WAIT 三次，但 wakes.ndjson 的 skippedReason 字段是空。",
-      "decision": "文档 §3.2 说这是唯一能回答\"它刚才为什么不出声\"的方式，属于必须补的留痕。",
-      "next": "让 decide 输出 reason 后由 worker 写入 skippedReason；或在 WATCH/WAIT 时记录装配里的关键事实。"
-    },
-    {
       "what": "心跳里会主动发起话题，可能变成噪音",
       "evidence": "观察到一个 BURST 发生在心跳唤醒中，内容是对任务板的播报。",
       "decision": "现阶段可接受——这是\"主动\"的真实表现。但需观察是否会频繁播报同样的内容。",
       "next": "若出现重复播报，考虑在装配里给出\"上次播报时间\""
+    },
+    {
+      "what": "人说话时 agent 几乎必然选择说（阶段 C 信息不足）",
+      "evidence": "3 条无 @ 群聊消息全员回；但决策分布 WATCH 24/30、26/30 说明它并非不会沉默。",
+      "decision": "不是\"不会沉默\"，是\"有人跟我说话\"这个强信号压过\"别人也在场\"的弱信号。未写规则（§17 #1）。",
+      "next": "留痕已补齐，可定量研究：观察 WATCH 的具体理由，判断是否需要更强的存在信息或 defer 引导。"
+    },
+    {
+      "what": "skippedReason 是自由文本，无法统计",
+      "evidence": "WATCH 的理由由模型自己写，有时具体（\"没有新信息可行动\"）有时含糊。",
+      "decision": "阶段 E 要统计\"反复搁置\"模式，含糊理由无法归类。",
+      "next": "记忆阶段前考虑给 WATCH/WAIT 一个结构化的原因枚举，自由文本作为附加说明。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
