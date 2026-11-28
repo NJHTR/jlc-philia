@@ -41,7 +41,7 @@ import {
 } from './memory-ledger.js';
 import type { Broadcaster } from './broadcast.js';
 import { PeerBus } from './peer-bus.js';
-import { readWakeTraces } from './agent-state.js';
+import { readWakeTraces, activeDaysOf } from './agent-state.js';
 import { aggregateBoard, boardPathOf, stalledTasks } from './agent-taskboard.js';
 import { createTask, defaultAcceptance } from './taskboard.js';
 import { listWorkspaces } from './workspace.js';
@@ -437,9 +437,10 @@ async function handle(
     const agentId = decodeURIComponent(memoryMatch[1]!);
     try {
       const ledger = await loadLedger(root, agentId);
-      // 资历：activityDays 先给 0（首次活动时间还没有统计来源），
-      // 它只影响 band 的"老员工"判定，不影响这轮的展示。
-      const level = computeConsolidationLevel(ledger, { activeDays: 0 });
+      // 资历：activeDays 从唤醒记录里最早的一条推算（记忆 §1.5 要"自然日数"）。
+      // 〔为什么之前是 0〕没有来源，于是"老员工"永远到不了。
+      const activeDays = await activeDaysOf(root, agentId).catch(() => 0);
+      const level = computeConsolidationLevel(ledger, { activeDays });
       const overview = memoryOverview(agentId, ledger, {
         level: level.level,
         band: level.band,

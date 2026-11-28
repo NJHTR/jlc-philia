@@ -204,3 +204,67 @@ export async function readWakeTraces(
   }
   return out;
 }
+
+/**
+ * 首次活动时间：唤醒记录里最早的一条。
+ *
+ * 〔为什么从唤醒记录推而不是单独存一个字段〕
+ * 唤醒记录本来就是"我什么时候干过事"的完整日志，再存一个 firstSeen
+ * 就多了一份可能不一致的真相。而记录本身 append-only，最早那条不会变。
+ *
+ * 〔为什么读第一行而不是全量扫〕记录是 append-only 且按时间追加，
+ * 第一行就是最早的。全量扫描在记录变长后是浪费。
+ */
+export async function firstActivityAt(
+  root: string,
+  agentId: string,
+): Promise<string | null> {
+  const p = agentPaths(root, agentId);
+  const text = await readTextFile(p.wakes);
+  if (text === null) return null;
+  // 只取第一行——append-only 保证它是最早的记录
+  const firstLine = text.split('\n').find((l) => l.trim() !== '');
+  if (firstLine === undefined) return null;
+  try {
+    const parsed = JSON.parse(firstLine) as { at?: unknown };
+    return typeof parsed.at === 'string' ? parsed.at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 资历公式要的 `activeDays`：首次活动到今天的天数（自然日）。
+ *
+ * 〔为什么用自然日而不是 24 小时倍数〕记忆 §1.5 写的是"自然日数"。
+ * 人类说"来了三天"指的是跨了三个日期，不是满 72 小时。
+ *
+ * 〔为什么没有记录时返回 0〕没有活动就等于没有资历——
+ * 不能因为"文件不存在"就给一个新员工一点资历。
+ */
+export async function activeDaysOf(
+  root: string,
+  agentId: string,
+  now: number = Date.now(),
+): Promise<number> {
+  const first = await firstActivityAt(root, agentId);
+  if (first === null) return 0;
+  const started = Date.parse(first);
+  if (Number.isNaN(started)) return 0;
+
+  /**
+   * 按"日历天"差算，而不是 (now - started) / 86400000。
+   * 后者会把"昨天 23:00 到今天 01:00"算成 0 天——但人会说那跨了两天。
+   *
+   * 〔为什么用 UTC 日期而不是本地日期〕两个理由：
+   *   ① 时间戳本身是 UTC 的，用本地日期会让同一份数据在不同时区算出不同结果
+   *   ② 测试与审计都希望"同样的输入得到同样的输出"
+   * 代价是"本地跨天"那一刻不算——但那本来就是个模糊边界，
+   * 用 UTC 至少是**确定**的。
+   */
+  const a = new Date(started);
+  const b = new Date(now);
+  const dayA = Date.UTC(a.getUTCFullYear(), a.getUTCMonth(), a.getUTCDate());
+  const dayB = Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate());
+  return Math.max(0, Math.round((dayB - dayA) / 86_400_000));
+}

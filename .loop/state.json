@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 55,
+  "iteration": 56,
   "currentTask": null,
   "completed": [
     "patch",
@@ -46,7 +46,8 @@
     "extraction-production",
     "self-cognition",
     "memory-visible",
-    "memory-judge"
+    "memory-judge",
+    "active-days"
   ],
   "history": [
     {
@@ -776,6 +777,19 @@
       "accept": "memory-judge 13/13 + 全量 723/722 + vue-tsc 0 + vite build + 破坏验证 7 条",
       "acceptExit": 0,
       "approach": "rejectMemory 用 EXPIRED 不新增状态；409 表冲突；两按钮不用开关"
+    },
+    {
+      "n": 56,
+      "task": "active-days",
+      "title": "资历的 activeDays 来源",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "记忆 §1.5 公式有 0.10×activeDays/60，但接口一直传 0，\"老员工\"永远到不了。新增 firstActivityAt/activeDaysOf，接进 memory 端点的资历计算。两个选择：①从唤醒记录推而非单独存字段（记录本就是\"何时干过事\"的完整日志，再存 firstSeen 会多一份不一致真相；append-only 保证最早那条不变，读第一行即可）②按日历天而非 24 小时倍数（人说的\"来了三天\"跨三个日期；昨天23:00→今天01:00 按小时是 0 天、按日历天是 1 天）。测试暴露问题：第一版用本地时区 getFullYear 导致两条测试挂——测试时间戳是 UTC 而本机东八区，跨天判断反了；改 UTC 后全绿，证明\"本地时区\"选择本身不成立。真实数据验证：a-writer 零记忆但 level=0.00167 完全来自 activeDays。破坏验证精准命中两种算法唯一分歧点。",
+      "testsBefore": 723,
+      "testsAfter": 732,
+      "accept": "active-days 9/9 + 全量 732/731 + 真实数据 a-writer 零记忆但有资历 + 破坏验证 1 条",
+      "acceptExit": 0,
+      "approach": "从唤醒记录推 firstActivity；UTC 日历天而非 24 小时倍数"
     }
   ],
   "blocked": [],
@@ -783,7 +797,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "activeDays 来源（从唤醒记录最早一条推算）；或抽提质量 20 次统计",
+  "next": "抽取质量 20 次统计（文档明确要求概率性行为跑 ≥20 次）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -881,16 +895,16 @@
       "next": "从 toolSteps 里识别重复失败模式（同一工具连续失败），转成 self 候选。"
     },
     {
-      "what": "资历的 activeDays 恒为 0",
-      "evidence": "接口里 computeConsolidationLevel 传的是 { activeDays: 0 }，所以\"老员工\"永远到不了。",
-      "decision": "需要\"首次活动时间\"的来源（唤醒记录最早一条）。",
-      "next": "从 wakes.ndjson 最早记录推算 activeDays。"
-    },
-    {
       "what": "否决后不能反悔（EXPIRED 是终态）",
       "evidence": "人点错\"这条不对\"后无法恢复；需要\"EXPIRED → CANDIDATE\"的迁移。",
       "decision": "文档没给这条边。加它等于改状态机，得先想清楚是否值得。",
       "next": "若用户反馈需要，再考虑加 restore 端点并明确它的语义（是人改主意还是新证据）。"
+    },
+    {
+      "what": "资历在单机小样本下永远是\"新人\"",
+      "evidence": "a-code 有 1 条 ACTIVE 记忆 + 若干天资历，level 仅 0.0083。要到\"普通\"(0.15) 需要约 60 条 SEMANTIC 或大量天数。",
+      "decision": "这是文档公式的意图（资历主要看积累），不是 bug。但意味着短期内 band 一直是\"新人\"，界面上这个信息价值有限。",
+      "next": "观察真实使用一段时间后是否达到\"普通\"；若长期不动，考虑是否该给 PROCEDURAL/RELATION 更高权重（需先改文档）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
