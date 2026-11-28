@@ -326,7 +326,12 @@ export async function appendToMirror(
 export async function collectSegments(
   root: string,
   conversationId: string,
-  wake: { seq: number | null; source: string },
+  wake: {
+    seq: number | null;
+    source: string;
+    /** 同一次路由里还有谁被叫醒（阶段 C）。 */
+    alsoWoken?: readonly string[];
+  },
   agentId: string,
 ): Promise<Segment[]> {
   const { messages } = await readMessages(root, conversationId);
@@ -338,6 +343,11 @@ export async function collectSegments(
     .map((m) => `${m.actorId}: ${m.text}`)
     .join('\n');
 
+  // 触发消息是否真的点名了我——决定 trigger 段的标签，也决定 presence 段的第一句。
+  const triggerMsg = visible[visible.length - 1];
+  const triggerMentionsMe =
+    wake.source === 'MENTION' || (triggerMsg?.text ?? '').includes(`@${agentId}`);
+
   const segments: Segment[] = [
     {
       id: 'identity',
@@ -347,7 +357,16 @@ export async function collectSegments(
     },
     {
       id: `trigger-${watermark}`,
-      kind: 'mentioned',
+      /**
+       * 〔为什么这里按是否点名分两种 kind〕
+       * 原来固定用 'mentioned'，渲染成「## 点名我的消息」——
+       * 但群聊里大多数消息**根本没点名任何人**。
+       * 那等于告诉模型"这条是点你的"，是最直接的误导：
+       * 它会觉得自己被指名，当然必须回。这正是"全员抢答"的一个隐藏成因。
+       *
+       * 标签是给模型的分段信号，必须与事实一致。
+       */
+      kind: 'trigger',
       retention: { kind: 'Required' },
       text: visible[visible.length - 1]
         ? `${visible[visible.length - 1]?.actorId}: ${visible[visible.length - 1]?.text}`
@@ -355,6 +374,61 @@ export async function collectSegments(
       seq: watermark,
     },
   ];
+
+  // ★ 阶段 C：把"在场事实"放进上下文，让沉默成为理性选择。
+  //
+  // 〔依据〕运行时 §3.2 的唤醒记录样例里，`skippedReason` 写的是
+  // **"别人在对话，与我无关"** —— 设计预期 agent 会因"别人在场"而沉默。
+  // 但要做出这个判断，它得先知道别人在场。改之前它什么都不知道，
+  // 于是"不回"不是选项，必然全员抢答。
+  //
+  // 〔注意：这是事实，不是规则〕
+  // 全部写成陈述句，不含"你应该""如果你是第二个""最多一人回复"这类指令。
+  // 写规则就成了被否决的中央调度器（§17 #1：那是机器模型）。
+  const presence: string[] = [];
+
+  // ① 这条消息对着谁
+  const trigger = triggerMsg;
+  if (trigger !== undefined) {
+    if (triggerMentionsMe) {
+      presence.push('这条消息点名了你。');
+    } else if (wake.source === 'DELEGATION') {
+      presence.push('这条是委派给你的。');
+    } else {
+      presence.push('这条消息没有点名任何人——它是对整个会话说的。');
+    }
+    presence.push(`说话的人是 ${trigger.actorId}。`);
+  }
+
+  // ② 还有谁也被叫醒了
+  const others = wake.alsoWoken ?? [];
+  if (others.length > 0) {
+    presence.push(
+      `同一条消息也唤醒了：${others.join('、')}。他们和你一样收到了这条，也可能回应。`,
+    );
+  } else if (wake.source === 'MESSAGE') {
+    presence.push('这条消息只唤醒了你。');
+  }
+
+  // ③ 刚才谁说过话（除了触发的那条）
+  const beforeTrigger = visible.slice(0, -1).slice(-6);
+  if (beforeTrigger.length > 0) {
+    const lines = beforeTrigger.map(
+      (m) => `- ${m.actorId}（${humanAge(m.ts)}）：${(m.text ?? '').replace(/\s+/g, ' ').slice(0, 60)}`,
+    );
+    presence.push('这条之前最近的几条：', ...lines);
+  }
+
+  if (presence.length > 0) {
+    segments.push({
+      id: 'presence',
+      kind: 'presence',
+      // 属于「旁注」档：比工具结果值钱，但不如历史消息必留
+      retention: { kind: 'Optional', priority: 'Commentary' },
+      text: presence.join('\n'),
+      age: 0,
+    });
+  }
 
   if (recentText !== '') {
     segments.push({

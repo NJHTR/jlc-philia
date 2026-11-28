@@ -21,6 +21,10 @@ export const KIND_ORDER = [
   'pointer',
   'identity',
   'summary',
+  // presence 排在 recent 之前：它是"此刻谁在场"的即时事实，
+  // 比历史消息更当下。排在后面会被当成历史的一部分读过去。
+  'presence',
+  'trigger',
   'recent',
   'mentioned',
   'pending',

@@ -84,6 +84,24 @@ export interface WakeRequest {
   seq: number | null;
   /** 为什么它该醒——进留痕，供人下钻。 */
   reason: string;
+  /**
+   * 同一次路由里，**还有哪些 agent 也被叫醒了**（不含自己）。
+   *
+   * ★ 这是阶段 C 的全部内容：让"沉默"变成理性的选择。
+   *
+   * 〔为什么需要〕运行时 §3.2 的唤醒记录样例里，`skippedReason` 写的是
+   * **"别人在对话，与我无关"** —— 这句话证明设计**预期** agent 会因为
+   * "别人在场"而不说话。但要让这个判断成立，它得先知道"别人在场"。
+   * 不知道的情况下，"不回"不是一个理性选择，于是必然全员抢答。
+   *
+   * 〔为什么放在 WakeRequest 而不是装配时去查〕`routeEvent` 是唯一
+   * 知道"这次谁被叫醒"的地方。装配阶段再去推算会重复一遍路由逻辑，
+   * 两份实现迟早不一致。
+   *
+   * 〔注意〕这只是**事实**，不是规则。不要拿它来写
+   * "如果别人也被唤醒了你就别说"——那就成了被否决的中央调度器（§17 #1）。
+   */
+  alsoWoken?: readonly string[];
 }
 
 // ── 路由（谁该醒） ──────────────────────────────────
@@ -220,6 +238,14 @@ export function routeEvent(event: WakeEvent, options: RouteOptions = {}): WakeRe
     });
   }
 
+  // ★ 给每条唤醒补上"还有谁也被叫醒了"。
+  //
+  // 在**出口统一补**而不是每处 push 时补：路由有六条分支（点名/单聊/负责人/
+  // Tier1/心跳/委派），逐处补必然漏。出口只补一次，天然一致。
+  for (const wake of out) {
+    const others = out.map((w) => w.agentId).filter((id) => id !== wake.agentId);
+    if (others.length > 0) wake.alsoWoken = Object.freeze([...new Set(others)]);
+  }
   return out;
 }
 
@@ -329,6 +355,16 @@ function mergeWake(a: WakeRequest, b: WakeRequest): WakeRequest {
   const pb = priorityOf(b.source);
   const winner = pb > pa ? b : a;
   const maxSeq = Math.max(a.seq ?? -1, b.seq ?? -1);
+
+  // ★ alsoWoken 合并时取**并集**，不能直接丢掉。
+  //
+  // 〔为什么〕合并发生在"我还在跑 turn，期间又来了一条"。两条消息可能叫醒了
+  // 不同的人——只留 winner 的那份会让 agent 误以为"只有 X 在场"，
+  // 而实际上 Y 也被叫醒了。信息错比没信息更糟：它会基于错的在场判断决定说不说。
+  const also = new Set<string>();
+  for (const id of a.alsoWoken ?? []) if (id !== winner.agentId) also.add(id);
+  for (const id of b.alsoWoken ?? []) if (id !== winner.agentId) also.add(id);
+
   return {
     agentId: winner.agentId,
     conversationId: winner.conversationId,
@@ -338,7 +374,19 @@ function mergeWake(a: WakeRequest, b: WakeRequest): WakeRequest {
       pa === pb
         ? `${winner.reason}（合并了另一次同类唤醒）`
         : `${winner.reason}（合并了 ${winner === a ? b.source : a.source} 唤醒）`,
+    ...(also.size > 0 ? { alsoWoken: Object.freeze([...also]) } : {}),
   };
+}
+
+/**
+ * 仅供测试：暴露合并逻辑。
+ *
+ * 〔为什么允许这个出口〕合并时会丢掉 alsoWoken 是个**静默**缺陷——
+ * 不报错、不崩，只是信息少了，然后 agent 基于错的在场判断做决定。
+ * 这种缺陷只能靠直接断言合并结果来防，所以需要一个可测入口。
+ */
+export function mergeWakeForTest(a: WakeRequest, b: WakeRequest): WakeRequest {
+  return mergeWake(a, b);
 }
 
 // ── 留痕（含沉默） ──────────────────────────────────

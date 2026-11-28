@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 39,
+  "iteration": 40,
   "currentTask": null,
   "completed": [
     "patch",
@@ -30,7 +30,8 @@
     "process-block",
     "retention",
     "replyto",
-    "pending-set"
+    "pending-set",
+    "presence"
   ],
   "history": [
     {
@@ -552,6 +553,19 @@
       "accept": "pending 12/12 + turn 39/39 + 全量 498/497 + 真实API两段验证",
       "acceptExit": 0,
       "approach": "applyCursorOps 独立驱动；装配给实质内容；明写\"不处理也合法\""
+    },
+    {
+      "n": 40,
+      "task": "presence",
+      "title": "阶段 C：唤醒时提供他人上下文（目标未达成，如实记录）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "实现：WakeRequest 加 alsoWoken（routeEvent 出口统一补，六条分支逐处补必漏）；装配新增 presence 段三条事实（对着谁/还有谁被叫醒/刚才谁说过话），全陈述句不含指令。顺手修了两个既有错误标签：① trigger 段固定 kind:mentioned，渲染成「点名我的消息」，但群聊大多没点名——这是抢答的隐藏成因 ② presence 复用 kind:recent 导致两个相邻「最近消息」，事实被淹没。行为实测：5 条无 @ 消息全部 5/5 全员回，修标签前后都一样，本轮没改变行为。用 A/B 对照排除两假设：明确说\"不用回\"时它真的沉默 → 沉默路径通、信息确实进了 prompt；结论是弱信号不足。没写任何规则（§17 #1 否决中央调度器）。推论：抢答根因是\"没有等待这个选项\"，下轮应转向 PROACTIVE 与 defer 组合。",
+      "testsBefore": 498,
+      "testsAfter": 507,
+      "accept": "presence 9/9 + 全量 507/505（1 挂为已知 fsx-race flake）+ 破坏验证 3 条",
+      "acceptExit": 0,
+      "approach": "alsoWoken 出口统一补；presence 独立 kind；修 trigger/presence 标签错误；不写规则"
     }
   ],
   "blocked": [],
@@ -559,7 +573,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 C：唤醒上下文——让沉默变得理性（提供\"还有谁被叫醒\"\"刚才谁说过话\"）",
+  "next": "阶段 D 之前先评估：抢答根因是缺少\"等待时机\"，可能需要先做 F 的骨架（心跳唤醒）再回来验证 C 是否生效",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -589,6 +603,12 @@
       "evidence": "连续三次不同措辞的提示（\"看板\"、\"claim_task 认领\"）都没触发工具调用，agent 直接回话。但更早的轮次里它调过 list_tasks/claim_task/complete_task。",
       "decision": "与 Retention 分级无关；分级逻辑已用单元测试+直接调用验证。归因于模型选择，非实现缺陷。",
       "next": "若影响可用性，考虑在装配里给出更明确的动作提示；但注意别退化成提示词硬编码。"
+    },
+    {
+      "what": "在场事实不足让 agent 选择沉默（全员仍抢答）",
+      "evidence": "5 条无 @ 群聊消息全部 5/5 全员回；修标签前后一致。但明确说\"这条不用回\"时它真的沉默了。",
+      "decision": "不是 bug 也不是提示缺失，是弱信号不足（\"别人在场\"弱于\"有人跟我说话\"）。未写规则——§17 #1 否决中央调度器。",
+      "next": "从\"等待时机\"入手：PROACTIVE 心跳 + pendingSet 组合，让\"现在不说、等下再看\"成为可行选项。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
