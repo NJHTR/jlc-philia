@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 65,
+  "iteration": 66,
   "currentTask": null,
   "completed": [
     "patch",
@@ -56,7 +56,8 @@
     "heartbeat-idle",
     "overlap-self",
     "overlap-wire",
-    "retest"
+    "retest",
+    "decision-failure-reason"
   ],
   "history": [
     {
@@ -916,6 +917,19 @@
       "accept": "overlap-wire 9/9 + 全量 800/799 + 真实数据验证 + 破坏验证 1 条",
       "acceptExit": 0,
       "approach": "真实服务复测；发现 bug 并修；得到 C 的负面结论；发现 DECISION_FAILED"
+    },
+    {
+      "n": 66,
+      "task": "decision-failure-reason",
+      "title": "决策失败必须留下原因，查出 50% 失败的真相",
+      "outcome": "PASS",
+      "strategy": "MEASURE",
+      "note": "第 65 轮发现 a-writer 50% DECISION_FAILED 但痕迹里没有任何原因。给 WakeTraceLine 加可选 error（可选是为向后兼容旧记录，有测试钉住）。★一次实测查明真相：三条失败全是\"工具步数用尽（8 步）\"，不是模型调用失败——区别关键：若是模型挂了该查网络额度重试，若是步数用尽该查为什么停不下来调工具；没这个字段我会查错地方。四条断言含\"沉默时也没有 error\"——注意 TurnAction 里没有 watch 动作，沉默是 actions:[] 即\"什么动作都没做\"（§5.7 形态），第一版测试写成 {type:watch} 编译不过。破坏验证 2 条。",
+      "testsBefore": 800,
+      "testsAfter": 805,
+      "accept": "decision-failure-reason 5/5 + 全量 805/804 + 实测查明真相 + 破坏验证 2 条",
+      "acceptExit": 0,
+      "approach": "加 error 字段；实测读痕迹；区分失败类型"
     }
   ],
   "blocked": [],
@@ -923,7 +937,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "修 DECISION_FAILED（50% 失败被静默吞掉）—— 这是新发现的最严重问题",
+  "next": "看步数用尽那几轮的工具序列，据实决定修法",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1057,16 +1071,16 @@
       "next": "在心跳或睡眠维护里调用 pruneSpeakers，保留最近 200 个 seq。"
     },
     {
-      "what": "DECISION_FAILED 占约 50%",
-      "evidence": "a-writer 最近 8 次唤醒里 4 次 DECISION_FAILED；serve.err 没有任何错误输出，失败被静默吞掉。",
-      "decision": "此前被当作可接受偶发，但 50% 不是偶发。一半唤醒什么都没做，白烧调用。",
-      "next": "把决策失败的原始错误打印出来（当前被 catch 吞掉）；查明是超时、限流还是输出格式；加重试或降级。"
-    },
-    {
       "what": "C 的行为目标结构上不可达（已实测三次）",
       "evidence": "静态在场 5/5、动态在场 5/5、事后经验在同时抢答时用不上（seq 271/273 双方 BURST 但无记忆）。",
       "decision": "所有 agent 并发运行，\"别人也在说\"在任何单一 agent 的决策时刻都不成立：要么还没发生，要么已过去（仅占 3-6%）。",
       "next": "应如实记录到计划文档，不再重复尝试；若真要解决需改架构（错开唤醒，但那是 §17 #1 否决方向）。"
+    },
+    {
+      "what": "工具步数用尽（8 步）导致约 50% 的唤醒失败",
+      "evidence": "第 66 轮实测三条失败全部是\"工具步数用尽（8 步）\"，不是模型调用失败。",
+      "decision": "agent 在\"读文件→看结果→再读\"里循环，8 步没收敛。推测是任务信息分散在多个文件而一步只读一个，但无证据。修法有三种方向（拆任务/合并工具/提高上限），不能猜。",
+      "next": "看具体那几轮的工具调用序列：是否重复读同一文件、是否每次只读一行。据实决定改哪个。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

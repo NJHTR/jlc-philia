@@ -824,6 +824,14 @@ export class AgentWorker {
           reason: wake.reason,
           decision: step.trace?.label ?? step.skipped ?? 'UNKNOWN',
           ...(step.skippedReason === undefined ? {} : { skippedReason: step.skippedReason }),
+          // ★ 决策失败时必须留下原因。
+          //
+          // 〔为什么这条重要〕第 65 轮实测：a-writer 8 次唤醒里 4 次
+          // DECISION_FAILED，而痕迹里只有这四个字——**原因全被吞了**。
+          // 一个"失败但不说为什么"的系统无法诊断，只能靠猜。
+          ...(step.skipped === 'DECISION_FAILED' && step.error !== null
+            ? { error: step.error }
+            : {}),
         }).catch(() => {
           // 痕迹写失败不该影响 agent 工作——它不是真相源
         });

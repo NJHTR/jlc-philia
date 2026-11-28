@@ -164,6 +164,16 @@ export interface WakeTraceLine {
   reason: string;
   decision: string;
   skippedReason?: string;
+  /**
+   * 决策失败时的原始错误。
+   *
+   * 〔为什么必须有〕第 65 轮实测发现 50% 的唤醒是 DECISION_FAILED，
+   * 但痕迹里只有这个字符串、没有任何原因——**失败被静默吞掉了**。
+   * 一个"失败但不说为什么"的系统无法诊断。
+   *
+   * 〔为什么可选〕旧记录没有这个字段；加上可选就不必迁移历史数据。
+   */
+  error?: string;
 }
 
 /**
