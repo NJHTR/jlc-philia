@@ -11,9 +11,6 @@ import type { ChatMessage, Contact, ConversationDetail, ConversationSummary } fr
 import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
-import MemoryPanel from '../components/MemoryPanel.vue';
-import { getMemoryOverview } from '../api/memory';
-import type { MemoryOverview } from '../types/memory';
 import { subscribeStream, type StreamEvent } from '../api/stream';
 
 const route = useRoute();
@@ -49,55 +46,6 @@ const streamStatus = ref<'connected' | 'reconnecting' | 'closed' | 'error'>('clo
 const atBottom = ref(true);
 
 let unsubscribe: (() => void) | null = null;
-
-/**
- * 记忆面板状态。
- *
- * 〔为什么只显示"第一个 agent"的记忆〕因为这是会话级的入口，
- * 而记忆是 per-agent 的。多 agent 时选一个代表（第一个 agent 成员），
- * 界面上标明是谁——不假装它是"会话的记忆"。
- */
-const memoryOpen = ref(false);
-const memoryLoading = ref(false);
-const memoryData = ref<MemoryOverview | null>(null);
-
-/** 这个会话里第一个 agent 成员（用来展示记忆）。 */
-const memoryAgentId = computed<string | null>(() => {
-  const first = detail.value?.members.find((m) => m.kind === 'agent');
-  return first?.id ?? null;
-});
-
-const memoryAgentName = computed<string>(() => {
-  const id = memoryAgentId.value;
-  if (id === null) return '';
-  return detail.value?.members.find((m) => m.id === id)?.name ?? id;
-});
-
-/** 打开时懒加载——不在每次切会话都读一次。 */
-async function openMemory(): Promise<void> {
-  memoryOpen.value = true;
-  await loadMemory();
-}
-
-async function loadMemory(): Promise<void> {
-  const agentId = memoryAgentId.value;
-  const token = readSessionToken();
-  if (agentId === null || token === '') return;
-  memoryLoading.value = true;
-  try {
-    memoryData.value = await getMemoryOverview(agentId, token);
-  } finally {
-    memoryLoading.value = false;
-  }
-}
-
-function toggleMemory(): void {
-  if (memoryOpen.value) {
-    memoryOpen.value = false;
-    return;
-  }
-  void openMemory();
-}
 
 /**
  * seq → 消息 的查找表。
@@ -588,37 +536,6 @@ watch(() => route.query.conversation, (value) => {
             <span class="member-stack" aria-hidden="true"><img v-for="member in detail.members.slice(0, 3)" :key="member.id" class="member-avatar" :src="avatarForId(member.id)" alt="" loading="lazy" /><i v-if="detail.members.length > 3" class="member-avatar member-more">···</i></span>
             <span>{{ detail.members.length }} 位成员</span>
           </span>
-          <!--
-            记忆入口：放在标题栏右侧。
-            〔为什么在这里〕它是"这个 agent 知道什么"的旁支信息，
-            不该占用主对话区域，但也不该藏进设置里——
-            人要能随时确认"它记住的东西对不对"。
-          -->
-          <button
-            v-if="memoryAgentId !== null"
-            type="button"
-            class="memory-entry"
-            :aria-expanded="memoryOpen"
-            :title="`查看 ${memoryAgentName} 学到了什么`"
-            @click="toggleMemory"
-          >
-            记忆
-          </button>
-        </div>
-
-        <MemoryPanel
-          v-if="memoryOpen && memoryData !== null"
-          :agent-id="memoryAgentId ?? ''"
-          :access-token="readSessionToken()"
-          :overview="memoryData"
-          :loading="memoryLoading"
-          @refresh="loadMemory"
-        />
-        <div v-if="memoryOpen && memoryData === null && memoryLoading" class="inline-empty">
-          正在读取记忆…
-        </div>
-        <div v-if="memoryOpen && memoryData === null && !memoryLoading" class="inline-empty">
-          {{ memoryAgentName }} 还没有可读的记忆。
         </div>
         <div ref="messageList" class="messages" aria-live="polite" @scroll.passive="onMessageScroll" @mouseenter="onMessagesEnter">
           <div v-if="detailLoading" class="inline-empty">正在加载消息…</div>

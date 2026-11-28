@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 69,
+  "iteration": 70,
   "currentTask": null,
   "completed": [
     "patch",
@@ -61,7 +61,8 @@
     "tool-steps",
     "failure-trail",
     "delete-pause",
-    "interrupt-self"
+    "interrupt-self",
+    "memory-no-ui"
   ],
   "history": [
     {
@@ -973,6 +974,19 @@
       "accept": "interrupt-self 16/16 + 全量 822/821 + vue-tsc 0 + vite build + 实测两 agent 产出记忆 + 破坏验证 2 条",
       "acceptExit": 0,
       "approach": "按文档删除被否决的设计；用可观察时序事实替代意图识别"
+    },
+    {
+      "n": 70,
+      "task": "memory-no-ui",
+      "title": "删掉记忆面板：记忆的界面是文件",
+      "outcome": "PASS",
+      "strategy": "CORRECTION",
+      "note": "用户判断\"四个参考产品都没有记忆界面\"、\"记忆是文件，待审是单独视图，都不该挂会话旁边\"、\"待审应是 agent 的一个工具动作而不是面板\"。核文档：§12.1 四产品记忆正文分别是 Claude Code 文件/Codex SQLite/EasyCode SQLite+文件视图/DSH storage domain，没有一个做界面；§12.2 我们选文件；§13.3 关键句\"人能通读\"是\"短\"的副产品不是\"要给人界面\"（结构：记忆→自动进上下文→必须短→能通读）。删 MemoryPanel/api/types/按钮/样式，留审计接口与 MEMORY.md。★破坏验证又一次暴露测试太弱：把 button class=\"memory-entry\" 加回视图测试没挂，因为只查了已删的状态名没查按钮本身；修法同时查 CSS 类名和\"记忆\"二字后 not ok 3 挂。实测 MEMORY.md 是一屏可读的 markdown。",
+      "testsBefore": 822,
+      "testsAfter": 829,
+      "accept": "memory-no-ui 7/7 + 全量 829/828 + vue-tsc 0 + vite build + 实测审计接口与 MEMORY.md + 破坏验证 2 条（加强后）",
+      "acceptExit": 0,
+      "approach": "按文档删除错误设计；测试加强以挡住\"换写法回归\""
     }
   ],
   "blocked": [],
@@ -980,7 +994,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "记忆面板的形态待用户决定；观察插话记忆的噪声水平",
+  "next": "让 agent 能\"请人确认\"（发消息/邮件/审批），用 §9.7 的形态",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1130,6 +1144,12 @@
       "evidence": "只要人在 agent 干活期间说话就产生。实测一轮产生 2 条（不同 seq）。",
       "decision": "尚未观察是否噪声化。若过多，可只在\"人插话后我仍继续同方向\"时才记。",
       "next": "跑一段时间后统计 SELF 记忆里插话类的占比。"
+    },
+    {
+      "what": "待审（CANDIDATE 确认）失去了界面交互",
+      "evidence": "MemoryPanel 已删，人无法点\"对/不对\"。现在只能靠路径②（独立复现 N=3）或 CLI。",
+      "decision": "文档说路径②不依赖人，所以记忆仍能晋升；但人失去了路径①。用户已指定方向：把\"请人确认\"做成 agent 的一个动作（发消息/邮件/审批），不是系统开面板。",
+      "next": "按 §9.7 晨会与日报的形态实现：agent 说一句\"这条等你拍板\"，人回一个字；用 replyToSeq 引用。不要新建原语（§8.3 的原则）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
