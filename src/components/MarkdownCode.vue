@@ -25,6 +25,7 @@
 import { computed, ref } from 'vue';
 
 import { highlight, LINE_NUMBER_THRESHOLD } from '../../local/src/code-highlight.js';
+import { withinHighlightBudget } from '../../local/src/parse-cache.js';
 
 const props = defineProps<{
   /** 原始代码文本（复制用这个）。 */
@@ -42,7 +43,31 @@ const expanded = ref(false);
  * 〔为什么用 computed〕`highlight` 是纯函数，同一输入必然同一输出 →
  * 天然缓存，文本不变不会重新分词（§9.3）。
  */
-const result = computed(() => highlight(props.code, props.lang, { noTruncate: expanded.value }));
+/**
+ * 高亮结果（带 4ms 预算，§9.4）。
+ *
+ * 〔为什么要测量〕高亮是自写正则，最坏情况不可预知。
+ * 超过 4ms 就**不着色** —— 内容照样显示（等宽代码块），只是没有颜色。
+ * 这比"为了着色卡住界面"好得多。
+ */
+const result = computed(() => {
+  const start = Date.now();
+  const highlighted = highlight(props.code, props.lang, { noTruncate: expanded.value });
+  const cost = Date.now() - start;
+  if (!withinHighlightBudget(cost)) {
+    /*
+     * 超预算：把每个 token 降级为 plain（等价于不着色）。
+     * 〔注意〕**保留文本本身**，只是丢掉颜色 —— 内容永不丢（§10）。
+     */
+    return {
+      ...highlighted,
+      lines: highlighted.lines.map((line) => [
+        { kind: 'plain' as const, text: line.map((tk) => tk.text).join('') },
+      ]),
+    };
+  }
+  return highlighted;
+});
 
 /** 是否显示行号：只在够长时显示（§6.2）。 */
 const showLineNumbers = computed(

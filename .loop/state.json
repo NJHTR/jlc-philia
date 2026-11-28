@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 95,
+  "iteration": 96,
   "currentTask": null,
   "completed": [
     "patch",
@@ -87,7 +87,8 @@
     "table-internalref-r3",
     "json-view-r4",
     "attachments-r5",
-    "image-policy-r6"
+    "image-policy-r6",
+    "stream-cache-r7"
   ],
   "history": [
     {
@@ -1337,6 +1338,19 @@
       "accept": "image-policy 26/26 + 全量 1067/1066 + vue-tsc 0 + vite build 1.17s + 产物含 md-img-card/md-img-card-load/md-img-rejected/md-img-collapse + 破坏验证 9 条命中 + 四轮核验 123 条全绿",
       "acceptExit": 0,
       "approach": "纯函数分类；无 src 不渲染 img；负例穷举；逐层透传 conversationId"
+    },
+    {
+      "n": 96,
+      "task": "stream-cache-r7",
+      "title": "R7：流式分块 + 解析缓存 + 预算打点",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 §14 推进 R7。产出 local/src/stream-split.ts（250 行，纯函数 splitStream + 有状态 StreamSplitter）、24 条测试、local/src/parse-cache.ts（180 行 LRU+预算）、18 条测试、MarkdownBody 加流式两段渲染、MarkdownCode 接高亮预算。★分块规则三条：未闭合围栏代码块内的空行不算段落边界（块内不解析）、段落边界冻结到边界、尾块超 4KB 强制截断且切点落在换行处（任意位置切会把 **粗 和 体** 切开导致格式偶尔失效）。★★实测推翻设计一句乐观表述：设计只说\"解析量从 O(n²) 降到 O(n×尾块)\"，实测三档样本 115/575/2300 字符，字符降低 41.2%/75.8%/83.5%（越长越好 ✓），但解析调用数反而多 13.3%/11.1%/12.2% —— 因为分块后每步要分别解析已完成块和尾块，尾块很短但调用有固定开销；已补进设计 §9.2 并据此只在 streaming 时启用分块（历史消息走整段解析）。★缓存：键=id+contentHash、LRU 500 用 Map 插入顺序 delete+set 移到末尾不需链表、哈希用 32 位滚动+长度（不需抗碰撞，碰撞只导致一次错缓存）。★预算：解析 8ms 超则该条降级纯文本（内容保留）、高亮 4ms 超则不着色。★一处测试数据写错：强制截断测试构造 100 行 2089 字符没超 4KB 所以 forced=false，断言\"切点错\"实际是\"没触发\"；改 300 行后通过并写进注释。★破坏验证两处（代码块边界/强制截断位置）3 条精确命中。★日志记的\"高亮预算没接进渲染\"当场补完。",
+      "testsBefore": 1067,
+      "testsAfter": 1109,
+      "accept": "stream-split 24/24 + parse-cache 18/18 + 全量 1109/1108 + vue-tsc 0 + vite build 1.17s + 破坏验证 3 条命中 + 四轮核验 123 条全绿 + 实测三档收益数据",
+      "acceptExit": 0,
+      "approach": "冻结已完成块只重解析尾块；LRU 用 Map 插入顺序；预算作为降级触发点；实测修正设计的乐观表述"
     }
   ],
   "blocked": [],
@@ -1344,7 +1358,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R7：流式冻结 + 缓存 + 解析预算 8ms 打点",
+  "next": "R8：虚拟滚动（仅实测需要时）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1746,6 +1760,18 @@
       "evidence": "要靠 naturalHeight 才知道是否超过 400px，而它加载完才有。",
       "decision": "已记录为已知瑕疵；修它需要额外探测尺寸（head 请求或服务端存 width/height）。",
       "next": "MessageRef 已有 width/height 字段，附件场景可以用它提前折叠。"
+    },
+    {
+      "what": "流式未在浏览器实测",
+      "evidence": "分块逻辑有 24 条测试，但打字过程中会不会闪/跳动需要实际看。",
+      "decision": "逻辑已验证，观感未验证。",
+      "next": "发一条长消息观察流式渲染。"
+    },
+    {
+      "what": "调用数 +12% 的代价接受了但没优化",
+      "evidence": "实测三档样本调用数都多约 12%（已完成块与尾块分别解析）。",
+      "decision": "字符量降低 83.5% 收益更大，接受这个代价；可考虑\"尾块小于 N 字符不解析\"进一步优化。",
+      "next": "若流式出现卡顿，再考虑尾块最小阈值。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

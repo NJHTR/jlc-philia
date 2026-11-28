@@ -490,6 +490,7 @@ watch(
         :text="streaming ? (liveContent ?? message.content) : message.content"
         compact
         :conversation-id="conversationId ?? ''"
+        :streaming="streaming"
       />
     </div>
 
