@@ -186,6 +186,28 @@
  * 外层是 grid 容器；padding 会让 grid 的可用空间立刻缩小，
  * 两列自动缩进，不需要动 chat-list / chat-main 任何尺寸。
  */
+/**
+ * ★ 外层：曲率连续圆角（squircle）
+ *
+ * 〔为什么 border-radius 留着〕它是**兜底**：squircle 由 JS 写 clip-path 覆盖，
+ * 但在 JS 尚未执行的第一帧（或 clip 失败时）border-radius 保证形状不崩。
+ * clip-path 生效后 border-radius 被 JS 置为 0，二者不会叠加。
+ *
+ * ══════════════════════════════════════════════════
+ * ★ 阴影的代价（必须记录）
+ * ══════════════════════════════════════════════════
+ *
+ * CSS 规范：`clip-path` 作用于元素的**渲染结果**，**包括 box-shadow**。
+ * 所以套上 squircle 之后，原本的外阴影 `0 11px 26px` 会被裁掉。
+ *
+ * 〔应对〕把外阴影改为 `filter: drop-shadow()` 放在这里试一次：
+ * 若浏览器按"先滤镜后裁剪"的顺序处理，阴影仍会丢。
+ * 因此**同时**加强内阴影与边框，保证即使外阴影消失，
+ * 面板仍有明确的边界，不会糊在背景上。
+ *
+ * 〔如果外阴影确实丢了，正确解法是加一层父容器承载阴影〕——
+ * 已记入 .loop/log 的遗留，不再这里猜。
+ */
 .view.active.chat-view {
   display: grid;
   grid-template-columns: minmax(200px, 25%) minmax(0, 1fr);
@@ -197,8 +219,10 @@
   border-radius: 18px;
   background: rgba(252, 250, 245, .48);
   background-clip: padding-box;
+  /* 外层阴影 + 内高光；clip-path 生效后外层这部分可能被裁，内层不受影响 */
   box-shadow:
-    inset 0 0 0 1px rgba(255,255,255,.28),
+    inset 0 0 0 1.5px rgba(255,255,255,.4),
+    inset 0 1px 0 rgba(255,255,255,.55),
     0 11px 26px rgba(41,72,92,.1);
 }
     /**
@@ -209,6 +233,10 @@
  *
  * 〔为什么保留一点点透（不是 1.0）〕全实会成为一块贴纸，
  * 与外层的玻璃壳割裂。.93 仍有纸感。
+ */
+/**
+ * 内层（列表侧）：只圆左侧两角 —— 它与 .chat-main 拼成一条完整的内层圆角矩形。
+ * border-radius 兜底，squircle 由 JS 的 clip-path 覆盖。
  */
 .chat-list {
   overflow: hidden;

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 80,
+  "iteration": 81,
   "currentTask": null,
   "completed": [
     "patch",
@@ -72,7 +72,8 @@
     "composer-capsule",
     "zindex",
     "composer-focus",
-    "composer-split"
+    "composer-split",
+    "squircle-v4"
   ],
   "history": [
     {
@@ -1127,6 +1128,19 @@
       "accept": "vue-tsc 0 + vite build 1.14s + composer-split.png 验证三种高度工具栏都锚定",
       "acceptExit": 0,
       "approach": "行定义反转 + 三元素重定位 + DOM 顺序对齐视觉"
+    },
+    {
+      "n": 81,
+      "task": "squircle-v4",
+      "title": "V4 落地：曲率连续圆角（squircle）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户从 6 个对照变体里选 V4（内外都 squircle）。算法来自 phamfoo/figma-squircle 的 draw.ts（注释指回 Figma 博客 + MartinRGB）：p=(1+s)R、arcMeasure=90(1-s)、arcLength=sin(arcMeasure/2)*R*√2、a=2b、b=(p-arcLength-c-d)/3。关键理解：曲率连续不是换曲线，而是把圆弧削短、用两段贝塞尔把曲率从 0 平滑补上。必须用 JS 因为 border-radius 只能画圆弧、clip-path 需要具体像素尺寸。分两层：local/src/squircle.ts 纯数学可测、src/lib/squircle-apply.ts 量尺寸写样式带 ResizeObserver。★测试自己写错一次：正则剥离式校验先删字母再删数字会把负号留下导致误报，改成逐 token 校验。★两个代价如实记录：① clip-path 会裁掉 box-shadow——而这正是实验台里 V3/V4 显式设 boxShadow=none 的效果，用户看到并喜欢的本来就是无外阴影版本，所以不额外加父容器去救 ② path 是绝对像素，resize 必须重算，用 ResizeObserver+rAF 节流且尺寸没变不重算。内层只圆外侧两角（列表左、会话右），因为两块拼成一条完整内层矩形，全圆会在接缝露缝；border-radius 保留兜底。",
+      "testsBefore": 841,
+      "testsAfter": 859,
+      "accept": "squircle 18/18 + 全量 859/858 + vue-tsc 0 + vite build + 构建产物确认含 arcLength/clipPath",
+      "acceptExit": 0,
+      "approach": "内联 Figma 算法（不引依赖）；纯函数严格测试；ResizeObserver 重算；保留 border-radius 兜底"
     }
   ],
   "blocked": [],
@@ -1134,7 +1148,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "share_memory 投递通道（第 71 轮遗留）",
+  "next": "把 squircle 用到输入框与气泡；或统一半径语言",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1368,6 +1382,24 @@
       "evidence": "工具栏移到底部后输入框视觉重心上移，最高状态下 28px 额外留白显得空。",
       "decision": "需要看真实截图决定是否缩到 +20。",
       "next": "实测后调整 syncComposerReserve 里的常量。"
+    },
+    {
+      "what": "面板外阴影被 clip-path 裁掉",
+      "evidence": "CSS 规范：clip-path 作用于渲染结果包括 box-shadow。实验台 V3/V4 也显式设了 boxShadow=none。",
+      "decision": "用户选的就是无阴影版本，本轮不加父容器去救。补偿：加强内阴影与边框。",
+      "next": "若之后觉得面板不够浮，加一层父容器承载 filter: drop-shadow()（作用于父级渲染 alpha，会跟随子元素 clip 形状）。"
+    },
+    {
+      "what": "输入框(28px)与气泡(14px)仍是圆弧",
+      "evidence": "本轮只给面板三条边做 squircle；composer 与 bubble 未接。",
+      "decision": "小半径下曲率差更明显，但用户没提。",
+      "next": "把 applySquircle 也用到 .composer 与 .bubble，注意 bubble 数量多、ResizeObserver 开销需评估。"
+    },
+    {
+      "what": "半径语言仍六种（999/74/28/18/14/10/6）",
+      "evidence": "本轮只解决面板的同心+曲率，未统一语言。",
+      "decision": "统一语言改动面大，需单独一轮。",
+      "next": "定 容器18 / 内容14 / 控件8 三档，胶囊只给导航栏。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>圆角对照实验台</title>
+    <style>
+      :root {
+        --outer-r: 18px;
+        --inner-r: 14px;
+        --pad: 16px;
+        --warm-outer: rgba(252, 250, 245, 0.48);
+        --warm-inner: rgba(251, 249, 244, 0.93);
+        color-scheme: light;
+      }
+      html, body {
+        margin: 0;
+        padding: 24px;
+        font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
+        background: #e9e4dc;
+        color: #26343b;
+      }
+      h1 { font-size: 18px; margin: 0 0 6px; }
+      .lead { font-size: 13px; color: #6b6257; margin: 0 0 24px; max-width: 780px; line-height: 1.6; }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+        gap: 26px;
+      }
+
+      .card { display: flex; flex-direction: column; gap: 10px; }
+      .card h2 { font-size: 14px; margin: 0; }
+      .card .why { font-size: 11.5px; color: #7a6f62; line-height: 1.55; margin: 0; }
+      .card .verdict { font-size: 11.5px; color: #8a5a00; }
+
+      /* ── 被测面板：外层 ───────────────────────────── */
+      .panel {
+        position: relative;
+        display: grid;
+        grid-template-columns: 132px minmax(0, 1fr);
+        height: 260px;
+        padding: var(--pad);
+        border: 1px solid rgba(255, 255, 255, 0.92);
+        border-radius: var(--outer-r);
+        background: var(--warm-outer);
+        box-shadow:
+          inset 0 0 0 1px rgba(255, 255, 255, 0.28),
+          0 11px 26px rgba(41, 72, 92, 0.1);
+        overflow: hidden;
+      }
+      /* ── 内层 ─────────────────────────────────────── */
+      .inner-list,
+      .inner-main {
+        background: var(--warm-inner);
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .inner-list {
+        border-right: 1px solid rgba(226, 222, 214, 0.75);
+        border-radius: var(--inner-r) 0 0 var(--inner-r);
+        padding: 10px;
+      }
+      .inner-main {
+        position: relative;
+        border-radius: 0 var(--inner-r) var(--inner-r) 0;
+        padding: 8px 10px;
+      }
+      .inner-title {
+        font-size: 11px;
+        color: #4a4038;
+        margin-bottom: 8px;
+      }
+
+      /* ── 气泡 ─────────────────────────────────────── */
+      .bub {
+        font-size: 12px;
+        line-height: 1.55;
+        padding: 8px 12px;
+        border: 1px solid rgba(214, 226, 234, 0.9);
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.94);
+        box-shadow: 0 1px 3px rgba(52, 76, 92, 0.08);
+        margin-bottom: 8px;
+        max-width: 210px;
+      }
+      .bub.out {
+        margin-left: auto;
+        background: rgba(233, 245, 235, 0.95);
+        border-color: rgba(203, 224, 208, 0.9);
+      }
+
+      /* ── 悬浮输入框 ───────────────────────────────── */
+      .composer {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 10px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: minmax(0, 1fr) auto;
+        padding: 2px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.92);
+        border-radius: var(--comp-r, 28px);
+        background: rgba(253, 251, 247, 0.74);
+        box-shadow:
+          inset 0 1px rgba(255, 255, 255, 0.85),
+          0 2px 4px rgba(70, 58, 44, 0.06),
+          0 10px 28px rgba(70, 58, 44, 0.13);
+      }
+      .composer .ph {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        font-size: 11px;
+        color: #968f85;
+        padding: 8px 4px 2px;
+      }
+      .composer .tools {
+        grid-column: 1;
+        grid-row: 2;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        padding: 0 2px 6px;
+        color: #75838f;
+      }
+      .composer .tools i {
+        width: 15px;
+        height: 15px;
+        border: 1px solid currentColor;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .composer .send {
+        grid-column: 2;
+        grid-row: 2;
+        align-self: center;
+        margin: 0 0 6px 8px;
+        height: 26px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 16px;
+        background: linear-gradient(180deg, rgba(74, 140, 190, 0.96), rgba(49, 111, 159, 0.96));
+        color: #fff;
+        font-size: 10px;
+      }
+
+      /* ── 变体覆写：只改半径 ───────────────────────── */
+      .v0 { --outer-r: 18px; --inner-r: 14px; --comp-r: 28px; }
+      .v1 { --outer-r: 18px; --inner-r: 2px;  --comp-r: 28px; }
+      .v2 { --outer-r: 30px; --inner-r: 14px; --comp-r: 28px; }
+      .v3 { --outer-r: 18px; --inner-r: 14px; --comp-r: 28px; }
+      .v3 .panel { border-radius: 0; border: 0; }
+      .v4 { --outer-r: 30px; --inner-r: 14px; --comp-r: 28px; }
+      .v4 .panel, .v4 .inner-list, .v4 .inner-main { border-radius: 0; border: 0; }
+      .v5 { --outer-r: 30px; --inner-r: 14px; --comp-r: 28px; }
+      .v5 .inner-list { border-radius: 0 0 0 0; }
+    </style>
+  </head>
+  <body>
+    <h1>圆角对照实验台</h1>
+    <p class="lead">
+      每个方块渲染同一段界面（外层玻璃壳 + 内边距 + 内层实心面 + 气泡 + 悬浮输入框），
+      只有圆角策略不同。请重点看<strong>面板四角</strong>、<strong>气泡四角</strong>、
+      <strong>输入框两端</strong>，哪个「直线转圆角」的地方最不突兀。
+    </p>
+
+    <div class="grid" id="grid"></div>
+
+    <script>
+      // ── Figma squircle path 生成（来自 phamfoo/figma-squircle 的算法）──
+      function pathParams({ R, s, budget }) {
+        let p = (1 + s) * R;
+        const arcMeasure = 90 * (1 - s);
+        const arcLen = Math.sin((arcMeasure * Math.PI / 180) / 2) * R * Math.SQRT2;
+        const angleAlpha = (90 - arcMeasure) / 2;
+        const p3p4 = R * Math.tan(((angleAlpha * Math.PI) / 180) / 2);
+        const angleBeta = (45 * s * Math.PI) / 180;
+        const c = p3p4 * Math.cos(angleBeta);
+        const d = c * Math.tan(angleBeta);
+        let b = (p - arcLen - c - d) / 3;
+        let a = 2 * b;
+        if (p > budget) {
+          const p1ToP3Max = budget - d - arcLen - c;
+          const minA = p1ToP3Max / 6;
+          b = Math.min(b, p1ToP3Max - minA);
+          a = p1ToP3Max - b;
+          p = Math.min(p, budget);
+        }
+        return { a, b, c, d, p, arcLen, R };
+      }
+
+      function squirclePath(w, h, radius, smoothing) {
+        const budget = Math.min(w, h) / 2;
+        const R = Math.min(radius, budget);
+        const pr = pathParams({ R, s: smoothing, budget });
+        const { a, b, c, d, p, arcLen } = pr;
+        if (!R) return `M 0 0 H ${w} V ${h} H 0 Z`;
+        const n = (v) => Number(v.toFixed(3));
+        // 右上
+        const tr = `c ${n(a)} 0 ${n(a + b)} 0 ${n(a + b + c)} ${n(d)}
+                    a ${n(R)} ${n(R)} 0 0 1 ${n(arcLen)} ${n(arcLen)}
+                    c ${n(d)} ${n(-c)} ${n(d)} ${n(-(b + c))} ${n(d)} ${n(-(a + b + c))}`;
+        // 右下
+        const br = `c 0 ${n(a)} 0 ${n(a + b)} ${n(-d)} ${n(a + b + c)}
+                    a ${n(R)} ${n(R)} 0 0 1 ${n(-arcLen)} ${n(arcLen)}
+                    c ${n(-c)} ${n(d)} ${n(-(b + c))} ${n(d)} ${n(-(a + b + c))} ${n(d)}`;
+        // 左下
+        const bl = `c ${n(-a)} 0 ${n(-(a + b))} 0 ${n(-(a + b + c))} ${n(-d)}
+                    a ${n(R)} ${n(R)} 0 0 1 ${n(-arcLen)} ${n(-arcLen)}
+                    c ${n(-d)} ${n(-c)} ${n(-d)} ${n(-(b + c))} ${n(-d)} ${n(-(a + b + c))}`;
+        // 左上
+        const tl = `c 0 ${n(-a)} 0 ${n(-(a + b))} ${n(d)} ${n(-(a + b + c))}
+                    a ${n(R)} ${n(R)} 0 0 1 ${n(arcLen)} ${n(-arcLen)}
+                    c ${n(c)} ${n(-d)} ${n(b + c)} ${n(-d)} ${n(a + b + c)} ${n(-d)}`;
+        return `M ${n(w - p)} 0 ${tr} L ${n(w)} ${n(h - p)} ${br} L ${n(p)} ${n(h)} ${bl} L 0 ${n(p)} ${tl} Z`;
+      }
+
+      const VARIANTS = [
+        {
+          id: 'v0',
+          title: 'V0 · 现状（基线）',
+          why: '外层 18px / 内边距 16px / 内层 14px。<br>同心要求是 18−16=<b>2px</b>，实际 14px → <b>误差 12px</b>。',
+        },
+        {
+          id: 'v1',
+          title: 'V1 · 同心：内层压到 2px',
+          why: '内层 14 → 2px，与 18px 外层同心。<br>代价：内层几乎变方，「独立卡片」感消失。',
+        },
+        {
+          id: 'v2',
+          title: 'V2 · 同心：外层放大到 30px',
+          why: '外层 18 → 30px，30−16=<b>14px</b> = 内层。<br>同心成立，且<b>内层 14px 圆角感保留</b>。',
+        },
+        {
+          id: 'v3',
+          title: 'V3 · clip-path squircle（s=0.55）',
+          why: '外层用贝塞尔 squircle，曲率连续。<br>注意：<b>外阴影被裁掉</b>（无阴影）。',
+          squircle: 0.55,
+        },
+        {
+          id: 'v4',
+          title: 'V4 · 内外都 squircle（s=0.55）',
+          why: '外层 + 内层都用 squircle。<br>曲率连续 + 同心，但需要两个 clip-path。',
+          squircle: 0.55,
+          innerSquircle: 0.55,
+        },
+        {
+          id: 'v5',
+          title: 'V5 · V2 + 输入框 20px',
+          why: '外层 30px、内层 14px，输入框从 28 → 20px。<br>让胶囊与内层圆角的「语言」更接近。',
+          compR: 20,
+        },
+      ];
+
+      function mock(v) {
+        return `
+          <div class="card ${v.id}">
+            <h2>${v.title}</h2>
+            <p class="why">${v.why}</p>
+            <div class="panel" data-panel="${v.id}">
+              <div class="inner-list" data-inner="${v.id}">
+                <div class="inner-title">最近会话</div>
+                <div style="font-size:11px;color:#8a8078">a-code、a-writer</div>
+                <div style="font-size:10px;color:#a89e94;margin-top:2px">a-writer：READEME…</div>
+              </div>
+              <div class="inner-main" data-main="${v.id}">
+                <div class="inner-title">a-code、a-writer</div>
+                <div class="bub">对外发函前必须先列出缺少的要件清单再问人</div>
+                <div class="bub out">这条等你拍板</div>
+                <div class="composer" style="--comp-r: ${v.compR || 28}px">
+                  <div class="ph">发送给 a-code、a-writer</div>
+                  <div class="tools"><i></i><i></i></div>
+                  <button class="send">发送</button>
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      document.getElementById('grid').innerHTML = VARIANTS.map(mock).join('');
+
+      // 应用 squircle
+      for (const v of VARIANTS) {
+        if (!v.squircle) continue;
+        const panel = document.querySelector(`[data-panel="${v.id}"]`);
+        const w = panel.clientWidth, h = panel.clientHeight;
+        const d = squirclePath(w, h, 18, v.squircle);
+        panel.style.clipPath = `path('${d}')`;
+        panel.style.boxShadow = 'none';           // clip-path 会裁掉阴影
+        panel.style.border = '0';
+        if (v.innerSquircle) {
+          for (const attr of ['inner', 'main']) {
+            const el = document.querySelector(`[data-${attr}="${v.id}"]`);
+            const iw = el.clientWidth, ih = el.clientHeight;
+            const innerD = squirclePath(iw, ih, 14, v.innerSquircle);
+            el.style.clipPath = `path('${innerD}')`;
+            el.style.borderRadius = '0';
+            el.style.border = '0';
+          }
+        }
+      }
+    </script>
+  </body>
+</html>

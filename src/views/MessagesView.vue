@@ -12,6 +12,7 @@ import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
 import { subscribeStream, type StreamEvent } from '../api/stream';
+import { applySquircle, OUTER_RADIUS, INNER_RADIUS } from '../lib/squircle-apply';
 
 const route = useRoute();
 const router = useRouter();
@@ -144,6 +145,12 @@ const sending = ref(false);
 const error = ref('');
 const messageError = ref('');
 const messageList = ref<HTMLElement | null>(null);
+/** 三个承载 squircle 的元素（外层玻璃壳 / 内层两块）。 */
+const chatViewEl = ref<HTMLElement | null>(null);
+const chatListEl = ref<HTMLElement | null>(null);
+const chatMainEl = ref<HTMLElement | null>(null);
+/** 卸载时释放 ResizeObserver。 */
+let disposeSquircle: (() => void) | null = null;
 const newConversationOpen = ref(false);
 const selectedContacts = ref<string[]>([]);
 const groupName = ref('');
@@ -216,6 +223,39 @@ async function selectConversation(id: string, updateRoute = true) {
  * **只在用户本来就在底部时才滚** —— 否则用户往上翻历史时会被强行拽回来，
  * 这是聊天界面最常见的坏体验。
  */
+/**
+ * 给面板套上 squircle（曲率连续圆角）。
+ *
+ * 〔为什么只圆外侧两角的内层〕`.chat-list` 与 `.chat-main` 是并排的两块，
+ * 它们**合起来**才是内层的一个圆角矩形。全圆会让中间接缝处出现两段多余的弧。
+ * 所以：列表只圆左两角、会话区只圆右两角。
+ *
+ * 〔为什么外层要等 nextTick〕`clientWidth/clientHeight` 需要布局完成。
+ */
+function applyPanelSquircle(): void {
+  disposeSquircle?.();
+  disposeSquircle = null;
+
+  const outer = chatViewEl.value;
+  const list = chatListEl.value;
+  const main = chatMainEl.value;
+  if (outer === null || list === null || main === null) return;
+
+  const disposers: Array<() => void> = [
+    applySquircle(outer, { radius: OUTER_RADIUS }),
+    applySquircle(list, {
+      radius: { topLeft: INNER_RADIUS, bottomLeft: INNER_RADIUS, topRight: 0, bottomRight: 0 },
+    }),
+    applySquircle(main, {
+      radius: { topRight: INNER_RADIUS, bottomRight: INNER_RADIUS, topLeft: 0, bottomLeft: 0 },
+    }),
+  ];
+
+  disposeSquircle = () => {
+    for (const d of disposers) d();
+  };
+}
+
 async function scrollToBottom(force = false): Promise<void> {
   await nextTick();
   const el = messageList.value;
@@ -226,6 +266,8 @@ async function scrollToBottom(force = false): Promise<void> {
    * （后者只在用户打字变高时才触发）。
    */
   syncComposerReserve();
+  // 切会话/首屏后尺寸可能变，路径需要重算
+  applyPanelSquircle();
   if (!force && !atBottom.value) return;
   el.scrollTop = el.scrollHeight;
 }
@@ -521,11 +563,16 @@ async function refreshReadStates() {
 onMounted(() => {
   void loadConversations();
   // 首屏也同步一次：scrollToBottom 不一定被调用（还没选中会话）
-  void nextTick().then(syncComposerReserve);
+  void nextTick().then(() => {
+    syncComposerReserve();
+    applyPanelSquircle();
+  });
   relativeTimeTimer = window.setInterval(() => { relativeNow.value = Date.now(); }, 30000);
   readStateTimer = window.setInterval(() => { void refreshReadStates(); }, 15000);
 });
 onBeforeUnmount(() => {
+  disposeSquircle?.();
+  disposeSquircle = null;
   unsubscribe?.();
   unsubscribe = null;
   window.clearTimeout(scrollIdleTimer);
@@ -539,8 +586,8 @@ watch(() => route.query.conversation, (value) => {
 </script>
 
 <template>
-  <section class="view chat-view active" aria-label="消息">
-    <aside class="chat-list">
+  <section ref="chatViewEl" class="view chat-view active" aria-label="消息">
+    <aside ref="chatListEl" class="chat-list">
       <div class="list-heading"><span>最近会话</span><button type="button" class="list-add" aria-label="新建会话" title="新建会话" @click="openNewConversation"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></svg></button></div>
       <label class="search-small"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.8 12.8 4.2 4.2" /></svg><textarea v-model="query" rows="1" placeholder="搜索会话" aria-label="搜索会话" @input="resizeInput" /></label>
       <div v-if="loading" class="list-state">正在加载会话…</div>
@@ -556,7 +603,7 @@ watch(() => route.query.conversation, (value) => {
       <div v-if="!loading && !error && !filtered.length" class="list-state">暂无匹配会话</div>
     </aside>
 
-    <div class="chat-main">
+    <div ref="chatMainEl" class="chat-main">
       <template v-if="detail">
         <div class="chat-title">
           <strong>{{ detail.name }}</strong>
