@@ -146,18 +146,26 @@ test('★★ 认不出形状的 JSON 也要能展开看（原来被丢弃）', (
   const content = JSON.stringify(value);
   const d = buildDetail('some_new_tool', value, content);
   assert.ok(d !== undefined, '不该返回 undefined —— 那会让界面只剩一行字数');
-  assert.equal(d.kind, 'text');
-  if (d.kind === 'text') {
-    assert.match(d.text, /someField/, '内容要能看见');
-    assert.match(d.text, /\n/, '应该格式化过（有换行）');
+  /*
+   * 〔R4 变更〕第 86 轮这里是 `kind: 'text'` + 格式化字符串。
+   * R4 改成 `kind: 'json'` + 结构化 value：渲染层要做逐 token 着色与
+   * 逐层折叠，必须有结构而不是一段好看点的字符串（§6.1）。
+   * 断言跟着改，但**"内容要能看见"这个性质不变**。
+   */
+  assert.equal(d.kind, 'json');
+  if (d.kind === 'json') {
+    assert.deepEqual(d.value, value, '结构必须原样保留');
   }
 });
 
-test('★ 未知 JSON 的文本有长度上限', () => {
+test('★ 未知 JSON 的 value 原样保留（结构不丢）', () => {
   const value = { blob: 'x'.repeat(9000) };
   const d = buildDetail('weird', value, JSON.stringify(value));
-  assert.equal(d?.kind, 'text');
-  if (d?.kind === 'text') assert.ok(d.text.length <= 2000, `应 <= 2000，实际 ${d.text.length}`);
+  assert.equal(d?.kind, 'json');
+  // 长字符串的折叠由渲染层（buildJsonView）负责，不在这一层截断
+  if (d?.kind === 'json') {
+    assert.equal((d.value as { blob: string }).blob.length, 9000);
+  }
 });
 
 test('坏 JSON 不崩（原样给出）', () => {

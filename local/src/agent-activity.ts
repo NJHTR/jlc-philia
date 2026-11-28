@@ -110,6 +110,21 @@ export type ToolDetail =
       items: Array<{ name: string; kind: string }>;
       truncated: boolean;
     }
+  | {
+      /**
+       * 结构化 JSON（R4）。
+       *
+       * 〔为什么不直接用 `text` 装格式化后的字符串〕
+       * 因为渲染层要做**逐 token 着色 + 逐层折叠**，
+       * 必须有结构；字符串只能整块显示（§6.1）。
+       *
+       * 〔为什么 value 是 unknown〕它就是工具返回的原始结构，
+       * 不同工具形状不同。渲染层用 `buildJsonView` 逐层遍历，
+       * 不需要预先知道形状。
+       */
+      kind: 'json';
+      value: unknown;
+    }
   | { kind: 'text'; text: string };
 
 export interface ToolCallView {
@@ -500,10 +515,23 @@ export function buildDetail(
     const trimmed = content.trimStart();
     const isJson = trimmed.startsWith('{') || trimmed.startsWith('[');
     if (isJson) {
-      // 尽量格式化；失败就原样（缩进比紧凑好读）
+      /*
+       * ★ R4：能解析的 JSON 走**结构化视图**，而不是一段格式化文本。
+       *
+       * 〔为什么不再 `JSON.stringify(…, null, 2)` 当文本给〕
+       * 那只是"好看一点的字符串"：不能折叠、不能着色、
+       * 深层结构要人自己数括号。§6.1 要求的是五类着色 + 深度折叠。
+       *
+       * 〔为什么把 value 送出去而不是字符串〕
+       * 渲染层要逐 token 着色、逐层折叠，必须有结构。
+       * 而且这个 value 本来就是 JSON（能序列化才能走到这里），
+       * 所以跨 API 传输没问题。
+       *
+       * 〔解析失败怎么办〕退回纯文本（§10）——坏 JSON 也要能看。
+       */
       try {
-        const pretty = JSON.stringify(JSON.parse(content), null, 2);
-        return { kind: 'text', text: pretty.slice(0, MAX_TEXT) };
+        const parsed: unknown = JSON.parse(content);
+        return { kind: 'json', value: parsed };
       } catch {
         return { kind: 'text', text: content.slice(0, MAX_TEXT) };
       }

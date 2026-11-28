@@ -27,6 +27,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
 import { avatarForId } from '../utils/avatar';
 import MarkdownBody from './MarkdownBody.vue';
+import MarkdownJson from './MarkdownJson.vue';
 
 const emit = defineEmits<{ jump: [id: string] }>();
 
@@ -436,6 +437,13 @@ watch(
                       </li>
                     </ul>
                   </template>
+                  <!--
+                    ★ 结构化 JSON 走 JSON 视图（R4）：深度折叠 + 五类着色。
+                    〔为什么不再用 <pre> 显示格式化字符串〕
+                    那只是"好看一点的字符串"：不能折叠、不能着色，
+                    深层结构要人自己数括号（§6.1）。
+                  -->
+                  <MarkdownJson v-else-if="tool.detail.kind === 'json'" :value="tool.detail.value" />
                   <pre v-else class="detail-text">{{ detailText(tool.detail) }}</pre>
                 </div>
               </li>

@@ -103,6 +103,11 @@ export type ToolDetail =
       }>;
       truncated: boolean;
     }
+  | {
+      /** 结构化 JSON（R4）：渲染层逐 token 着色、逐层折叠。 */
+      kind: 'json';
+      value: unknown;
+    }
   | { kind: 'text'; text: string };
 
 /** L2 步骤 + L3 证据指针（与服务端 TraceStepView 同形）。 */

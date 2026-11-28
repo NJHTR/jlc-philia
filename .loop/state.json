@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 92,
+  "iteration": 93,
   "currentTask": null,
   "completed": [
     "patch",
@@ -84,7 +84,8 @@
     "render-design-evidence",
     "markdown-r1",
     "code-highlight-r2",
-    "table-internalref-r3"
+    "table-internalref-r3",
+    "json-view-r4"
   ],
   "history": [
     {
@@ -1295,6 +1296,19 @@
       "accept": "r3 31/31 + 全量 989/988 + vue-tsc 0 + vite build 1.22s + 产物含 md-table/md-ref/md-table-toggle + 破坏验证 4 条命中 + 四轮核验 123 条全绿",
       "acceptExit": 0,
       "approach": "表格在段落前判断；切单元格感知反引号；内部引用在解析层识别；对设计做修正并记录理由"
+    },
+    {
+      "n": 93,
+      "task": "json-view-r4",
+      "title": "R4：JSON 视图（折叠/五类着色/循环引用/非有限数字）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 §14 推进 R4。产出 local/src/json-view.ts（300 行纯函数产结构化行）、35 条测试、MarkdownJson.vue（折叠+着色+复制）、agent-activity 兜底从 text 改 json、chat.ts 类型同步、AgentMessage 接线。★决策：①产出行不产出字符串（否则渲染层要么 v-html 禁止，要么重新解析一遍双重工作）②★WeakSet 必须离开时 delete——只在进入 add 会让 {a:shared,b:shared} 被误判成循环引用，有专门测试钉住 ③非有限数字显示 null (Infinity) 附注原值，否则人看到 null 会以为原值就是 null ④长字符串折叠不截断（截断永久丢内容）⑤折叠状态记\"已展开的路径\"不记\"已折叠的路径\"。★折叠过滤不能用 CSS：JSON 每行是平铺列表项不是父子 DOM，深层折叠要隐藏整段子行，只能在 computed 里按\"最近未展开祖先\"过滤（用 hiddenUnder 变量）。★一处测试自身的错被报错信息误导：not ok 32 报 Cannot convert object to primitive value 看起来像 buildJsonView 抛错，实际是我写的失败提示 String(Object.create(null)) 抛错——TypeError 发生在构造提示时不在被测函数里；改成用索引做提示。★一处预期行为变更：第 86 轮两条测试断言兜底是 text+格式化字符串，R4 改成 json+结构化 value（§6.1 要求），已更新并保留\"内容要能看见\"性质。★破坏验证三处（去循环检测/非有限数字当普通/键排序）6 条精确命中。★补设计 §12 的五条 JSON 验收条目。",
+      "testsBefore": 989,
+      "testsAfter": 1024,
+      "accept": "json-view 35/35 + 全量 1024/1023 + vue-tsc 0 + vite build 1.30s + 产物含 md-json-lines/md-json-toggle/j-key/md-json-count + 破坏验证 6 条命中 + 四轮核验 123 条全绿",
+      "acceptExit": 0,
+      "approach": "产结构化行；WeakSet 进出成对；非有限数字标注原值；折叠状态记已展开路径"
     }
   ],
   "blocked": [],
@@ -1302,7 +1316,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R4：JSON 视图（深度3折叠/五类着色/MAX_JSON_NODES=500/循环引用降级）",
+  "next": "R5：附件打通（serve DTO 带 attachments + GET /api/v1/attachments/:sha256 + MIME 分派）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1668,6 +1682,18 @@
       "evidence": "31 条单测 + 产物检查通过，但对齐观感与标签样式需人工看。",
       "decision": "结构与安全已验证。",
       "next": "刷新页面看表格对齐与 md-ref 标签。"
+    },
+    {
+      "what": "JSON 视图未在浏览器实测",
+      "evidence": "35 条单测 + 产物检查通过，但折叠按钮观感与五类配色协调度需人工看。",
+      "decision": "结构与安全已验证。",
+      "next": "刷新页面展开一个工具输出看 JSON 视图。"
+    },
+    {
+      "what": "大 JSON 的 DOM 渲染性能未打点",
+      "evidence": "500 节点上限挡住了极端情况，但 500 行 DOM 的渲染耗时没测。",
+      "decision": "R7 做性能预算时一起补。",
+      "next": "R7 打点时一并测量。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
