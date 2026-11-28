@@ -19,14 +19,52 @@
 
 ## 1. 参考实现的实测结论
 
+### 1.0 先说清楚"参考到什么程度"
+
+**这一节必须诚实，因为它决定后面所有"依据"的可信度。**
+
+| 项目 | 本地源码 | 我实际读到了什么 |
+|---|---|---|
+| **Codex** | ✅ `C:\Users\NJHTR\IdeaProjects\codex` | **读到了**：`tui/src/markdown_render.rs`、`markdown_stream.rs`、`markdown_text_merge.rs`、`markdown.rs` |
+| **EasyCode** | ✅ `C:\Users\NJHTR\IdeaProjects\easyCode` | **读到了**：`tui/src/markdown_render.rs`、`markdown_copy.rs`、`clipboard_html.rs`、`Cargo.toml` |
+| **Claude Code** | ❌ **本地没有这个目录** | **一个字节都没读到** |
+| **DSH** | ⚠️ 只有 `app.asar` | 提取了文件清单，**对话渲染不在里面**（在服务端） |
+
+> **〔更正上一版〕** 上一版的设计表里写了「Claude Code | CLI/TUI | 终端 ANSI」——
+> **那是我凭印象填的，没有源码依据**。
+> 本次核实：`C:\Users\NJHTR\IdeaProjects\` 下**没有** `claudeCode` 目录。
+> **所以本文对 Claude Code 不做任何技术断言。**
+
+### 1.1 依赖清单（源码级）
+
+```toml
+# codex-rs/tui/Cargo.toml:80,115,116
+pulldown-cmark = { workspace = true }        # 0.10, default-features = false
+syntect = "5"
+two-face = { version = "0.5", default-features = false, features = ["syntect-default-onig"] }
+
+# easyCode-rs/tui/Cargo.toml:92
+pulldown-cmark = { workspace = true, features = ["html"] }
+syntect = { version = "5", default-features = false, features = ["parsing", "plist-load", "regex-onig"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
+```
+
+**两家用的是同一套**（easyCode 是从 codex 派生的）。
+**结论：成熟路线是「成熟解析库 + 成熟高亮库」，不是自己写。**
+这与我 §8 选择"自写"形成张力——理由在 §8.2，**代价也写在 §8.3**。
+
+### 1.2 平台与能力对照
+
 | 项目 | 平台 | markdown 解析 | 高亮 | 图片 | HTML |
 |---|---|---|---|---|---|
-| **Codex** | Rust TUI | `pulldown-cmark` 0.10 | `syntect` 5 + `two-face` | **忽略** | **当纯文本** |
-| **Claude Code** | CLI/TUI | 终端 ANSI | — | 不支持 | 纯文本 |
-| **EasyCode** | Rust CLI/TUI | 同 codex（同源） | — | 不支持 | 纯文本 |
-| **DSH** | Electron+Web | **未读到**（渲染在服务端，asar 里只有壳层） | 未读到 | 未读到 | 未读到 |
+| **Codex** | Rust TUI（终端） | `pulldown-cmark` | `syntect` | **只输出 alt 文本** | **转义为文本** |
+| **EasyCode** | Rust TUI（终端） | `pulldown-cmark` | `syntect` | **只输出 alt 文本** | **转义为文本** |
+| **Claude Code** | — | **未读到源码，不做断言** | — | — | — |
+| **DSH** | Electron + Web renderer | **未读到**（在服务端） | 未读到 | 未读到 | 未读到 |
 
-**Codex 的元素覆盖清单**（`codex-rs/tui/src/markdown_render.rs`，逐 `Tag::` 统计）：
+### 1.3 ★ Codex 的元素覆盖清单
+
+逐 `Tag::` 统计自 `codex-rs/tui/src/markdown_render.rs`：
 
 已处理：`Heading` `Paragraph` `Strong` `Emphasis` `Strikethrough` `Code`
 `CodeBlock(kind)` `List(start)` `Item` `TaskListMarker` `BlockQuote`
@@ -38,12 +76,142 @@
 **三条可直接采纳的判断：**
 
 1. **表格不是可选** —— codex 把 `Table/TableHead/TableRow/TableCell/Alignment` 全做了。
-2. **图片被忽略是环境约束**（终端显示不了），**不是设计选择**。我们是网页，不能照搬。
-3. **HTML 当纯文本**是最保守策略；网页不能完全照搬（会丢可读性），但
-   **"默认不执行"这个态度要保留**。
+2. **图片只输出 alt 文本** —— 但**原因是终端显示不了**（见 §1.4）。
+   我们是网页，不能照搬"不显示"，但可以照搬"**不触发远程请求**"。
+3. **HTML 转义为文本** —— 最保守策略；网页不能完全照搬（会丢可读性），
+   但**"默认不执行"这个态度要保留**。
 
-**一条必须承认的缺口**：**DSH 的渲染实现我没读到**（打包在服务端）。
-所以本文不声称"照 DSH 做"，凡涉及 DSH 的地方只引用文档里写明的部分。
+### 1.4 ★★ EasyCode 的安全注释——与本设计逐条吻合
+
+`easyCode-rs/tui/src/clipboard_html.rs` 文件头原文：
+
+```text
+//! Portable HTML for copying Markdown responses into rich-text applications.
+//!
+//! Raw HTML is escaped, and destinations use the TUI's web-link policy. Link
+//! destinations that cannot be linked remain visible as escaped text. The original
+//! Markdown remains the plain-text clipboard representation. Images render only
+//! their alt text so pasting cannot trigger remote image requests.
+```
+
+**逐条对照本设计：**
+
+| EasyCode 的做法 | 本设计的对应 | 关系 |
+|---|---|---|
+| `Raw HTML is escaped` | §7.2 ① 不执行外部 HTML | **一致** |
+| `destinations use the web-link policy` | §7.2 ② URL 白名单 | **一致** |
+| `destinations that cannot be linked remain visible as escaped text` | §10 降级：链接失败显示原文 | **一致** |
+| **`Images render only their alt text so pasting cannot trigger remote image requests`** | **§6.3 外部图片默认不加载** | **理由完全相同：避免远程请求** |
+| `original Markdown remains the plain-text clipboard representation` | §6.2 复制按钮复制**未高亮原文** | **一致** |
+
+> **★ 最重要的一条**：我在 §6.3 提出"外部图片不自动加载是为了防止向第三方泄露"
+> 时，标注为「**本文判断**」——因为当时只有推理。
+> **现在有了同行实现作证：EasyCode 明确写了"so pasting cannot trigger remote image requests"**。
+> 这条判断从"我的推理"升级为"**有依据的决策**"。
+
+### 1.5 ★ 流式策略：codex 的做法与本设计的差异（必须澄清）
+
+`codex-rs/tui/src/markdown_stream.rs` 文件头原文：
+
+```text
+//! Collects markdown stream source at newline boundaries.
+//!
+//! `MarkdownStreamCollector` buffers incoming token deltas and exposes a commit boundary at each
+//! newline. The stream controllers call `commit_complete_source()` after each newline-bearing
+//! delta to obtain the completed prefix for re-rendering, leaving the trailing incomplete line in
+//! the buffer for the next delta.
+//!
+//! ... It only defines stable source boundaries; rendering lives in the stream controllers so
+//! width changes can re-render from one accumulated source string.
+```
+
+**codex 的策略**：按**换行边界**提交，但**总是从累积的完整源码重新渲染**
+（因为终端宽度会变，必须整体重排）。
+
+**本设计的策略（§9.2）**：**冻结已完成的块、只重解析尾块**。
+
+**差异的原因，以及为什么我们敢不同：**
+
+| | codex | 本设计 |
+|---|---|---|
+| 重排触发 | **终端宽度变化**会让所有换行位置失效 | 浏览器自己处理换行，**DOM 自动重排** |
+| 因此 | 必须保留完整源码、整体重渲染 | **完成块的结果可以直接复用** |
+| 代价 | 有 O(n²) 风险，靠"只在换行时提交"缓解 | 完成块的 DOM 不更新 |
+
+> **〔这是一个需要标注的风险〕** 我们的方案依赖"浏览器重排"。
+> 如果将来要做**导出/复制**（需要原始 markdown），
+> 仍然必须保留完整源码——**这一点和 codex 一样**。
+> 所以 §6.2 的"复制按钮复制未高亮原文"要求我们**也保留原文**，
+> 只是**不必每次增量都重新解析它**。
+
+### 1.6 ★ 我漏掉的一条：复制路径
+
+`easyCode-rs/tui/src/markdown_copy.rs` 文件头：
+
+```text
+//! Semantic copy annotations in rendered-byte coordinates, independent of terminal styling.
+//!
+//! ... Only copying serializes Markdown; literal-only selections keep their original text and
+//! clipboard format. Rich selections preserve selected words and semantic formatting with
+//! balanced markup, rather than reproducing the complete response's source spelling ...
+```
+
+**这暴露了本设计上一版的一个缺口：我完全没设计"复制"行为。**
+
+用户复制一段消息时，有三种合理期望：
+
+| 模式 | 复制出什么 | 场景 |
+|---|---|---|
+| **纯文本** | 去掉 markdown 标记的纯文字 | 粘到记事本 |
+| **Markdown** | 保留标记的原文片段 | 粘到另一个 markdown 文档 |
+| **富文本 HTML** | 保留格式（粗体、链接） | 粘到 Word / 邮件 |
+
+**已补入 §6.8（新增一节）。**
+
+### 1.7 一条必须承认的缺口
+
+**DSH 的渲染实现我没读到**（打包在服务端）。
+所以本文**不声称"照 DSH 做"**，凡涉及 DSH 的地方只引用 `docs/` 里写明的部分。
+
+
+---
+
+## 1.8 ★ docs/ 依据表：本设计每一条从哪来
+
+**目标要求「严格以 docs/ 为依据并注明章节」。** 这一节把设计里每项决策
+对应到 `docs/` 的正式章节。
+
+| 设计决策 | docs/ 依据（文件 + 章节） | 原文要点 |
+|---|---|---|
+| **默认折叠、按需展开** | `agent-collaboration-design.md` **§8.6 读取权与注意力分离** | 「**注意力** \| 要不要推到你面前 \| ⬇️ 默认折叠、按需下钻」 |
+| **过程块可折叠（Retention）** | 同上 §8.6 | 「读取权完整，注意力可折叠」（`agent-a2a-design.md §8.1` 亦引用此原则） |
+| **附件按 `sha256` 内容寻址** | `agent-collaboration-design.md` **§5.5 内容类型**、**§12 存储分布**、**§13.1 本地目录** | 「附件按 `sha256` 内容寻址：同一文件发十次只存一份，天然去重，且可校验完整性」 |
+| **附件不随消息传输 / 25MB 阈值** | `agent-a2a-design.md` **§6.3 附件跨机** | 「超过阈值（建议 25MB）不发附件，只发引用」 |
+| **附件发送需独立授权** | `agent-a2a-design.md` **§★ 附件发送需要独立授权**（§6.3 内） | 「附件 ⊆ 我能读的文件」；`attachment_share: ask` 默认最严 |
+| **出站过滤（路径形态、凭证模式）** | `agent-a2a-design.md` **§7.3 跨机对话里不该出现的东西** | 「出站过滤在 `speak` 动作执行前扫一遍：路径形态、`sk-`/`token=` 等模式」 |
+| **链接与内容的边界** | `agent-a2a-design.md` **§7.1 回答者只能在自己被授予的范围内回答** | 「文件不跨机只防了'读磁盘'，但 Agent 可以把读到的内容说出来 —— 这等于间接泄漏」 |
+| **渲染可扩展（新类型接入）** | `agent-page-paradigm.md` **§3 页面接入契约 PageAdapter**、**§3.1 契约对象 ArtifactSpec** | 「`ArtifactSpec.renderer 页面如何渲染`」 |
+| **工具输出结构化、不 dump 原始 JSON** | `agent-page-paradigm.md` **§3.1**（`Event.payload 摘要级`） | 「payload 摘要级，不含密钥与 CoT」 |
+| **渲染器必须是纯函数、可单测** | `agent-collaboration-design.md` **§10.5 确定性 vs 非确定性** | 区分「能碰什么 → 权限判断」与确定性部分 |
+| **不把提示词当渲染规则** | `agent-collaboration-design.md` **§10.1 提示词工程是脆弱的**、**§10.4 提示词只写"你是谁"** | 「工具返回值、用户输入可覆盖原指令」；「能力由代码注入，不写在正文里」 |
+| **降级而不丢弃内容** | `agent-collaboration-design.md` **§8.6**（注意力可折叠）+ 本文 §10 | 折叠 ≠ 丢弃；看不见内容比看见丑内容更糟 |
+| **WS 沙箱不是本设计的防线** | `agent-collaboration-design.md` **§★ 两层防线，强度完全不同** | 「OS 沙箱强 —— 不可绕过；进程内校验弱」 |
+| **流式增量不重复解析** | `agent-collaboration-design.md` **§12.1 按域选介质**（消息是 append-only 文件） | 消息只追加、不改写 → 已完成的块可以缓存 |
+| **工具轨迹附着在消息下** | `agent-page-paradigm.md` **§3.1 Event** | 事件类型含 thinking / tool_call / tool_result / delta / done / failed |
+| **不展示 CoT 原文给人类** | `agent-page-paradigm.md` **§3.1 Event.payload** | 「payload 摘要级，不含密钥与 CoT」 |
+| **跨机消息只传消息本体** | `agent-a2a-design.md` **§2.1 工作区文件永不跨机** | 「跨机传的只有消息，以及消息里明确附上的附件」 |
+
+**三条必须说明的边界：**
+
+1. **`docs/` 没有"渲染"专章。** 最接近的是 `agent-page-paradigm.md §3.1` 的
+   `ArtifactSpec.renderer` —— 它只说"页面如何渲染"，**没有规定 Markdown 细节**。
+   所以本文的 Markdown 覆盖度、高亮、复制模式等**属于本文新增的设计**，
+   不是从 `docs/` 推导出来的。**这一点必须诚实。**
+2. **`docs/` 里没有"渲染安全"专章。** 安全依据来自
+   `agent-a2a-design.md §7.3`（出站过滤）与 §7.1（内容泄漏）——
+   它们是**通信边界**的规则，本文把它们**延伸到渲染边界**。
+   **这是一个引申，不是原文规定。**
+3. **记忆的三条硬规则**（`agent-memory-design.md`）与渲染无关，本文不引用。
 
 ---
 
@@ -322,6 +490,50 @@ sanitizer: 0
 | **单元格内代码** | 支持（常见：`| `path` | 说明 |`） |
 | **单元格内链接** | 支持，走 §7.2 白名单 |
 | **超多行** | > 100 行 → 折叠前 20 行 + "展开" |
+
+### 6.8 复制（上一版漏掉的一节）
+
+**发现来源**：`easyCode-rs/tui/src/markdown_copy.rs` 与 `clipboard_html.rs`（见 §1.6）。
+我上一版完全没有设计"用户复制一段消息会得到什么"。
+
+#### 三种复制模式
+
+| 模式 | 复制出什么 | 场景 | 依据 |
+|---|---|---|---|
+| **纯文本** | 去掉标记的纯文字，保留换行 | 粘到记事本 / 终端 | EasyCode：`literal-only selections keep their original text` |
+| **Markdown** | 保留标记的**原文片段** | 粘到另一个 md 文档 | EasyCode：`Only copying serializes Markdown` |
+| **HTML** | 保留格式（粗体/链接/表格） | 粘到 Word / 邮件 | EasyCode：`Portable HTML for copying ... into rich-text applications` |
+
+#### 设计细节
+
+| 项 | 设计 | 理由 |
+|---|---|---|
+| **默认模式** | **纯文本** | 最常见、最不意外 |
+| **复制范围** | 只复制**选中的文字**，不是整条消息 | EasyCode：`Rich selections preserve selected words` |
+| **代码块复制** | 复制**未高亮的原始代码**（不含行号） | 行号会破坏粘贴到编辑器的体验 |
+| **代码块按钮** | 右上角"复制"直接复制整块 | 见 §6.2 |
+| **相对链接** | HTML 模式导出时**转成绝对 URL** | 否则粘到别处链接失效 |
+| **图片** | HTML 模式导出时**只带 alt 文本，不带 `src`** | 与 EasyCode 同：`Images render only their alt text so pasting cannot trigger remote image requests` |
+| **公式/不支持元素** | 纯文本模式降级为原文标记 | 见 §10 |
+| **剪贴板 API 不可用** | 降级为"选中后手动复制"提示 | 权限受限时不能静默失败 |
+| **浏览器不支持 `text/html` 剪贴板** | 只给纯文本（不伪造） | 假成功比失败更糟 |
+
+#### 〔为什么"图片只带 alt"是必须的〕
+
+如果导出的 HTML 里带 `<img src="https://…">`，
+用户粘到 Word / 邮件 / 网页编辑器时，**那个应用会去请求图片** ——
+等于把"用户粘到了哪里、什么时候粘的"泄露给图片服务器。
+
+**这与 §6.3 的"外部图片不自动加载"是同一条原则的两个出口。**
+
+#### 〔为什么需要"保留完整源码"〕
+
+三种模式里有两项（Markdown / HTML）**必须能拿到原始 markdown 文本**。
+
+这直接影响 §9 的流式设计：**完成块可以只保留 AST（省内存），
+但整条消息必须保留原始源码**（用于复制与导出）。
+
+> **这一条是 §9.2 的前置约束**，上一版没有写。
 
 ---
 

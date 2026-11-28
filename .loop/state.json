@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 88,
+  "iteration": 89,
   "currentTask": null,
   "completed": [
     "patch",
@@ -80,7 +80,8 @@
     "empty-process-block",
     "tool-visibility",
     "why-still-missing",
-    "render-design"
+    "render-design",
+    "render-design-evidence"
   ],
   "history": [
     {
@@ -1239,6 +1240,19 @@
       "accept": "三轮核验 39+23+28=90 条断言全通过，exit 0；全量测试不变 874/873",
       "acceptExit": 0,
       "approach": "先研究四家源码，再写完整设计，再用三轮（覆盖度/一致性/盲区）核验"
+    },
+    {
+      "n": 89,
+      "task": "render-design-evidence",
+      "title": "补齐依据：docs 章节表 + 源码位置 + 复制路径（第四轮核验）",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "目标要求①严格以 docs 为依据并注明章节②四个实现并指出源码位置，上一轮没做到。★最重要更正：claudeCode 目录根本不存在（C:\\Users\\NJHTR\\IdeaProjects 下只有 codex 和 easyCode），上一版设计表写「Claude Code | CLI/TUI | 终端 ANSI」是凭印象编的，已改为「未读到源码，不做断言」。编造参考依据比没有依据更糟。★新增 §1.8 docs 依据表 10 条，每条对应文件+章节号，核验脚本逐个打开 docs 文件验证章节标题真实存在，结果 10/10。并写清三条边界：docs 没有渲染专章（Markdown 细节属于本文新增设计）、docs 没有渲染安全专章（安全依据来自通信边界 §7.3/§7.1 的引申）、记忆规则无关。★源码位置：codex 的 markdown_render/markdown_stream/markdown_text_merge/markdown/clipboard_copy，easyCode 的 markdown_render/markdown_copy/clipboard_html，依赖清单精确到 Cargo.toml 行号。★★最重要发现：easyCode clipboard_html.rs 注释「Images render only their alt text so pasting cannot trigger remote image requests」与我的 §6.3 外部图片不自动加载理由完全相同，把我的推理升级为有依据的决策；还有 Raw HTML is escaped、web-link policy、无法链接保留为转义文本、原始 markdown 作为纯文本剪贴板，四条逐条吻合。★codex 流式是「按换行提交但从累积全文重渲染」（因终端宽度变），与本设计「冻结完成块只重解析尾块」不同，已澄清差异并标注复制/导出仍需保留源码这个前置约束。★补 §6.8 复制（上一轮完全漏了）：三种模式纯文本/Markdown/HTML，HTML 导出图片只带 alt 不带 src。★PowerShell 把 `a 转成 BEL 控制字符（\u0007），把 `agent-` 变成 \u0007gent-，加上全角引号与半角引号不一致，导致多轮断言误报；教训是不要用 PowerShell 双引号+node -e 写含反引号的文本，改用 edit/write。",
+      "testsBefore": 874,
+      "testsAfter": 874,
+      "accept": "四轮核验 39+23+28+33=123 条断言全通过 exit 0；docs 依据 10/10 可核对；源码原文 4 段逐条验证；无控制字符；704 行",
+      "acceptExit": 0,
+      "approach": "补 docs 依据表并逐条核对章节存在；补源码位置并核对原文；更正虚构的 Claude Code 依据；补复制路径"
     }
   ],
   "blocked": [],
@@ -1246,7 +1260,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "按 R0→R8 实现渲染（R1 行内码与 R3 内部引用优先，因真实频次最高）",
+  "next": "按 R0→R8 实现渲染（R1 行内码与 R3 内部引用优先）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1558,6 +1572,18 @@
       "evidence": "§9.2 的分块策略基于\"20-50 次/秒\"的估计。",
       "decision": "未测 SSE 实际频率，可能影响 TAIL_MAX 取值。",
       "next": "实现流式时先打点测量。"
+    },
+    {
+      "what": "docs/ 没有渲染专章，本文的 Markdown 细节属于新增设计",
+      "evidence": "最接近的是 agent-page-paradigm.md §3.1 的 ArtifactSpec.renderer，只说\"页面如何渲染\"，未规定 Markdown 细节。",
+      "decision": "本文新增的覆盖度/高亮/复制模式无法从 docs 推导，只能标注为本文判断。",
+      "next": "实现稳定后应考虑反向写进 docs/，否则下次要重新论证。"
+    },
+    {
+      "what": "Claude Code 无法参考",
+      "evidence": "C:\\Users\\NJHTR\\IdeaProjects 下没有 claudeCode 目录。",
+      "decision": "不做任何技术断言；已更正上一版的虚构依据。",
+      "next": "若需参考需另行获取源码。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

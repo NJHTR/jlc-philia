@@ -144,7 +144,9 @@ check('承认没读到 DSH 渲染', doc.includes('DSH 的渲染实现我没读�
 console.log('\n=== ⑧ 参考实现依据 ===');
 check('codex 依赖写明', doc.includes('pulldown-cmark') && doc.includes('syntect'));
 check('codex 忽略图片的理由写明（环境约束）', doc.includes('终端显示不了'));
-check('不声称照 DSH 做', doc.includes('本文不声称"照 DSH 做"'));
+// 〔注意〕文档里用的是全角引号「」与 “”，断言不要写半角引号，
+// 否则会因为字符形态不同而误报。这里用关键词而不是整句。
+check('不声称照 DSH 做', doc.includes('不声称') && doc.includes('照 DSH 做'));
 
 console.log('\n================ 汇总 ================');
 console.log(failed === 0 ? '第一轮核验：全部通过' : '第一轮核验：' + failed + ' 条未通过');
