@@ -56,11 +56,11 @@ test('★ defer 之后游标里真的有这条（改之前是空话）', async (
   try {
     const m = await appendMessage(root, 'c1', { actorId: 'u-1', kind: 'text', text: '帮我看下' });
     const cursor = await defer(root, 'c1', 'a-1', m.seq);
-    assert.deepEqual(cursor.pendingSet, [m.seq]);
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [m.seq]);
 
     // 重新读一遍，确认落盘了而不是只在内存里
     const reloaded = await loadCursor(root, 'c1', 'a-1');
-    assert.deepEqual(reloaded.pendingSet, [m.seq], '必须持久化');
+    assert.deepEqual(reloaded.pendingSet.map((e) => e.seq), [m.seq], '必须持久化');
   } finally {
     await cleanup();
   }
@@ -73,7 +73,7 @@ test('★ defer 幂等：同一条两次不出两份', async () => {
     await defer(root, 'c1', 'a-1', m.seq);
     await defer(root, 'c1', 'a-1', m.seq);
     const cursor = await loadCursor(root, 'c1', 'a-1');
-    assert.deepEqual(cursor.pendingSet, [m.seq]);
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [m.seq]);
   } finally {
     await cleanup();
   }
@@ -87,7 +87,7 @@ test('defer 多条：按 seq 升序排列', async () => {
     await defer(root, 'c1', 'a-1', b.seq);
     await defer(root, 'c1', 'a-1', a.seq);
     const cursor = await loadCursor(root, 'c1', 'a-1');
-    assert.deepEqual(cursor.pendingSet, [a.seq, b.seq], '顺序稳定才好读');
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [a.seq, b.seq], '顺序稳定才好读');
   } finally {
     await cleanup();
   }
@@ -103,7 +103,7 @@ test('settle 之后从待办里消失', async () => {
     const m = await appendMessage(root, 'c1', { actorId: 'u-1', kind: 'text', text: 'x' });
     await defer(root, 'c1', 'a-1', m.seq);
     const cursor = await settle(root, 'c1', 'a-1', m.seq);
-    assert.deepEqual(cursor.pendingSet, []);
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), []);
   } finally {
     await cleanup();
   }
@@ -114,7 +114,7 @@ test('settle 不存在的 seq 是空操作（不抛）', async () => {
   try {
     await assert.doesNotReject(settle(root, 'c1', 'a-1', 999));
     const cursor = await loadCursor(root, 'c1', 'a-1');
-    assert.deepEqual(cursor.pendingSet, []);
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), []);
   } finally {
     await cleanup();
   }
@@ -134,7 +134,7 @@ test('★ markRead 不清空 pendingSet（已读不等于已处理）', async ()
 
     const cursor = await loadCursor(root, 'c1', 'a-1');
     assert.equal(cursor.lastReadSeq, b.seq, '已读前进');
-    assert.deepEqual(cursor.pendingSet, [a.seq], '但待办还在——看到了不代表处理了');
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [a.seq], '但待办还在——看到了不代表处理了');
   } finally {
     await cleanup();
   }
@@ -160,9 +160,7 @@ test('★ 时间流逝不会让待办消失（禁止超时强制回复）', asyn
     await writeFile(cursorFile, JSON.stringify(raw, null, 2) + '\n');
 
     const cursor = await loadCursor(root, 'c1', 'a-1');
-    assert.deepEqual(
-      cursor.pendingSet,
-      [m.seq],
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [m.seq],
       '30 天后它还在——文档说沉默是合法终态，不许靠超时清空',
     );
   } finally {

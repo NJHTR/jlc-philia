@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 47,
+  "iteration": 48,
   "currentTask": null,
   "completed": [
     "patch",
@@ -38,7 +38,8 @@
     "memory-ledger",
     "memory-extract",
     "memory-consolidate",
-    "memory-decay"
+    "memory-decay",
+    "pending-entry"
   ],
   "history": [
     {
@@ -664,6 +665,19 @@
       "accept": "memory-decay 20/20 + 全量 609/608 + 破坏验证 4 条",
       "acceptExit": 0,
       "approach": "SHY 分层 lambda；三道闸门；hasExcerpt 判据；待办三类整理不含强制回复"
+    },
+    {
+      "n": 48,
+      "task": "pending-entry",
+      "title": "待办条目化：补齐 E4 与 B 的结构缺口",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "补上一轮记录的缺口：pendingSet 是 number[]（E2 定），而 triagePending 需要 deferCount/lastReason，导致 E4\"算得对但没人调用\"。升级为 PendingEntry{seq,since,deferCount,lastReason}；defer 累计次数、刷新理由；理由由 runTurn 从 decision.reason 附到 TurnAction 上（先试过模块级变量 currentTurnReason，编译能过但从未赋值，接线仍不通——改成从 action 带过去）。★ 兼容旧格式：normalizePending 同时接受 number 与对象，旧条目补 since=EPOCH/deferCount=1/lastReason=\"\"，避免重复第 35 轮\"改结构没处理历史数据\"的坑。渲染显示搁置次数与上次理由。改结构波及 9 条旧测试（断言数字数组），逐个改为 map(e=>e.seq)。",
+      "testsBefore": 609,
+      "testsAfter": 620,
+      "accept": "pending-entry 11/11 + 全量 620/619 + 破坏验证 5 条（兼容 2、累计 3）",
+      "acceptExit": 0,
+      "approach": "PendingEntry 结构 + normalizePending 兼容；reason 经 TurnAction 传递"
     }
   ],
   "blocked": [],
@@ -671,7 +685,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "扩展游标结构（pendingSet 条目化）以补齐 E4 与 B 的缺口；或接线睡眠维护入口",
+  "next": "睡眠维护入口（最后一个结构缺口）：加 applyMaintenance 落盘 + 入睡触发时机",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -749,12 +763,6 @@
       "evidence": "ConflictRecord 进了 sleep/<id>.json，但没进上下文、也没通知人。",
       "decision": "文档 §1.6.5 要求「醒来后主动问：我原先记的是 X，昨天看到的是 Y，哪个对？」未实现。",
       "next": "把未决冲突放进装配（作为 pending 类段），让 agent 自己提问。"
-    },
-    {
-      "what": "待处理集缺 deferCount / lastReason（E4 与 B 的真实缺口）",
-      "evidence": "pendingSet 是 number[]（E2 定义），而 triagePending 需要 deferCount 与 lastReason 才能判\"反复搁置\"。",
-      "decision": "E4 的函数写好了但没有数据来源。这是阶段之间留下的结构缺口，不是实现遗漏。",
-      "next": "扩展游标结构：pendingSet 从 number[] 改为条目数组（含 since/deferCount/lastReason），并保证向后兼容旧游标。"
     },
     {
       "what": "睡眠维护没有入口（只算不写）",

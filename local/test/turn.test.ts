@@ -503,7 +503,9 @@ test('★ defer 动作会被交给游标驱动', async () => {
     permissions: memberPerms(),
     drivers,
   });
-  assert.deepEqual(drivers.cursorCalls, [[{ type: 'defer', seq: 7 }]]);
+  // defer 现在会附带本轮理由（runTurn 填入 decision.reason），
+  // 因为"为什么先不回"是判断"反复搁置"的唯一依据。
+  assert.deepEqual(drivers.cursorCalls, [[{ type: 'defer', seq: 7, reason: '先不回' }]]);
 });
 
 test('★ settle 动作会被交给游标驱动', async () => {
@@ -548,7 +550,10 @@ test('defer + speak 同时：消息先落盘，游标后更新', async () => {
   });
   assert.equal(trace.state, 'DONE');
   assert.equal(drivers.messageCalls.length, 1);
-  assert.deepEqual(drivers.cursorCalls, [[{ type: 'defer', seq: 5 }]]);
+  assert.equal(drivers.cursorCalls.length, 1);
+  const deferred = drivers.cursorCalls[0]?.[0];
+  assert.equal(deferred?.type, 'defer');
+  assert.equal(deferred?.seq, 5);
   const kinds = trace.outbox.map((e) => e.kind);
   assert.ok(kinds.indexOf('message') < kinds.indexOf('cursor'), '先提交消息再动游标');
 });

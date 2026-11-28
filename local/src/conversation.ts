@@ -39,12 +39,86 @@ export interface ConversationMeta {
   participants: Participant[];
 }
 
+/**
+ * 一条"看到了但还没处理"的消息。
+ *
+ * 〔为什么从 `number[]` 升级成条目〕阶段 B 只要"记得有这条"就够了，
+ * 但阶段 E4 要判断"**反复搁置**"——那需要次数与原因。
+ * 只有序号时，`triagePending` 没有数据来源，E4 的代码就是"算得对但没人调用"。
+ *
+ * 〔字段为什么是这几个〕
+ *   `since`        —— 什么时候开始搁置（判断"过期"）
+ *   `deferCount`   —— 搁置了几次（判断"反复"）
+ *   `lastReason`   —— 最近一次为什么搁置（判断"是不是同一类事"）
+ * 三个都来自"醒来后要不要回它"这个决定本身，不是额外的记账负担。
+ */
+export interface PendingEntry {
+  seq: number;
+  /** 首次被搁置的时间（ISO）。 */
+  since: string;
+  /** 被搁置的次数。每次 defer 递增。 */
+  deferCount: number;
+  /** 最近一次搁置时给的理由。空串表示没给。 */
+  lastReason: string;
+}
+
 export interface Cursor {
   lastReadSeq: number;
   /** 已看到但尚未处理的消息 seq。允许为空。 */
-  pendingSet: number[];
+  pendingSet: PendingEntry[];
   updatedAt: string;
 }
+
+/**
+ * 把磁盘上的 `pendingSet` 归一化成条目数组。
+ *
+ * ★ **必须兼容旧格式**（`number[]`）。
+ * 阶段 B 写进去的是纯序号；升级后如果直接当对象读，
+ * 已有的待办会全部丢失——那正是"改了数据结构没处理历史数据"的老毛病
+ * （第 35 轮 `detail` 格式变过时踩过一次）。
+ *
+ * 旧条目没有 `since`/`deferCount`/`lastReason`，按保守值补：
+ *   since      = 纪元时间（视为很久以前，让整理逻辑能处理它）
+ *   deferCount = 1（至少搁置过一次，这是事实）
+ *   lastReason = ''（不知道原因，如实留空）
+ */
+export function normalizePending(raw: unknown): PendingEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingEntry[] = [];
+  const seen = new Set<number>();
+
+  for (const item of raw) {
+    // 新格式：对象
+    if (item !== null && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const seq = obj['seq'];
+      if (typeof seq !== 'number' || !Number.isInteger(seq) || seq <= 0) continue;
+      if (seen.has(seq)) continue;
+      seen.add(seq);
+      out.push({
+        seq,
+        since: typeof obj['since'] === 'string' ? obj['since'] : EPOCH,
+        deferCount:
+          typeof obj['deferCount'] === 'number' && obj['deferCount'] > 0
+            ? Math.floor(obj['deferCount'])
+            : 1,
+        lastReason: typeof obj['lastReason'] === 'string' ? obj['lastReason'] : '',
+      });
+      continue;
+    }
+    // 旧格式：纯序号
+    if (typeof item === 'number' && Number.isInteger(item) && item > 0) {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      out.push({ seq: item, since: EPOCH, deferCount: 1, lastReason: '' });
+    }
+  }
+
+  return out.sort((a, b) => a.seq - b.seq);
+}
+
+/** 旧格式没有起始时间时用的保守值：视为很久以前。 */
+const EPOCH = '1970-01-01T00:00:00.000Z';
 
 function emptyCursor(): Cursor {
   return { lastReadSeq: 0, pendingSet: [], updatedAt: new Date(0).toISOString() };
@@ -216,12 +290,10 @@ export async function loadCursor(
   const record = parsed as Record<string, unknown>;
   const lastReadSeq = typeof record['lastReadSeq'] === 'number' ? record['lastReadSeq'] : 0;
   const pendingRaw = record['pendingSet'];
-  const pendingSet = Array.isArray(pendingRaw)
-    ? pendingRaw.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0)
-    : [];
+  const pendingSet = normalizePending(pendingRaw);
   return {
     lastReadSeq,
-    pendingSet: [...new Set(pendingSet)].sort((a, b) => a - b),
+    pendingSet,
     updatedAt:
       typeof record['updatedAt'] === 'string' ? record['updatedAt'] : new Date(0).toISOString(),
   };
@@ -271,17 +343,39 @@ export async function defer(
   conversationId: string,
   actorId: string,
   seq: number,
+  options: { reason?: string; now?: number } = {},
 ): Promise<Cursor> {
   return withLock(cursorLockPath(root, conversationId, actorId), async () => {
     const cursor = await loadCursor(root, conversationId, actorId);
-    if (!cursor.pendingSet.includes(seq)) cursor.pendingSet.push(seq);
-    cursor.pendingSet.sort((a, b) => a - b);
+    const now = new Date(options.now ?? Date.now()).toISOString();
+    const existing = cursor.pendingSet.find((e) => e.seq === seq);
+
+    if (existing === undefined) {
+      // 第一次搁置：记下起始时间与次数
+      cursor.pendingSet.push({
+        seq,
+        since: now,
+        deferCount: 1,
+        lastReason: options.reason ?? '',
+      });
+    } else {
+      // 再次搁置：累计次数，刷新原因
+      //
+      // 〔为什么要累计〕阶段 E4 的"反复搁置变成自我认知"需要这个数字。
+      // 只记"在不在待办里"，永远不知道它被放了几次。
+      existing.deferCount += 1;
+      if (options.reason !== undefined && options.reason !== '') {
+        existing.lastReason = options.reason;
+      }
+    }
+    cursor.pendingSet.sort((a, b) => a.seq - b.seq);
     cursor.lastReadSeq = Math.max(cursor.lastReadSeq, seq);
-    cursor.updatedAt = new Date().toISOString();
+    cursor.updatedAt = now;
     await saveCursor(root, conversationId, actorId, cursor);
     return cursor;
   });
 }
+
 
 /** 从待处理集合移除（回复完或决定不回了）。 */
 export async function settle(
@@ -292,12 +386,13 @@ export async function settle(
 ): Promise<Cursor> {
   return withLock(cursorLockPath(root, conversationId, actorId), async () => {
     const cursor = await loadCursor(root, conversationId, actorId);
-    cursor.pendingSet = cursor.pendingSet.filter((s) => s !== seq);
+    cursor.pendingSet = cursor.pendingSet.filter((e) => e.seq !== seq);
     cursor.updatedAt = new Date().toISOString();
     await saveCursor(root, conversationId, actorId, cursor);
     return cursor;
   });
 }
+
 
 /**
  * 未读消息数：基于 lastReadSeq，由消息流本身推断，不额外存计数。

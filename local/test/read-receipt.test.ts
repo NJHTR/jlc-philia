@@ -229,7 +229,7 @@ test('markRead 不清 pendingSet（已读 ≠ 已处理）', async () => {
     await markRead(root, 'c1', 'a-1', 3);
     const cursor = await loadCursor(root, 'c1', 'a-1');
     assert.equal(cursor.lastReadSeq, 3);
-    assert.deepEqual(cursor.pendingSet, [1], '待办还在——读过不代表处理了');
+    assert.deepEqual(cursor.pendingSet.map((e) => e.seq), [1], '待办还在——读过不代表处理了');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -111,7 +111,12 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
         if (op.type !== 'defer' && op.type !== 'settle') continue;
         try {
           if (op.type === 'defer') {
-            await defer(root, conversationId, options.agentId, op.seq);
+            // 把这一轮的理由一起落进去——阶段 E4 判断"反复搁置"要靠它。
+            // 〔为什么用 decision.reason〕它是模型自己写的一句人话，
+            // 正是"为什么先不回"的直接回答。没有它，待办只能记次数、记不出模式。
+            await defer(root, conversationId, options.agentId, op.seq, {
+              ...(op.reason === undefined || op.reason === '' ? {} : { reason: op.reason }),
+            });
           } else {
             await settle(root, conversationId, options.agentId, op.seq);
           }

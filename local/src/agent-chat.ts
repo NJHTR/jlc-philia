@@ -516,17 +516,21 @@ export async function collectSegments(
     // 最多列 10 条：再多也不会逐条处理，而全量列会把窗口吃掉。
     const MAX_PENDING_LINES = 10;
     const shown = cursor.pendingSet.slice(0, MAX_PENDING_LINES);
-    for (const seq of shown) {
-      const m = messages.find((x) => x.seq === seq);
+    for (const item of shown) {
+      const m = messages.find((x) => x.seq === item.seq);
+      // 搁置次数要显示出来——它是"反复搁置"的唯一可见信号，
+      // 也是 agent 判断"这条我是不是一直在躲"的依据。
+      const times = item.deferCount > 1 ? `（已搁置 ${item.deferCount} 次）` : '';
       if (m === undefined) {
         // 消息可能被清理过——如实说，不要假装它还在
-        lines.push(`- seq ${seq}（原文已不可见）`);
+        lines.push(`- seq ${item.seq}${times}（原文已不可见）`);
         continue;
       }
       const ago = humanAge(m.ts);
       const flat = (m.text ?? '').replace(/\s+/g, ' ').trim();
       const excerpt = flat.length > 80 ? `${flat.slice(0, 79)}…` : flat;
-      lines.push(`- seq ${seq} · ${m.actorId} · ${ago}：${excerpt}`);
+      const why = item.lastReason === '' ? '' : `｜上次搁置理由：${item.lastReason}`;
+      lines.push(`- seq ${item.seq}${times} · ${m.actorId} · ${ago}：${excerpt}${why}`);
     }
     if (cursor.pendingSet.length > shown.length) {
       lines.push(`- …另有 ${cursor.pendingSet.length - shown.length} 条`);

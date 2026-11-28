@@ -59,7 +59,13 @@ export type TurnAction =
    * 强制引用会让 agent 为了填字段而编造因果。
    */
   | { type: 'speak'; segments: string[]; replyToSeq?: number }
-  | { type: 'defer'; seq: number }
+  /**
+   * 稍后回。
+   *
+   * `reason` 由 runTurn 填入（来自 decision.reason），不是模型输出的一部分。
+   * 它随待办落盘，供"反复搁置"的判断使用。
+   */
+  | { type: 'defer'; seq: number; reason?: string }
   | { type: 'settle'; seq: number }
   | { type: 'claim'; taskId: string; expectedRevision: number }
   | { type: 'release'; taskId: string }
@@ -498,9 +504,26 @@ export async function runTurn(input: TurnInput): Promise<TurnTrace> {
    * 游标**完全没变**——agent 说"稍后回"，那条消息就永远丢了。
    * 这正是"沉默是默认"退化成"必回"的原因之一：它没有留下"我可以晚点回"的凭据。
    */
-  const cursorOps = input.decision.actions.filter(
-    (a) => a.type === 'defer' || a.type === 'settle',
-  );
+  /**
+   * 游标动作。
+   *
+   * ★ defer 会带上**本轮的理由**（`decision.reason`）。
+   *
+   * 〔为什么在 runTurn 里附而不是让驱动层去猜〕驱动层只有动作、没有理由。
+   * 而"为什么先不回"正是判断"反复搁置"的唯一依据——没有它，
+   * 待办只能记次数、记不出模式（阶段 E4 的 triagePending 就缺数据）。
+   *
+   * 〔为什么用 decision.reason 而不是每个 defer 自己的理由〕
+   * 动作闭集里 defer 只有 seq（{`type:'defer', seq}`），加字段会改变
+   * 模型的输出契约；而"这一轮为什么这么做"本来就是 decision 层面的信息。
+   */
+  const cursorOps: TurnAction[] = input.decision.actions
+    .filter((a) => a.type === 'defer' || a.type === 'settle')
+    .map((a) =>
+      a.type === 'defer'
+        ? { ...a, reason: input.decision.reason }
+        : a,
+    );
 
   const outbox: OutboxEntry[] = [];
 

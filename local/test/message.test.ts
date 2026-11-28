@@ -228,16 +228,18 @@ test('已读与待处理是两个独立指针', async () => {
     // 看到了第一条，但决定稍后回
     const deferred = await defer(root, 'c10', 'a1', 1);
     assert.equal(deferred.lastReadSeq, 1);
-    assert.deepEqual(deferred.pendingSet, [1]);
+    // pendingSet 现在是条目数组（含 since/deferCount/lastReason），
+    // 断言只看 seq 列表——那些额外字段是给"反复搁置"判断用的。
+    assert.deepEqual(deferred.pendingSet.map((e) => e.seq), [1]);
 
     // 已读前进，但待办仍在——"已读 ≠ 已处理"
     const read = await markRead(root, 'c10', 'a1', 2);
     assert.equal(read.lastReadSeq, 2);
-    assert.deepEqual(read.pendingSet, [1]);
+    assert.deepEqual(read.pendingSet.map((e) => e.seq), [1]);
 
     // 处理完才销账
     const settled = await settle(root, 'c10', 'a1', 1);
-    assert.deepEqual(settled.pendingSet, []);
+    assert.deepEqual(settled.pendingSet.map((e) => e.seq), []);
 
     const cursor = await loadCursor(root, 'c10', 'a1');
     assert.equal(cursor.lastReadSeq, 2);
