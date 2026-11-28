@@ -82,34 +82,86 @@
   position: relative;
   isolation: isolate;
   /*
-   * ★ 顶部对齐，不是垂直居中。
+   * ★ 高度必须与 liquid-glass 组件的内部布局对齐，不能随便给。
    *
-   * 〔为什么〕原来 align-self: center 让导航栏飘在第一列的**正中**——
-   * 会话列表从顶部开始排，而导航栏悬在半空，两者没有任何对齐关系。
-   * 截图里能直接看出"它不属于任何东西"。
+   * 〔为什么〕组件源码（public/assets/goose-hyper-glass/liquid-glass.js）
+   * buildBottomTabs 里，vertical 模式下：
    *
-   * 导航栏通常贴顶（与列表首项对齐），这样它读起来像"这一列的头"，
-   * 而不是浮在中间的一块玻璃。
+   *   TABS_PAD       = 6
+   *   GLASS_PAD      = 4
+   *   containerH     = min(H - 2*TABS_PAD, tabsCount*64 + 2*GLASS_PAD)
+   *   containerY     = (H - containerH) / 2      ← 在玻璃里居中
+   *   span（每项高）  = (containerH - 2*GLASS_PAD) / tabsCount
+   *
+   * 2 个 tab 时，上限是 2*64 + 8 = 136。只要 H <= 148，
+   * containerH 就恒等于 136、containerY 恒等于 6、
+   * 每项恒等于 64px —— 与下面 .rail-items 写死的布局一一对应。
+   *
+   * H 取 148 是**上限**：再高，容器就会被居中到中间、上下留空，
+   * 指示器就飘了。这正是之前对不上的原因。
    */
+  height: 148px;
   align-self: start;
-  width: 72px;
-  /* 〔为什么不再压到 220px〕两个图标 + 文字在 220px 里很挤，
-     而且高度太小会显得"胶囊里塞不满"。给到 300px 上限，留出呼吸。 */
-  height: min(300px, calc(100% - 20px));
+  width: 76px;
   min-width: 0;
   min-height: 0;
-  /* 贴顶需要一点上边距，和列表顶部对齐 */
   margin: 6px auto 0;
   overflow: hidden;
-  border: 1px solid rgba(255,255,255,.9);
-  border-radius: 32px;
+  border: 1px solid rgba(255, 255, 255, .9);
+  border-radius: 74px;
   background-clip: padding-box;
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 10px 25px rgba(41,72,92,.12);
 }
     .rail-glass { position: absolute; inset: 0; z-index: 0; display: block; width: 100%; height: 100%; overflow: hidden; opacity: 0; pointer-events: auto; touch-action: none; transition: opacity 160ms ease-out; }
     html.glass-ready .rail-glass { opacity: 1; }
-    .rail-items { position: absolute; z-index: 1; top: 50%; left: 0; width: 100%; height: min(192px, calc(100% - 24px)); display: flex; flex-direction: column; transform: translateY(-50%); pointer-events: none; }
-    .rail-item { display: grid; flex: 1 1 0; justify-items: center; align-content: center; gap: 4px; width: 100%; min-height: 0; padding: 4px 1px; border: 0; border-radius: 13px; background: transparent; color: #667987; font-size: 9px; transition: color .18s ease; pointer-events: none; }
+    /*
+ * ★ 与玻璃的**可点击 tab 区**重合：top = 6+4 = 10，高 = 128。
+ *
+ * 〔136 与 128 的区别很重要〕
+ *   containerH = 136 —— 玻璃**容器**的外框，包含上下各 4px 的 GLASS_PAD
+ *   glassH     = 128 —— 容器内真正放 tab 的区域 = containerH - 2*GLASS_PAD
+ *   每项        = 128 / 2 = 64
+ *
+ * 指示器（那层会滑动的玻璃高亮）是画在 glassH 区里的。所以 DOM 里的
+ * 两项必须落在 glassH 的区间内，而不是 containerH 的区间——写成 136
+ * 会让两项各自偏 4px，累积到最后一项就是明显的错位。
+ *
+ * 〔为什么不再自己居中〕原来 top:50% + translateY(-50%)，玻璃内部**也**
+ * 在居中容器——两套居中逻辑各算各的，高度一不同就对不上。
+ */
+.rail-items {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 0;
+  width: 100%;
+  height: 128px;
+  display: flex;
+  flex-direction: column;
+  transform: none;
+  pointer-events: none;
+}
+    /*
+ * ★ 每项固定 64px —— 与组件里的 span = containerH/tabsCount 一致。
+ * 用 flex-basis 而不是 flex:1，保证即使条目数变化也按 64 走。
+ */
+.rail-item {
+  display: grid;
+  flex: 0 0 64px;
+  justify-items: center;
+  align-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 0;
+  padding: 4px 1px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: #667987;
+  font-size: 10px;
+  transition: color .18s ease;
+  pointer-events: none;
+}
     .rail-item:hover { color: #315c7a; }
     .rail-item.active { color: #2469a6; }
     .rail-item:focus-visible { outline: 2px solid #3478e5; outline-offset: -3px; }
@@ -283,7 +335,10 @@
       .app-topbar { gap: clamp(8px,1vw,14px); padding-inline: clamp(9px,1vw,16px); border-radius: var(--panel-radius); }
       .brand-logo { height: clamp(26px,3.45vh,36px); }
       .app-body { grid-template-columns: var(--rail-width) minmax(0,1fr); gap: var(--shell-gap); }
-      .rail { width: calc(var(--rail-width) - 4px); height: min(clamp(260px,34vh,320px),calc(100% - 20px)); border-radius: calc(var(--rail-width) / 2); }
+      /* 〔为什么不在这里覆盖高度〕高度由玻璃组件的几何决定（见上），
+   媒体查询里再改高度会让容器重新居中 —— 那正是对不上的来源。
+   只按列宽收缩宽度。 */
+.rail { width: calc(var(--rail-width) - 6px); border-radius: 999px; }
       .view.active.chat-view { grid-template-columns: clamp(220px,25%,360px) minmax(0,1fr); border-radius: var(--panel-radius); }
       .chat-list { border-radius: calc(var(--panel-radius) - 1px) 0 0 calc(var(--panel-radius) - 1px); }
       .chat-main { grid-template-rows: clamp(46px,5.4vh,54px) minmax(0,1fr) auto; }
