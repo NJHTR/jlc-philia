@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 43,
+  "iteration": 44,
   "currentTask": null,
   "completed": [
     "patch",
@@ -34,7 +34,8 @@
     "presence",
     "proactive-skeleton",
     "skipped-reason",
-    "peer-conversation"
+    "peer-conversation",
+    "memory-ledger"
   ],
   "history": [
     {
@@ -608,6 +609,19 @@
       "accept": "peer-bus 9/9 + 全量 530/529 + 端到端 agent 交替对话且不失控",
       "acceptExit": 0,
       "approach": "PeerBus + depth 随消息；一轮一次通知；pause 开关；conv 在 register 时解析"
+    },
+    {
+      "n": 44,
+      "task": "memory-ledger",
+      "title": "阶段 E1：记忆账本（三条硬规则 + 资历）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按记忆 §1.2/§1.3/§1.5 实现账本。修正计划里的错误：状态是 SUPERSEDED 不是 CONFLICT。三条硬规则落地：① loadForPrompt 只返回 ACTIVE（唯一闸门，集中一处防漏写）② CANDIDATE 置信度 >0.5 抛 FORBIDDEN（硬错误而非警告，\"出现次数多\"不等于对）③ expireDue 幂等 + confirm 清空 expiresAt。两个设计决定：默认 CANDIDATE 而非 ACTIVE（否则每条新记忆立刻影响行为=自我强化入口）；supersede 保留旧记录（删掉会让\"为什么以前这么认为\"不可追溯）。资历只数 ACTIVE。测试自己写错三次：c 不该 confirm、以为 60 天=老员工（天数权重仅 0.10）、浮点精度。补了一条\"资历不能靠待得久刷上来\"。",
+      "testsBefore": 530,
+      "testsAfter": 548,
+      "accept": "memory-ledger 18/18 + 全量 548/547 + 破坏验证 3 条（CANDIDATE 规则 2 条、置信度 1 条）",
+      "acceptExit": 0,
+      "approach": "loadForPrompt 作为唯一闸门；CANDIDATE 默认；supersede 保留旧记录"
     }
   ],
   "blocked": [],
@@ -615,7 +629,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 E1：记忆账本（ledger + CANDIDATE 不进提示），为三分法记忆打地基",
+  "next": "阶段 E2：Phase1 抽取（会话 → 三分法结构化候选，含准入规则）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
