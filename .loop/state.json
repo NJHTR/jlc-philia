@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 63,
+  "iteration": 64,
   "currentTask": null,
   "completed": [
     "patch",
@@ -54,7 +54,8 @@
     "in-flight",
     "silence-metric",
     "heartbeat-idle",
-    "overlap-self"
+    "overlap-self",
+    "overlap-wire"
   ],
   "history": [
     {
@@ -888,6 +889,19 @@
       "accept": "overlap-self 13/13 + 全量 791/790 + 破坏验证 1 条（未接线，不声称改变行为）",
       "acceptExit": 0,
       "approach": "事后学习而非当下信息；记忆不越线成调度器；claim 只陈述事实"
+    },
+    {
+      "n": 64,
+      "task": "overlap-wire",
+      "title": "补上同题抢答记忆的接线",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "补第 63 轮遗留（和第 51 轮同一类错误：模块+测试齐全但没接进生产路径）。InFlight 加 markSpoke/othersSpokeOn/pruneSpeakers——与\"正在处理\"分开，因为那是瞬时事实而\"已发言\"是永久事实，混一起会让\"处理完了\"看起来像\"没说过话\"。worker 里本轮发言则 markSpoke，轮末查 othersSpokeOn → detectOverlap → 入账。★并发不对称：先跑完的检测时别人还没发言所以产出不了，后跑者能看到所以会产出；不\"等所有人跑完再统计\"是因为需要批次结束信号而架构里没有（谁也不知道最后一个是谁），强行加会引入中央协调=§17 #1 否决方向。端到端验证三条断言含不对称。破坏验证 3 条。",
+      "testsBefore": 791,
+      "testsAfter": 798,
+      "accept": "overlap-wire 7/7 + 全量 798/797 + 端到端含不对称断言 + 破坏验证 3 条",
+      "acceptExit": 0,
+      "approach": "维护\"已发言\"集合；轮末检测；并发不对称如实钉住"
     }
   ],
   "blocked": [],
@@ -895,7 +909,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "接线 overlap-self 到 worker；或按证据收尾目标",
+  "next": "复核目标：C 未达成（3-6%），其余达成；overlap 已可运行但未验证效果",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1017,16 +1031,22 @@
       "next": "真实使用一段时间后看：有多少次巡视是有意义的（产出非 WATCH）。"
     },
     {
-      "what": "同题抢答记忆尚未接线到 worker",
-      "evidence": "overlap-self.ts 有 13 条测试且通过，但 worker 里没有调用 detectOverlap/overlapToCandidate。",
-      "decision": "本轮上下文预算不足，只完成模块未完成接线。与第 51 轮抽取同类问题。",
-      "next": "在 worker.runOne 结束后检测：本轮是否发言 + 同一 seq 上其他 agent 是否也发言，产出 self 候选入账。需要额外记录\"谁在哪个 seq 发言过\"。"
-    },
-    {
       "what": "C 的行为改变仍未验证",
       "evidence": "三次尝试（静态/动态/经验）都未观察到 5/5 → 低于 5/5 的变化。",
       "decision": "经验路径理论上可行，但需要产出→确认/复现→进提示的完整链路，链路很长。",
       "next": "先把接线补上，跑一段时间后用第 61 轮的指标复测。"
+    },
+    {
+      "what": "同题抢答记忆能否改变行为未验证",
+      "evidence": "第 64 轮只验证了第一步（记忆会产出）；完整链路是 产出→复现3次或人确认→进提示→影响判断。",
+      "decision": "链路很长，第 61 轮的指标只能间接反映。",
+      "next": "跑一段时间后用 silence-stats 复测\"因别人而沉默\"的比例，看是否从 3-6% 上升。"
+    },
+    {
+      "what": "pruneSpeakers 没有调用方",
+      "evidence": "InFlight 的 speakers Map 只增不减，长期运行内存会缓慢增长。",
+      "decision": "需要一个\"保留哪些 seq\"的策略（如最近 N 条），目前没有自然触发点。",
+      "next": "在心跳或睡眠维护里调用 pruneSpeakers，保留最近 200 个 seq。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -225,4 +225,51 @@ export class InFlight {
     for (const set of this.holders.values()) n += set.size;
     return n;
   }
+
+  // ── 已发言记录 ──────────────────────────────────
+  //
+  // 〔为什么和"正在处理"分开〕它们是两个不同的事实：
+  //   · "正在处理"是瞬时的（开始到现在结束），用于唤醒时的在场提示
+  //   · "已发言"是永久的（这条消息上谁说过话），用于**事后**判定同题抢答
+  // 混在一起会让"处理完了"看起来像"没说过话"。
+  //
+  // 〔为什么存在内存里而不是落盘〕它只用于当轮的判定；跨轮的信息
+  // 在消息流里（谁发了言就是消息）。落盘会变成第二份真相。
+
+  /** key = conversationId + '#' + seq → 发过言的 agent 集合 */
+  private readonly speakers = new Map<string, Set<string>>();
+
+  /** 记录"我在这个 seq 上发了言"。 */
+  markSpoke(conversationId: string, seq: number, agentId: string): void {
+    const k = InFlight.key(conversationId, seq);
+    let set = this.speakers.get(k);
+    if (set === undefined) {
+      set = new Set();
+      this.speakers.set(k, set);
+    }
+    set.add(agentId);
+  }
+
+  /**
+   * 这个 seq 上除了我之外，还有谁发过言。
+   *
+   * 返回排序后的数组（可复现）。
+   */
+  othersSpokeOn(conversationId: string, seq: number, selfId: string): string[] {
+    const set = this.speakers.get(InFlight.key(conversationId, seq));
+    if (set === undefined) return [];
+    return [...set].filter((id) => id !== selfId).sort();
+  }
+
+  /** 清掉过老的记录（避免长期运行内存涨）。 */
+  pruneSpeakers(keepSeqs: ReadonlySet<string>): number {
+    let removed = 0;
+    for (const k of [...this.speakers.keys()]) {
+      if (!keepSeqs.has(k)) {
+        this.speakers.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 }

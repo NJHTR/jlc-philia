@@ -34,6 +34,7 @@ import { collectEpisodes, type Episode } from './memory-extract-run.js';
 import { readMessages } from './message.js';
 import { repeatedDeferToCandidate, type PendingItem } from './memory-decay.js';
 import { collectToolFailures, findFailurePatterns, toolFailureToCandidate } from './tool-failure-self.js';
+import { detectOverlap, overlapToCandidate } from './overlap-self.js';
 import { consolidate } from './memory-consolidate.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
@@ -840,6 +841,18 @@ export class AgentWorker {
         }
       }
 
+      // ★ 记录"我在这个 seq 上发了言"——供事后判定同题抢答。
+      //
+      // 〔为什么在统计处记录〕这里 outbox 已经完整（这一轮说了什么已定），
+      // 而且是唯一同时拿到 wake.seq 与发言结果的地方。
+      if (this.inFlight !== null && wake.seq !== null) {
+        const spoke =
+          (step.trace?.outbox.filter((e) => e.kind === 'message').length ?? 0) > 0;
+        if (spoke) {
+          this.inFlight.markSpoke(wake.conversationId, wake.seq, this.agentId);
+        }
+      }
+
       // ★ 工具失败模式 → 自我认知（self 的第二个来源）。
       //
       // 〔为什么必须由代码做〕模型抽取只读会话文本，看不到 ExecuteResult.code。
@@ -864,6 +877,59 @@ export class AgentWorker {
             promptVersion: 'self-from-toolfail-v1',
           }).catch(() => {
             // 入账失败不该影响这一轮的结论——它已经落盘了
+          });
+        }
+      }
+
+      // ★ 同题抢答 → 自我认知（C 的第三种机制）。
+      //
+      // 〔为什么必须在这里做〕"我和别人都发了言"这个事实要到本轮结束才成立，
+      // 而且需要别人的发言记录。所以放在最后。
+      //
+      // ★ 一个必须说清楚的**不对称**：
+      //   agent 是并发跑的。先跑完的那个，检测时别人还没发言，
+      //   othersSpokeOn 返回空 → 它产出不了这条记忆。
+      //   后跑完的那个能看到先跑者的记录 → **只有它会产出**。
+      //
+      // 〔这不是 bug，但它限制了效果〕一个人学到"我抢答了"，
+      // 另一个人没学到。若两个人都该学，就得靠**下一轮**——那时
+      // 双方都能互相看到（同一条 seq 的发言人集合已完整）。
+      // 但要触发下一轮得有新消息，所以这条链有延迟。
+      //
+      // 〔为什么不在"双方都跑完"后再统计〕那需要一个"批次结束"的信号，
+      // 而当前架构里没有（谁也不知道最后一个是谁）。强行加会引入中央协调——
+      // 那是 §17 #1 否决的方向。
+      if (
+        this.options.stateRoot !== undefined &&
+        this.inFlight !== null &&
+        wake.seq !== null
+      ) {
+        const spoke =
+          (step.trace?.outbox.filter((e) => e.kind === 'message').length ?? 0) > 0;
+        const others = this.inFlight.othersSpokeOn(
+          wake.conversationId,
+          wake.seq,
+          this.agentId,
+        );
+        const observation = detectOverlap({
+          selfSpoke: spoke,
+          selfId: this.agentId,
+          seq: wake.seq,
+          conversationId: wake.conversationId,
+          topic: typeof wake.reason === 'string' ? wake.reason : '',
+          othersOnSameSeq: others,
+        });
+        if (observation !== null) {
+          await consolidate({
+            root: this.options.stateRoot,
+            agentId: this.agentId,
+            candidates: [overlapToCandidate(observation)],
+            episodeSeqs: [wake.seq],
+            inputSetHash: `overlap:${wake.conversationId}#${wake.seq}:${this.agentId}`,
+            now: Date.now(),
+            promptVersion: 'self-from-overlap-v1',
+          }).catch(() => {
+            // 入账失败不影响这一轮——它已经落盘了
           });
         }
       }
