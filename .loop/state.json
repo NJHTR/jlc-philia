@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 78,
+  "iteration": 79,
   "currentTask": null,
   "completed": [
     "patch",
@@ -70,7 +70,8 @@
     "rail-align",
     "warm-palette",
     "composer-capsule",
-    "zindex"
+    "zindex",
+    "composer-focus"
   ],
   "history": [
     {
@@ -1099,6 +1100,19 @@
       "accept": "vue-tsc 0 + vite build 1.13s + zindex-check.png 验证输入框完整盖住气泡",
       "acceptExit": 0,
       "approach": "抬输入框而非削消息；层级编号可读；留白由 JS 量真实高度驱动"
+    },
+    {
+      "n": 79,
+      "task": "composer-focus",
+      "title": "输入框聚焦时变实",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户要聚焦时改透明度（要输入东西不能太高透明度，不聚焦时现在挺好）。核心判断：同一元素两个状态两种职责——未聚焦是背景的一部分(.74+blur)，聚焦是正在使用的工作面。用 :focus-within 而不是 :focus，因为真正获焦的是内部 textarea 与按钮，容器永远不命中 :focus。三个变化：背景 .74→.97；backdrop-filter blur(2px)→none（blur 会把背后线条糊成灰雾，打字盯灰雾会累，聚焦时让背景退场而不是模糊）；加第4层 shadow 0 0 0 3px 柔光（形状不变时唯一的\"我在这里\"信号，box-shadow 不占布局）。加 transition 只过渡 background-color/border-color/box-shadow 三项，尺寸不动所以无布局抖动。★顺手修掉旧规则：@media(min-width:821px) 里残留 .composer{ margin: clamp(...) ; overflow:hidden }——margin 会把绝对定位的 left/right/bottom 挤开，overflow:hidden 会裁掉外阴影（悬浮感的来源），改成只调高度范围。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.16s + vue-tsc 0 + focus-compare.png 对照",
+      "acceptExit": 0,
+      "approach": ":focus-within 区分两态；去 blur 而非加大 blur；修掉冲突的旧媒体查询规则"
     }
   ],
   "blocked": [],
@@ -1328,6 +1342,12 @@
       "evidence": "直接查 .chat-main .composer 元素并写 documentElement 上的 CSS 变量；窗口 resize 时不重算。",
       "decision": "当前只有一个 composer 可接受；多个时只会取到第一个。窗口变小留白会偏大，偏大不遮内容。",
       "next": "若要正规化：用 useTemplateRef + onUpdated 量，并在 resize 监听里重算。"
+    },
+    {
+      "what": "聚焦态未在真实浏览器验证键盘操作",
+      "evidence": "工具栏两个按钮是 disabled 无法 Tab 到，焦点只能在 textarea；:focus-within 行为实际未验证。",
+      "decision": "CSS 逻辑正确但缺少运行时验证。",
+      "next": "在浏览器里 Tab 进输入框确认柔光出现与消失时机。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -465,8 +465,44 @@
    * 留 2 给将来"消息与输入框之间"的东西（比如未读分隔线）。
    */
   z-index: 3;
+  /*
+   * 过渡：聚焦时底色/阴影变化要"溶"过去，不能突变。
+   * 只过渡这三项——尺寸不动，所以不会有布局抖动。
+   */
+  transition:
+    background-color .18s ease,
+    border-color .18s ease,
+    box-shadow .18s ease;
 }
-    .composer-tools { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; padding: 0 8px; color: #75838f; }
+    /**
+ * ★ 聚焦态：输入框变成"实的"。
+ *
+ * 〔为什么聚焦要更不透明〕用户原话：「毕竟要输入东西，不能太高透明度，
+ * 不然看起来太乱了」。未聚焦时它是背景的一部分（.74 + blur），
+ * 聚焦后它是**正在被使用的工作面**——底下的纸纹和消息不能干扰输入的视线。
+ *
+ * 〔为什么要把 blur 去掉〕blur 会把背后的线条糊成一片灰雾，
+ * 打字时眼睛盯着那片雾会累。聚焦时让背景"退场"，而不是"模糊"。
+ *
+ * 〔为什么用 :focus-within 而不是 :focus〕真正获得焦点的是里面的
+ * textarea 和工具栏按钮，不是容器本身。
+ *
+ * 〔为什么加一圈柔光（第 4 层 shadow）〕聚焦时形状不变，
+ * 唯一的"我在这里"的信号就是那圈光。它有 3px 的扩散，
+ * 不改变布局（box-shadow 不占空间）。
+ */
+.composer:focus-within {
+  background: rgba(255, 252, 247, .97);
+  border-color: rgba(180, 196, 210, .78);
+  backdrop-filter: none;
+  box-shadow:
+    inset 0 1px rgba(255,255,255,.95),
+    0 2px 4px rgba(70, 58, 44, .07),
+    0 12px 30px rgba(70, 58, 44, .16),
+    0 0 0 3px rgba(120, 150, 178, .18);
+}
+
+.composer-tools { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; padding: 0 8px; color: #75838f; }
     .composer-tools button { display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
     .composer-tools button:hover:not(:disabled) { background: rgba(255,255,255,.55); color: #3478a4; }
     .composer-tools button:disabled { opacity: .38; cursor: not-allowed; }
@@ -485,7 +521,13 @@
       .view.active.chat-view { grid-template-columns: clamp(220px,25%,360px) minmax(0,1fr); border-radius: var(--panel-radius); }
       .chat-list { border-radius: calc(var(--panel-radius) - 1px) 0 0 calc(var(--panel-radius) - 1px); }
       .chat-main { grid-template-rows: clamp(46px,5.4vh,54px) minmax(0,1fr) auto; }
-      .composer { min-height: clamp(84px,10.5vh,104px); max-height: min(190px,28vh); margin: clamp(6px,.6vw,9px); overflow: hidden; }
+      /*
+ * 〔为什么这里不能再写 margin〕第 77 轮把 .composer 改成绝对定位 +
+ * left/right/bottom 之后，这里残留的 margin 会把它重新挤开，
+ * 而且 overflow:hidden 会把外阴影裁掉（阴影就是悬浮感）。
+ * 大屏时只调整高度范围，位置交给 base 规则。
+ */
+.composer { min-height: clamp(88px,10.5vh,104px); max-height: min(190px,28vh); }
       .view.active.mail-view { grid-template-columns: clamp(136px,12vw,190px) clamp(210px,18vw,300px) minmax(0,1fr); border-radius: var(--panel-radius); }
       .mail-folders { padding: clamp(9px,.8vw,14px) clamp(6px,.65vw,11px); border-radius: calc(var(--panel-radius) - 1px) 0 0 calc(var(--panel-radius) - 1px); }
       .conversation-row { min-height: clamp(51px,6.4vh,62px); padding: clamp(6px,.55vw,9px) clamp(8px,.7vw,12px); }
