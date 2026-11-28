@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 71,
+  "iteration": 72,
   "currentTask": null,
   "completed": [
     "patch",
@@ -63,7 +63,8 @@
     "delete-pause",
     "interrupt-self",
     "memory-no-ui",
-    "memory-share-impl"
+    "memory-share-impl",
+    "chat-texture"
   ],
   "history": [
     {
@@ -1001,6 +1002,19 @@
       "accept": "memory-share 12/12 + 全量 841/840 + 破坏验证 8 条",
       "acceptExit": 0,
       "approach": "按设计分级；同源判定；补 evidenceKeys 落账"
+    },
+    {
+      "n": 72,
+      "task": "chat-texture",
+      "title": "会话区加纸纹底纹",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户给素材（黑白线稿人物）要\"密集一些\"，模仿微信那种若有若无的涂鸦背景。试了三步：①原图单层 auto300 网格重复明显像壁纸 ②双层叠加 300+170 更密但线条交叉糊成一片 ③找到根因是源图有深灰实心块（人物填色），重复后像污渍。修法不是调 CSS 而是预处理素材：out=255-(255-in)*0.13 把对比压平，纯黑变 14% 灰，实心块退成浅灰，再单层平铺就干净了。为什么不用 opacity 压淡：会把细线一起洗掉，而线稿价值就在细线；压平只压对比保留线。最终 auto 200px 按高度限制（按宽度会把人物压成横条）。气泡保持 transparent 让底纹透上来，z-index 保证文字在上。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.05s + vue-tsc 0 错误 + 素材 HTTP 200 121KB + 渲染对照图确认可读性",
+      "acceptExit": 0,
+      "approach": "三次迭代；预处理素材而非调 CSS；按高度限制密度"
     }
   ],
   "blocked": [],
@@ -1008,7 +1022,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现 share_memory 投递通道（to=agent 走 PeerBus）",
+  "next": "share_memory 投递通道（上上轮遗留）或继续 UI",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1176,6 +1190,18 @@
       "evidence": "设计要求能按来源撤销，但 via 还没加 PEER_SHARE 值，也没有撤销函数。",
       "decision": "这是协作 §9.9 明确要求的（必须能按 provenance 撤销），缺它则错误来源无法清理。",
       "next": "加 via: PEER_SHARE 与 revokeBySource(from)。"
+    },
+    {
+      "what": "底纹只在会话区，标题栏与输入框没有",
+      "evidence": "当前只给 .messages 加 background-image；.chat-main 仍是纯色。",
+      "decision": "刻意：标题栏与输入框有半透明白底，叠底纹会打架。",
+      "next": "若要整页纸感，需同时调低那两处的白底不透明度。"
+    },
+    {
+      "what": "底纹素材是浅色位图，不支持深色主题",
+      "evidence": "public/chat-texture-light.jpg 是压平后的暖白底图。",
+      "decision": "深色主题需要另做一张深色版；当前只有浅色。",
+      "next": "若做深色主题，用同一算法反转基色生成一份。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

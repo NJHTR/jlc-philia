@@ -136,9 +136,37 @@
   overscroll-behavior: contain;
   scroll-behavior: auto;
   padding: 18px 18px 24px;
-  background: rgba(245,248,251,.25);
+  /**
+   * ★ 底纹：一层很淡的线稿，像纸上的水印。
+   *
+   * 〔为什么用底纹而不是底色〕用户要过"气泡不要底色"——底色会把消息
+   * 变成卡片。底纹相反：给整个区域一层纸感，消息仍是页面上的文字块。
+   * `.bubble` 是 transparent，所以纹理会透上来。
+   *
+   * 〔为什么素材要预处理〕原图里有深灰实心块（人物的填色），平铺后
+   * 重复出现会像"污渍"。所以先把素材压平到最深 ~14% 灰
+   * （`public/chat-texture-light.jpg`）。不靠 CSS opacity 去洗——
+   * opacity 会把细线一起洗掉，而压平只压对比、保留线。
+   *
+   * 〔为什么是 auto 200px〕原图 2500×1406，按高度 200 缩放后每片宽
+   * ~356px，横向纵向都密，接近便签纸（用户要"密集一些"）。
+   * 若按宽度限制，每片只有百来像素高，人物会被压成横条。
+   *
+   * 〔为什么只用单层〕试过双层叠加（300+170）：更密，但线条交叉糊成一片。
+   * 素材压平后单层已经够密，双层只会变噪。
+   */
+  background-color: #fafbfc;
+  background-image: url('/chat-texture-light.jpg');
+  background-size: auto 200px;
+  background-repeat: repeat;
+  background-position: 0 0;
   /* 滚动条的留白，避免内容贴住右边缘 */
   scrollbar-gutter: stable;
+}
+/* 底纹压在文字之下：靠 z-index 分层，而不是给每条消息加背景 */
+.messages > * {
+  position: relative;
+  z-index: 1;
 }
     .timestamp { margin-bottom: 5px; color: #667985; font-size: 10px; text-align: center; }
     .bubble {
