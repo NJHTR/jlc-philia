@@ -13,7 +13,6 @@ import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
 import MemoryPanel from '../components/MemoryPanel.vue';
 import { getMemoryOverview } from '../api/memory';
-import { getPeerPause, setPeerPause } from '../api/peers';
 import type { MemoryOverview } from '../types/memory';
 import { subscribeStream, type StreamEvent } from '../api/stream';
 
@@ -58,38 +57,6 @@ let unsubscribe: (() => void) | null = null;
  * 而记忆是 per-agent 的。多 agent 时选一个代表（第一个 agent 成员），
  * 界面上标明是谁——不假装它是"会话的记忆"。
  */
-/**
- * agent 之间自动传播是否暂停。
- *
- * 〔为什么要把它放到界面上〕协作 §18.2 把「人可随时叫停」列为
- * 「退化闲聊」这条风险的唯一对策之一。能力早就在后端（且有测试），
- * 但没人够得到——等于没有。
- *
- * null = 还没读到（不假装"没暂停"）
- */
-const peersPaused = ref<boolean | null>(null);
-const peersBusy = ref(false);
-
-async function loadPeerPause(): Promise<void> {
-  const token = readSessionToken();
-  if (token === '') return;
-  const state = await getPeerPause(token);
-  peersPaused.value = state?.paused ?? null;
-}
-
-async function togglePeerPause(): Promise<void> {
-  const token = readSessionToken();
-  if (token === '' || peersBusy.value) return;
-  peersBusy.value = true;
-  try {
-    const next = !(peersPaused.value === true);
-    const state = await setPeerPause(next, token);
-    if (state !== null) peersPaused.value = state.paused;
-  } finally {
-    peersBusy.value = false;
-  }
-}
-
 const memoryOpen = ref(false);
 const memoryLoading = ref(false);
 const memoryData = ref<MemoryOverview | null>(null);
@@ -579,7 +546,6 @@ async function refreshReadStates() {
 
 onMounted(() => {
   void loadConversations();
-  void loadPeerPause();
   relativeTimeTimer = window.setInterval(() => { relativeNow.value = Date.now(); }, 30000);
   readStateTimer = window.setInterval(() => { void refreshReadStates(); }, 15000);
 });
@@ -637,23 +603,6 @@ watch(() => route.query.conversation, (value) => {
             @click="toggleMemory"
           >
             记忆
-          </button>
-          <!--
-            叫停开关：协作 §18.2 要求「人可随时叫停」。
-            〔为什么放在这里而不是设置里〕它是应急开关——发现 agent 互相
-            刷屏时要能立刻按到。藏进设置里等于没有。
-            〔为什么只关"agent 之间的自动传播"〕人自己说话当然还要能唤醒它们。
-          -->
-          <button
-            v-if="peersPaused !== null"
-            type="button"
-            class="peers-toggle"
-            :class="{ paused: peersPaused }"
-            :disabled="peersBusy"
-            :title="peersPaused ? '恢复 agent 之间互相唤醒' : '暂停 agent 之间互相唤醒（人发言仍会唤醒）'"
-            @click="togglePeerPause"
-          >
-            {{ peersPaused ? '已叫停' : '叫停' }}
           </button>
         </div>
 

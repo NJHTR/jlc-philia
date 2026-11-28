@@ -28,13 +28,14 @@ import { decide } from './decide.js';
 import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
 import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
-import { markRead, loadCursor, settle } from './conversation.js';
+import { loadMeta, markRead, loadCursor, settle } from './conversation.js';
 import { shouldSleep, runSleep, loadLastSleep } from './memory-sleep.js';
 import { collectEpisodes, type Episode } from './memory-extract-run.js';
 import { readMessages } from './message.js';
 import { repeatedDeferToCandidate, type PendingItem } from './memory-decay.js';
 import { collectToolFailures, findFailurePatterns, toolFailureToCandidate } from './tool-failure-self.js';
 import { detectOverlap, overlapToCandidate } from './overlap-self.js';
+import { detectInterruption, interruptionToCandidate } from './interrupt-self.js';
 import { consolidate } from './memory-consolidate.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
@@ -411,6 +412,31 @@ export class AgentWorker {
     }
   }
 
+  /**
+   * 这个会话里谁是"人"。
+   *
+   * 〔为什么从会话 meta 读而不是从消息推〕消息里没有 kind 字段的保证，
+   * 而 meta.participants 一定有（serve 路由就在用它区分 agent）。
+   */
+  private async humanIdsOf(conversationId: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    const root = this.options.stateRoot;
+    if (root === undefined) return out;
+    try {
+      const meta = await loadMeta(root, conversationId);
+      // loadMeta 找不到会话时返回 null——这时**不知道谁是"人"**。
+      // 〔为什么返回空集而不是猜测〕宁可少记一条记忆，
+      // 也不要把人误当成 agent（那会让"人的干预"这条来源彻底失效）。
+      if (meta === null) return out;
+      for (const p of meta.participants) {
+        if (p.kind !== 'agent') out.add(p.actorId);
+      }
+    } catch {
+      // 读不到同理：不猜
+    }
+    return out;
+  }
+
   /** 装配时读"还有谁正在处理这条"（供 presence 段）。 */
   othersInFlight(conversationId: string, seq: number): string[] {
     return this.inFlight?.othersOn(conversationId, seq, this.agentId) ?? [];
@@ -767,6 +793,8 @@ export class AgentWorker {
     this.stats.busy = true;
     // 每轮独立的取消信号与工具轨迹
     this.turnSignal = new AbortController().signal;
+    // 记下这一轮开始时间——"干活时被人插话"要用它判断时间窗
+    const turnStartedAt = Date.now();
     this.toolSteps = [];
     this.taskOpResults = [];
     try {
@@ -973,6 +1001,49 @@ export class AgentWorker {
           }).catch(() => {
             // 入账失败不影响这一轮——它已经落盘了
           });
+        }
+      }
+
+      // ★ 干活时被人插话 → 自我认知（第三个 self 来源）。
+      //
+      // 〔为什么用"时序事实"而不是"识别叫停意图"〕协作 §8.3 写明
+      // 「系统不需要识别'这是打断'」——一旦系统去判断"这是插话/这是指令"，
+      // 它就开始替人猜意图了。所以我只记录**可观察的时序事实**：
+      // 这一轮从开始到结束之间，有人的消息进来了。
+      //
+      // 〔为什么这值得记〕记忆 §1.6.4：「被人类纠正 → 高 → 最先」，
+      // 截断保留优先级里「被人类纠正过的消息」排第二。
+      // 人的干预是**最高优先级的经验来源**，不是控制信号。
+      if (this.options.stateRoot !== undefined && wake.seq !== null) {
+        try {
+          const { messages } = await readMessages(
+            this.options.stateRoot,
+            wake.conversationId,
+          );
+          const humans = await this.humanIdsOf(wake.conversationId);
+          const obs = detectInterruption({
+            conversationId: wake.conversationId,
+            wakeSeq: wake.seq,
+            startedAt: turnStartedAt,
+            endedAt: Date.now(),
+            messages,
+            isHuman: (actorId) => humans.has(actorId),
+          });
+          if (obs !== null) {
+            await consolidate({
+              root: this.options.stateRoot,
+              agentId: this.agentId,
+              candidates: [interruptionToCandidate(obs)],
+              episodeSeqs: [wake.seq, ...obs.interruptions.map((x) => x.seq)],
+              inputSetHash: `interrupt:${wake.conversationId}#${wake.seq}`,
+              now: Date.now(),
+              promptVersion: 'self-from-interrupt-v1',
+            }).catch(() => {
+              // 入账失败不影响这一轮
+            });
+          }
+        } catch {
+          // 读消息失败就跳过（不产记忆，但也不影响这一轮）
         }
       }
 

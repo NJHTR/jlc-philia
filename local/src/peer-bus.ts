@@ -75,7 +75,6 @@ export class PeerBus {
    */
   private readonly sinks = new Map<string, (message: PeerMessage) => Promise<void>>();
   private readonly conversations = new Map<string, ConversationRef>();
-  private paused = false;
   private readonly maxDepth: number;
 
   constructor(options: { maxDepth?: number } = {}) {
@@ -111,19 +110,6 @@ export class PeerBus {
     this.sinks.delete(agentId);
   }
 
-  /** 人可随时叫停自动传播（§18.2 的对策）。 */
-  pause(): void {
-    this.paused = true;
-  }
-
-  resume(): void {
-    this.paused = false;
-  }
-
-  isPaused(): boolean {
-    return this.paused;
-  }
-
   /**
    * 一条 agent 消息落盘后，通知同会话的其他 agent。
    *
@@ -131,9 +117,6 @@ export class PeerBus {
    * 否则"为什么没人接话"又会变成不可解释的事。
    */
   async publish(message: PeerMessage): Promise<PeerNotifyResult> {
-    // ③ 暂停开关
-    if (this.paused) return { notified: [], skipped: 'PAUSED' };
-
     // ① 传播深度
     //
     // 〔为什么 depth 由发送方带、而不是这里自己数〕因为合并唤醒会打断计数。

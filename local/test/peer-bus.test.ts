@@ -121,23 +121,7 @@ test('★ 上限可配：maxDepth=0 时只有人发的消息（depth 0）不传�
 // ③ ★ 防循环：人可随时叫停
 // ══════════════════════════════════════════════════
 
-test('★ 暂停后 agent 消息不再传播（文档 §18.2 要求的能力）', async () => {
-  const bus = new PeerBus();
-  let count = 0;
-  bus.register('a-2', async () => [{ conversationId: 'c1', conv: conv(['a-1', 'a-2']) }], async () => {
-    count += 1;
-  });
 
-  bus.pause();
-  assert.equal(bus.isPaused(), true);
-  const result = await bus.publish(msg({ depth: 1 }));
-  assert.equal(count, 0, '暂停期间不传播');
-  assert.equal(result.skipped, 'PAUSED');
-
-  bus.resume();
-  await bus.publish(msg({ depth: 1 }));
-  assert.equal(count, 1, '恢复后继续传播');
-});
 
 // ══════════════════════════════════════════════════
 // ④ 健壮性

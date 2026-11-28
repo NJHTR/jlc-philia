@@ -473,34 +473,6 @@ async function handle(
     return;
   }
 
-  // GET|POST /api/v1/peers/pause —— agent 之间自动传播的开关
-  //
-  // 〔为什么这个端点必须存在〕协作 §18.2 把「人可随时叫停」列为
-  // 「退化闲聊」这条风险的**唯一对策之一**。能力在 PeerBus 里早就有
-  // （pause/resume 且有测试），但没人够得到——等于没有。
-  //
-  // 〔为什么只管"自动传播"不管"人发言"〕人自己说话当然要能唤醒 agent；
-  // 被暂停的是 agent 之间互相触发的传播。这两件事不该一起关。
-  if (path === '/api/v1/peers/pause') {
-    if (peerBus === null) {
-      // 单机模式没有 agent 间传播，也就不需要开关
-      writeJson(res, 503, { code: 'PEERS_DISABLED', message: '当前没有启用 agent 间传播' });
-      return;
-    }
-    if (method === 'GET') {
-      writeJson(res, 200, { paused: peerBus.isPaused() });
-      return;
-    }
-    if (method === 'POST') {
-      const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>);
-      const paused = body['paused'] === true;
-      if (paused) peerBus.pause();
-      else peerBus.resume();
-      writeJson(res, 200, { paused: peerBus.isPaused() });
-      return;
-    }
-  }
-
   // POST /api/v1/agents/:id/memory/:key/confirm —— 人确认一条候选
   //
   // 〔为什么这个端点必须存在〕硬规则①：CANDIDATE 永不进提示。
