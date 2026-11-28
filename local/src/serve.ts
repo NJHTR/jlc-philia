@@ -69,6 +69,13 @@ export interface ServeOptions {
    * 前端用它接收推理/正文的增量，而不是等完整消息。
    */
   broadcaster?: Broadcaster;
+  /**
+   * agent 之间的消息总线。
+   *
+   * 〔为什么由调用方传入而不是内部新建〕因为 worker 需要拿到**同一个实例**
+   * 才能被它通知。serve 内部新建一个，worker 手里那个就永远是空的。
+   */
+  peerBus?: PeerBus;
 }
 
 export interface ServeHandle {
@@ -182,7 +189,11 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
    * 而成员快照在 serve 手里（`notifyWorkers` 已经在用它）。让 worker 自己
    * 去读 meta 会造成两份成员判断，迟早不一致。
    */
-  const peerBus = new PeerBus();
+  // 〔优先用调用方传入的那个〕因为 worker 手里已经有它的引用
+  // （worker.attachPeerBus 早就调过了）。如果这里再 new 一个，
+  // worker 通知的将是另一个实例，路由永远收不到消息——
+  // 那是一个非常安静的死锁：功能看起来存在，实际什么都没发生。
+  const peerBus = options.peerBus ?? new PeerBus();
   for (const worker of workers) {
     peerBus.register(
       worker.agentId,
@@ -214,6 +225,7 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
       resolveSelf,
       workers,
       options.broadcaster ?? null,
+      options.peerBus ?? null,
     ).catch(
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -260,6 +272,7 @@ async function handle(
   resolveSelf: (req: IncomingMessage) => Promise<SelfIdentity>,
   workers: readonly AgentWorker[],
   broadcaster: Broadcaster | null,
+  peerBus: PeerBus | null,
 ): Promise<void> {
   // --- Origin 校验（防 DNS rebinding）---
   const origin = req.headers.origin;
@@ -453,6 +466,34 @@ async function handle(
       });
     }
     return;
+  }
+
+  // GET|POST /api/v1/peers/pause —— agent 之间自动传播的开关
+  //
+  // 〔为什么这个端点必须存在〕协作 §18.2 把「人可随时叫停」列为
+  // 「退化闲聊」这条风险的**唯一对策之一**。能力在 PeerBus 里早就有
+  // （pause/resume 且有测试），但没人够得到——等于没有。
+  //
+  // 〔为什么只管"自动传播"不管"人发言"〕人自己说话当然要能唤醒 agent；
+  // 被暂停的是 agent 之间互相触发的传播。这两件事不该一起关。
+  if (path === '/api/v1/peers/pause') {
+    if (peerBus === null) {
+      // 单机模式没有 agent 间传播，也就不需要开关
+      writeJson(res, 503, { code: 'PEERS_DISABLED', message: '当前没有启用 agent 间传播' });
+      return;
+    }
+    if (method === 'GET') {
+      writeJson(res, 200, { paused: peerBus.isPaused() });
+      return;
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>);
+      const paused = body['paused'] === true;
+      if (paused) peerBus.pause();
+      else peerBus.resume();
+      writeJson(res, 200, { paused: peerBus.isPaused() });
+      return;
+    }
   }
 
   // POST /api/v1/agents/:id/memory/:key/confirm —— 人确认一条候选

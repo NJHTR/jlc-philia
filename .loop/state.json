@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 57,
+  "iteration": 58,
   "currentTask": null,
   "completed": [
     "patch",
@@ -48,7 +48,8 @@
     "memory-visible",
     "memory-judge",
     "active-days",
-    "extraction-quality"
+    "extraction-quality",
+    "peer-pause"
   ],
   "history": [
     {
@@ -804,6 +805,19 @@
       "accept": "20 次真模型统计（0.90 条/次、空手 6/20、被拒 0）+ 全量 732/731",
       "acceptExit": 0,
       "approach": "统计发现问题 → 诊断模型原文 → 提示词给判断标准 → 复测对比"
+    },
+    {
+      "n": 58,
+      "task": "peer-pause",
+      "title": "「人可随时叫停」接通界面",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "协作 §18.2 把「人可随时叫停」列为退化闲聊风险的唯一对策之一，而 PeerBus.pause/resume 在第 43 轮就有实现和 4 条测试，却没有任何入口调用——能力存在但人够不到。加 GET|POST /api/v1/peers/pause（无 peerBus 时 503 PEERS_DISABLED）+ 标题栏「叫停」按钮（应急开关，藏进设置等于没有）。★发现一个安静失效的双实例 bug：serve 内部自己 new PeerBus，而 worker 通过 attachPeerBus 拿到的是调用方传入的那个——两个实例意味着 worker 通知的永远不是 serve 在监听的。不报错不崩溃只是不生效。修法：ServeOptions 加 peerBus 优先用传入的，run-demo 同一实例给两边。实测 POST/GET 状态持久。破坏验证 2 条。",
+      "testsBefore": 732,
+      "testsAfter": 736,
+      "accept": "peers-pause 4/4 + 全量 736/735 + 真实端点实测 + 破坏验证 2 条",
+      "acceptExit": 0,
+      "approach": "暴露端点 + 界面应急开关；修双实例死锁"
     }
   ],
   "blocked": [],
@@ -811,7 +825,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "真实浏览器验收（记忆面板）；或人工核查已抽取记忆的准确性",
+  "next": "整轮目标复核：六阶段已全部完成，需对照原始需求评估是否还有遗留",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -867,12 +881,6 @@
       "next": "记忆阶段前考虑给 WATCH/WAIT 一个结构化的原因枚举，自由文本作为附加说明。"
     },
     {
-      "what": "暂停开关能力存在但人够不到",
-      "evidence": "PeerBus.pause()/resume() 已实现并有测试，但没有 HTTP/UI 暴露。",
-      "decision": "文档 §18.2 要求\"人可随时叫停\"，这是明确要求，不该只有内部能力。",
-      "next": "在 serve 加 POST /api/v1/conversations/:id/peer-pause 并在前端加开关。"
-    },
-    {
       "what": "agent 响应时间较长，影响对话观感",
       "evidence": "观察中 a-code 的回复出现在 90 秒观察窗口之后。",
       "decision": "未测量具体延迟分布，不能下结论说\"太慢\"。",
@@ -913,6 +921,12 @@
       "evidence": "20 次统计只看产出条数与被拒数；抽查了 #2 的产出质量好，但未全面抽查。",
       "decision": "全面质量评估需要人工逐条判断\"是否真的可复用、是否准确\"，无法自动化。",
       "next": "抽 10 条真实产出的记忆，人工核对准确性；或在真实使用几周后看误报率。"
+    },
+    {
+      "what": "暂停期间丢失的传播没有计数",
+      "evidence": "publish 直接返回 PAUSED，不记录被阻断多少次。",
+      "decision": "人不知道自己错过了什么；若暂停很久，恢复后也不知道发生了什么。",
+      "next": "给 PeerBus 加 skippedCount，界面显示\"暂停期间跳过了 N 次传播\"。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

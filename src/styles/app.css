@@ -843,3 +843,26 @@
 .memory-panel {
   border-bottom: 1px solid rgba(60, 68, 80, 0.08);
 }
+
+/* 叫停开关：平时低调，暂停后变红——状态一眼可见。 */
+.peers-toggle {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  font: inherit;
+  font-size: 11px;
+  color: #8a94a0;
+  cursor: pointer;
+}
+.peers-toggle:hover {
+  text-decoration: underline;
+}
+.peers-toggle.paused {
+  color: #b3261e;
+  font-weight: 600;
+}
+.peers-toggle:disabled {
+  color: #b9bec6;
+  cursor: default;
+  text-decoration: none;
+}
