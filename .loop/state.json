@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 70,
+  "iteration": 71,
   "currentTask": null,
   "completed": [
     "patch",
@@ -62,7 +62,8 @@
     "failure-trail",
     "delete-pause",
     "interrupt-self",
-    "memory-no-ui"
+    "memory-no-ui",
+    "memory-share-impl"
   ],
   "history": [
     {
@@ -987,6 +988,19 @@
       "accept": "memory-no-ui 7/7 + 全量 829/828 + vue-tsc 0 + vite build + 实测审计接口与 MEMORY.md + 破坏验证 2 条（加强后）",
       "acceptExit": 0,
       "approach": "按文档删除错误设计；测试加强以挡住\"换写法回归\""
+    },
+    {
+      "n": 71,
+      "task": "memory-share-impl",
+      "title": "agent 确认只计复现，且判同源",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 docs/memory-share-design.md 5.3/5.4 实现。confirmMemory 按 by 前缀区分：人→ACTIVE+USER_CONFIRMED；agent:*→只加 reproductionCount，status 与 confidence 都不动，除非达 N=3。同源判定：比较 evidenceKeys，fresh 为空则记\"同源附和\"不计复现。实现漏洞：第一版挂 4 条因为 addMemory 没落 evidenceKeys——记忆诞生时不记\"基于哪几份证据\"，后来拿同一批证据来确认会被当成新观察，等于从后门放知识污染。修法 AddMemoryInput 加 evidenceKeys 并初始化 reproductionCount。破坏验证 8 条命中，说明两道闸门被均匀覆盖。",
+      "testsBefore": 829,
+      "testsAfter": 841,
+      "accept": "memory-share 12/12 + 全量 841/840 + 破坏验证 8 条",
+      "acceptExit": 0,
+      "approach": "按设计分级；同源判定；补 evidenceKeys 落账"
     }
   ],
   "blocked": [],
@@ -994,7 +1008,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "让 agent 能\"请人确认\"（发消息/邮件/审批），用 §9.7 的形态",
+  "next": "实现 share_memory 投递通道（to=agent 走 PeerBus）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1150,6 +1164,18 @@
       "evidence": "MemoryPanel 已删，人无法点\"对/不对\"。现在只能靠路径②（独立复现 N=3）或 CLI。",
       "decision": "文档说路径②不依赖人，所以记忆仍能晋升；但人失去了路径①。用户已指定方向：把\"请人确认\"做成 agent 的一个动作（发消息/邮件/审批），不是系统开面板。",
       "next": "按 §9.7 晨会与日报的形态实现：agent 说一句\"这条等你拍板\"，人回一个字；用 replyToSeq 引用。不要新建原语（§8.3 的原则）。"
+    },
+    {
+      "what": "share_memory 投递通道未实现",
+      "evidence": "本轮只做\"收到确认之后怎么处理\"；to=agent 走 PeerBus 的投递还没接。",
+      "decision": "先把账本层做对，再接通道——否则通道先通但账本规则错，会写入脏数据。",
+      "next": "实现 share_memory 工具，to 支持 human 与 agent，走已有消息流与 PeerBus（不新建通道）。"
+    },
+    {
+      "what": "revokeBySource 与 provenance.via=PEER_SHARE 未实现",
+      "evidence": "设计要求能按来源撤销，但 via 还没加 PEER_SHARE 值，也没有撤销函数。",
+      "decision": "这是协作 §9.9 明确要求的（必须能按 provenance 撤销），缺它则错误来源无法清理。",
+      "next": "加 via: PEER_SHARE 与 revokeBySource(from)。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
