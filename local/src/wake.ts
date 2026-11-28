@@ -102,6 +102,16 @@ export interface WakeRequest {
    * "如果别人也被唤醒了你就别说"——那就成了被否决的中央调度器（§17 #1）。
    */
   alsoWoken?: readonly string[];
+  /**
+   * 传播深度（阶段 D）。
+   *
+   * 人发的消息唤醒 agent 时是 0；agent 因另一条 agent 消息醒来时 +1。
+   * 超过上限就不再向其他 agent 传播。
+   *
+   * 〔为什么这个字段在 WakeRequest 上〕因为它是"这次唤醒是怎么来的"的一部分，
+   * 和 `source` / `reason` 同类。放进消息里会让唤醒层看不见因果链。
+   */
+  depth?: number;
 }
 
 // ── 路由（谁该醒） ──────────────────────────────────

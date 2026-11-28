@@ -38,3 +38,4 @@ export * from './tools-taskboard.js';
 export * from './model-stream.js';
 export * from './broadcast.js';
 export * from './process.js';
+export * from './peer-bus.js';

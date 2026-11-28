@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 42,
+  "iteration": 43,
   "currentTask": null,
   "completed": [
     "patch",
@@ -33,7 +33,8 @@
     "pending-set",
     "presence",
     "proactive-skeleton",
-    "skipped-reason"
+    "skipped-reason",
+    "peer-conversation"
   ],
   "history": [
     {
@@ -594,6 +595,19 @@
       "accept": "wake-trace 7/7 + 全量 521/520 + 真实服务留痕有内容",
       "acceptExit": 0,
       "approach": "runtime 算一次、worker 直接用；补接线测试而非纯函数测试"
+    },
+    {
+      "n": 43,
+      "task": "peer-conversation",
+      "title": "阶段 D：agent 互相对话 + 防循环",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "新增 peer-bus.ts。之前断层：notifyWorkers 只在 HTTP POST 调用，agent 落盘走 appendToMirror 从不通知。三层防循环：① 传播深度 depth 随消息走（合并唤醒会打断计数），超 maxDepth=2 不传播 ② 一轮只 publish 一次（burst 逐条通知是多模型并发跑的开端）③ pause/resume 人可叫停。接线坑：PeerSink 原要求传 conversation，publish 时只有占位对象 memberIds:[]，会让路由以为会话没别的 agent → alsoWoken 为空、presence 说\"只唤醒了你\"，信息全错；改成 register 时解析 conv，内外分开类型。★端到端实测 agent 真的对话了：seq171-174 a-code → seq175-179 a-writer → seq180-182 a-code，有来有回且未失控。意外收获：a-writer 主动描述\"a-code 负责技术那头\"——presence 在这里生效了，修正了我第 40 轮\"presence 无效\"的判断：不是无效，是当时场景不给它发挥空间。",
+      "testsBefore": 521,
+      "testsAfter": 530,
+      "accept": "peer-bus 9/9 + 全量 530/529 + 端到端 agent 交替对话且不失控",
+      "acceptExit": 0,
+      "approach": "PeerBus + depth 随消息；一轮一次通知；pause 开关；conv 在 register 时解析"
     }
   ],
   "blocked": [],
@@ -601,7 +615,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 C 深化或阶段 D：给 WATCH/WAIT 结构化原因，再评估是否需要更强的存在信号",
+  "next": "阶段 E1：记忆账本（ledger + CANDIDATE 不进提示），为三分法记忆打地基",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -655,6 +669,18 @@
       "evidence": "WATCH 的理由由模型自己写，有时具体（\"没有新信息可行动\"）有时含糊。",
       "decision": "阶段 E 要统计\"反复搁置\"模式，含糊理由无法归类。",
       "next": "记忆阶段前考虑给 WATCH/WAIT 一个结构化的原因枚举，自由文本作为附加说明。"
+    },
+    {
+      "what": "暂停开关能力存在但人够不到",
+      "evidence": "PeerBus.pause()/resume() 已实现并有测试，但没有 HTTP/UI 暴露。",
+      "decision": "文档 §18.2 要求\"人可随时叫停\"，这是明确要求，不该只有内部能力。",
+      "next": "在 serve 加 POST /api/v1/conversations/:id/peer-pause 并在前端加开关。"
+    },
+    {
+      "what": "agent 响应时间较长，影响对话观感",
+      "evidence": "观察中 a-code 的回复出现在 90 秒观察窗口之后。",
+      "decision": "未测量具体延迟分布，不能下结论说\"太慢\"。",
+      "next": "测量 agent 从被唤醒到发言的延迟分布（含模型调用与工具步骤）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

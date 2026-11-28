@@ -31,6 +31,7 @@ import { appendWakeTrace } from './agent-state.js';
 import { markRead } from './conversation.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
+import type { PeerBus } from './peer-bus.js';
 import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
@@ -133,6 +134,10 @@ export class AgentWorker {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 心跳轮转游标：避免每次都从同一个会话开始。 */
   private heartbeatCursor = 0;
+  /** agent 之间的消息总线；没接则是单机模式（不互相唤醒）。 */
+  private peerBus: PeerBus | null = null;
+  /** 这一轮被唤醒时的传播深度，决定它说的话要不要继续传下去。 */
+  private currentDepth = 0;
 
   /** 本轮 turn 的取消信号（由 runOne 设置）。 */
   private turnSignal = new AbortController().signal;
@@ -300,6 +305,8 @@ export class AgentWorker {
     text: string;
     mentions?: string[];
     taskOwners?: string[];
+    /** 传播深度（阶段 D）。人发的消息不带，视为 0。 */
+    depth?: number;
   }): Promise<number> {
     const wakes = routeEvent({
       kind: 'message',
@@ -312,9 +319,27 @@ export class AgentWorker {
     });
 
     const mine = wakes.filter((w) => w.agentId === this.agentId);
-    for (const wake of mine) this.queue.enqueue(wake);
+    // 把深度带到唤醒上：这一轮我说话时，我的消息深度 = 这次唤醒的深度 + 1
+    for (const wake of mine) {
+      this.queue.enqueue({ ...wake, depth: event.depth ?? 0 });
+    }
     if (mine.length > 0) this.notify();
     return mine.length;
+  }
+
+  /**
+   * 接上 agent 之间的消息总线（阶段 D）。
+   *
+   * 〔为什么用"事后接"而不是构造参数〕serve 先造 worker 再造路由，
+   * 构造期互相依赖会形成循环。attach 让依赖方向变成单向：serve → worker。
+   */
+  attachPeerBus(bus: PeerBus): void {
+    this.peerBus = bus;
+  }
+
+  /** 这个 agent 参与的会话（含成员快照）。路由需要它判断"谁在会话里"。 */
+  async conversations(): Promise<Array<{ conversationId: string; conv: ConversationRef }>> {
+    return this.options.conversations();
   }
 
   /** 直接入队一个唤醒（委派、心跳等）。 */
@@ -476,6 +501,36 @@ export class AgentWorker {
         }).catch(() => {
           // 痕迹写失败不该影响 agent 工作——它不是真相源
         });
+      }
+
+      // ★ agent 之间互相对话（阶段 D）。
+      //
+      // 〔为什么在这里、而不是 drivers.appendMessages 里〕
+      // 因为一轮可能连发 5 条 burst（§5.4）。逐条通知会让别人收到 5 次唤醒、
+      // 跑 5 次模型——这正是「无限对喊」的开端。按 turn 合并成一 次。
+      //
+      // 〔为什么用"最后一条 seq"代表这次发言〕唤醒只需要"有新消息了"这个事实，
+      // 具体内容由装配去读。传一串 seq 反而让接收方要处理多个锚点。
+      //
+      // 〔为什么 depth 要 +1〕这条消息是"第几跳"的载体。接收方按它判断
+      // 是否还要继续传播，从而阻断无限往复。
+      const spoken = step.trace?.outbox.filter((e) => e.kind === 'message') ?? [];
+      const lastSpoken = spoken.length > 0 ? spoken[spoken.length - 1] : undefined;
+      if (this.peerBus !== null && lastSpoken !== undefined && wake.seq !== null) {
+        const lastSeq = Number(lastSpoken.ref);
+        if (Number.isInteger(lastSeq) && lastSeq > 0) {
+          await this.peerBus
+            .publish({
+              conversationId: wake.conversationId,
+              seq: lastSeq,
+              actorId: this.agentId,
+              text: step.trace?.label ?? '',
+              depth: (wake.depth ?? 0) + 1,
+            })
+            .catch(() => {
+              // 通知失败不该影响它自己的发言——已经落盘了
+            });
+        }
       }
 
       // 工具轨迹进统计（可观测，范式 §2.4）

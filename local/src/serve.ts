@@ -32,6 +32,7 @@ import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
 import { toActivityView, toWakeViews } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
+import { PeerBus } from './peer-bus.js';
 import { readWakeTraces } from './agent-state.js';
 import { aggregateBoard, boardPathOf, stalledTasks } from './agent-taskboard.js';
 import { createTask, defaultAcceptance } from './taskboard.js';
@@ -134,6 +135,7 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
     conversationId: string,
     meta: ConversationMeta,
     record: { seq: number; actorId: string; text: string },
+    depth = 0,
   ): Promise<void> => {
     if (workers.length === 0) return;
     // 路由需要"哪些成员是 Agent"——从会话 meta 推
@@ -160,9 +162,37 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
         actorId: record.actorId,
         text: record.text,
         mentions,
+        depth,
       });
     }
   };
+
+  /**
+   * agent 之间的消息总线（阶段 D）。
+   *
+   * 〔为什么在这里造而不是让 worker 自己持有〕路由需要知道会话的成员构成，
+   * 而成员快照在 serve 手里（`notifyWorkers` 已经在用它）。让 worker 自己
+   * 去读 meta 会造成两份成员判断，迟早不一致。
+   */
+  const peerBus = new PeerBus();
+  for (const worker of workers) {
+    peerBus.register(
+      worker.agentId,
+      () => worker.conversations(),
+      async (message, conversation) => {
+        // 收到别的 agent 的发言：按普通 MESSAGE 唤醒它自己
+        await worker.onMessage({
+          conversation,
+          seq: message.seq,
+          actorId: message.actorId,
+          text: message.text,
+          mentions: [],
+          depth: message.depth,
+        });
+      },
+    );
+    worker.attachPeerBus(peerBus);
+  }
 
   const server = createServer((req, res) => {
     handle(
