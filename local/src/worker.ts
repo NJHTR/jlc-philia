@@ -393,6 +393,24 @@ export class AgentWorker {
     this.inFlight = inFlight;
   }
 
+  /**
+   * 读某条消息的原文（供"同题抢答"记忆取话题）。
+   *
+   * 〔为什么读文件而不是从 wake 里拿〕wake 里只有 seq 与"为什么醒"，
+   * 没有消息内容。话题必须是真实内容，否则记忆会变成空话。
+   */
+  private async readMessageText(conversationId: string, seq: number): Promise<string> {
+    const root = this.options.stateRoot;
+    if (root === undefined) return '';
+    try {
+      const { messages } = await readMessages(root, conversationId);
+      const found = messages.find((m) => m.seq === seq);
+      return found?.text ?? '';
+    } catch {
+      return '';
+    }
+  }
+
   /** 装配时读"还有谁正在处理这条"（供 presence 段）。 */
   othersInFlight(conversationId: string, seq: number): string[] {
     return this.inFlight?.othersOn(conversationId, seq, this.agentId) ?? [];
@@ -911,12 +929,20 @@ export class AgentWorker {
           wake.seq,
           this.agentId,
         );
+        // ★ 话题必须来自**消息内容**，不能用 wake.reason。
+        //
+        // 〔为什么〕实测发现 wake.reason 是唤醒路由生成的固定短语
+        // （"会话里有人说了一句，我看看要不要接"），它跟这条消息在说什么
+        // 毫无关系。第一版用了它，产出的记忆是：
+        //   "在群里被问到「会话里有人说了一句…」时，我和 a-code 都说了"
+        // 这句话既不能指导行为也无法证伪——**正是文档 §17 #34 否决的空话形状**。
+        const topic = await this.readMessageText(wake.conversationId, wake.seq);
         const observation = detectOverlap({
           selfSpoke: spoke,
           selfId: this.agentId,
           seq: wake.seq,
           conversationId: wake.conversationId,
-          topic: typeof wake.reason === 'string' ? wake.reason : '',
+          topic,
           othersOnSameSeq: others,
         });
         if (observation !== null) {

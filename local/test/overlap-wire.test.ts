@@ -224,3 +224,114 @@ test('pruneSpeakers 能清理过期 key（长期运行不涨内存）', () => {
   assert.deepEqual(f.othersSpokeOn('c1', 1, 'x'), [], '已被清理');
   assert.deepEqual(f.othersSpokeOn('c1', 2, 'x'), ['a-2'], '保留下来的还在');
 });
+
+// ══════════════════════════════════════════════════
+// ⑤ ★ 回归：话题必须来自消息内容
+// ══════════════════════════════════════════════════
+
+test('★ 记忆里的「话题」必须是消息原文，不是唤醒理由', async () => {
+  // 〔为什么这条必须存在〕实测发现第一版用了 wake.reason，
+  // 而它是唤醒路由生成的固定短语（"会话里有人说了一句，我看看要不要接"）。
+  // 产出的记忆变成：
+  //   "在群里被问到「会话里有人说了一句…」时，我和 a-code 都说了"
+  // 这句话既不能指导行为也无法证伪——正是 §17 #34 否决的空话形状。
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { AgentWorker } = await import('../src/worker.js');
+  const { InFlight } = await import('../src/peer-bus.js');
+  const { ensureAgentConfig } = await import('../src/agent-state.js');
+  const { createConversation } = await import('../src/conversation.js');
+  const { appendMessage } = await import('../src/message.js');
+  const { loadLedger } = await import('../src/memory-ledger.js');
+
+  const root = await mkdtemp(join(tmpdir(), 'jlc-overlap-topic-'));
+  try {
+    await ensureAgentConfig(root, 'a-1');
+    await createConversation(root, 'c1', [
+      { actorId: 'u-1', kind: 'human', role: 'owner' },
+      { actorId: 'a-1', kind: 'agent', role: 'member' },
+      { actorId: 'a-2', kind: 'agent', role: 'member' },
+    ]);
+    const msg = await appendMessage(root, 'c1', {
+      actorId: 'u-1',
+      kind: 'text',
+      text: '接口失败时应该返回哪个错误码',
+    });
+
+    const inFlight = new InFlight();
+    inFlight.markSpoke('c1', msg.seq, 'a-2');
+
+    const w = new AgentWorker({
+      agentId: 'a-1',
+      conversations: async () => [
+        {
+          conversationId: 'c1',
+          conv: { conversationId: 'c1', memberIds: ['u-1', 'a-1', 'a-2'], agentIds: ['a-1'], isDirect: false },
+        },
+      ],
+      collectSegments: async () => [
+        { id: 'identity', kind: 'identity', retention: { kind: 'Required' }, text: '你是 a-1' },
+      ],
+      drivers: () => ({
+        appendMessages: async () => [999],
+        applyTaskOps: async () => {},
+        applyCursorOps: async () => {},
+      }),
+      permissions: async () => ({
+        isConversationMember: true,
+        canWriteTasks: false,
+        reachableAgents: [],
+      }),
+      decideOverride: async () => ({
+        reason: '随便',
+        actions: [{ type: 'speak', segments: ['我觉得用 400'] }],
+      }),
+      persona: { name: 'a-1', description: 'x', abilities: [], boundaries: [] },
+      modelConfig: async () => ({
+        baseUrl: 'http://x', apiKey: 'k', model: 'm', thinking: false,
+        reasoningEffort: 'medium' as const, timeoutMs: 1000, maxRetries: 0,
+      }),
+      stateRoot: root,
+    });
+    w.attachInFlight(inFlight);
+
+    w.notifyWith({
+      agentId: 'a-1',
+      conversationId: 'c1',
+      source: 'MESSAGE',
+      seq: msg.seq,
+      // 故意给一个"固定短语"式的理由——它不该进记忆
+      reason: '会话里有人说了一句，我看看要不要接',
+    });
+    await w.step();
+
+    const ledger = await loadLedger(root, 'a-1');
+    const selfEntry = ledger.entries.find((e) => e.scope === 'SELF');
+    assert.ok(selfEntry !== undefined, '应该产出记忆');
+    const text = selfEntry?.canonicalText ?? '';
+    assert.match(text, /错误码/, '话题应该是消息原文');
+    assert.ok(
+      !text.includes('我看看要不要接'),
+      '不能把唤醒理由当成话题（那会产出无法证伪的空话）',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('读不到消息时 topic 为空，但仍能产出（不因缺原文而丢记忆）', async () => {
+  // 〔为什么〕seq 可能指向已被清理或不存在的内容。
+  // 这时宁可产出一条"（内容为空）"的记忆，也不要静默丢弃——
+  // 丢弃会让"抢答"这个事实完全消失。
+  const { detectOverlap } = await import('../src/overlap-self.js');
+  const obs = detectOverlap({
+    selfSpoke: true,
+    selfId: 'a-1',
+    seq: 5,
+    conversationId: 'c1',
+    topic: '',
+    othersOnSameSeq: ['a-2'],
+  });
+  assert.ok(obs !== null);
+});

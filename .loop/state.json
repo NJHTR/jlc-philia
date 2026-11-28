@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 64,
+  "iteration": 65,
   "currentTask": null,
   "completed": [
     "patch",
@@ -55,7 +55,8 @@
     "silence-metric",
     "heartbeat-idle",
     "overlap-self",
-    "overlap-wire"
+    "overlap-wire",
+    "retest"
   ],
   "history": [
     {
@@ -902,6 +903,19 @@
       "accept": "overlap-wire 7/7 + 全量 798/797 + 端到端含不对称断言 + 破坏验证 3 条",
       "acceptExit": 0,
       "approach": "维护\"已发言\"集合；轮末检测；并发不对称如实钉住"
+    },
+    {
+      "n": 65,
+      "task": "retest",
+      "title": "实测复测：三个真实发现",
+      "outcome": "PASS",
+      "strategy": "MEASURE",
+      "note": "真实服务发 4 条群聊提问复测。bug1：话题用了 wake.reason 这个固定短语（\"会话里有人说了一句，我看看要不要接\"），跟消息内容无关，产出的是 §17 #34 否决的空话形状；改为读消息原文并加回归测试（破坏验证命中 not ok 8）。★发现2：a-code 真实产出工具失败记忆「grep 连续 3 次 invalid」，是第 59 轮机制首次在真实数据上生效，且抓到的是真 bug（参数形状错）。bug3：a-writer 最近 8 次唤醒 4 次 DECISION_FAILED（50%），serve.err 无任何错误输出——失败被静默吞掉，此前当作偶发。★发现4：seq 271/273 双方都 BURST 但没产生新 overlap 记忆，证实第 64 轮记的并发不对称——机制在最需要它的场景下失效。C 阶段最终判断：三次尝试（静态/动态/经验）均未达成，且找到结构性原因。",
+      "testsBefore": 798,
+      "testsAfter": 800,
+      "accept": "overlap-wire 9/9 + 全量 800/799 + 真实数据验证 + 破坏验证 1 条",
+      "acceptExit": 0,
+      "approach": "真实服务复测；发现 bug 并修；得到 C 的负面结论；发现 DECISION_FAILED"
     }
   ],
   "blocked": [],
@@ -909,7 +923,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "复核目标：C 未达成（3-6%），其余达成；overlap 已可运行但未验证效果",
+  "next": "修 DECISION_FAILED（50% 失败被静默吞掉）—— 这是新发现的最严重问题",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1037,16 +1051,22 @@
       "next": "先把接线补上，跑一段时间后用第 61 轮的指标复测。"
     },
     {
-      "what": "同题抢答记忆能否改变行为未验证",
-      "evidence": "第 64 轮只验证了第一步（记忆会产出）；完整链路是 产出→复现3次或人确认→进提示→影响判断。",
-      "decision": "链路很长，第 61 轮的指标只能间接反映。",
-      "next": "跑一段时间后用 silence-stats 复测\"因别人而沉默\"的比例，看是否从 3-6% 上升。"
-    },
-    {
       "what": "pruneSpeakers 没有调用方",
       "evidence": "InFlight 的 speakers Map 只增不减，长期运行内存会缓慢增长。",
       "decision": "需要一个\"保留哪些 seq\"的策略（如最近 N 条），目前没有自然触发点。",
       "next": "在心跳或睡眠维护里调用 pruneSpeakers，保留最近 200 个 seq。"
+    },
+    {
+      "what": "DECISION_FAILED 占约 50%",
+      "evidence": "a-writer 最近 8 次唤醒里 4 次 DECISION_FAILED；serve.err 没有任何错误输出，失败被静默吞掉。",
+      "decision": "此前被当作可接受偶发，但 50% 不是偶发。一半唤醒什么都没做，白烧调用。",
+      "next": "把决策失败的原始错误打印出来（当前被 catch 吞掉）；查明是超时、限流还是输出格式；加重试或降级。"
+    },
+    {
+      "what": "C 的行为目标结构上不可达（已实测三次）",
+      "evidence": "静态在场 5/5、动态在场 5/5、事后经验在同时抢答时用不上（seq 271/273 双方 BURST 但无记忆）。",
+      "decision": "所有 agent 并发运行，\"别人也在说\"在任何单一 agent 的决策时刻都不成立：要么还没发生，要么已过去（仅占 3-6%）。",
+      "next": "应如实记录到计划文档，不再重复尝试；若真要解决需改架构（错开唤醒，但那是 §17 #1 否决方向）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
