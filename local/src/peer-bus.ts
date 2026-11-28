@@ -156,3 +156,73 @@ export class PeerBus {
     return notified.length > 0 ? { notified } : { notified: [], skipped: 'NO_PEERS' };
   }
 }
+
+/**
+ * "谁正在处理这条消息"——群聊里"正在输入"的等价物。
+ *
+ * ── 为什么这个信息能解决抢答 ──────────────────────
+ *
+ * 第 40 轮我加过"还有谁被叫醒了"，实测**无效**（仍 5/5 全员回）。
+ * 原因后来想清楚了：
+ *
+ *   所有 agent 是**同时**被唤醒的。那一刻**谁都没说话**——
+ *   所以"有人已经回了"这个信息在唤醒时根本不存在。
+ *   而"有人也在场"是个**静态**事实，它不随时间变化，也就无法告诉 agent
+ *   "该不该现在说"。
+ *
+ * 人类群聊靠的不是"知道有人在"，而是**看到别人正在打字**。
+ * 那是一个**动态**事实：此刻有人正在处理，我可以等。
+ *
+ * 所以这里记录"谁正在处理哪个 seq"，并在装配时如实告诉 agent。
+ *
+ * ── 边界（不越线）────────────────────────────────
+ *
+ * 它只说"X 正在处理这条"。**不说"所以你别回"** ——
+ * 那是规则，是 §17 #1 否决的中央调度器。
+ */
+export class InFlight {
+  /** key = conversationId + '#' + seq */
+  private readonly holders = new Map<string, Set<string>>();
+
+  private static key(conversationId: string, seq: number): string {
+    return `${conversationId}#${seq}`;
+  }
+
+  /** 开始处理：登记自己。 */
+  begin(conversationId: string, seq: number, agentId: string): void {
+    const k = InFlight.key(conversationId, seq);
+    let set = this.holders.get(k);
+    if (set === undefined) {
+      set = new Set();
+      this.holders.set(k, set);
+    }
+    set.add(agentId);
+  }
+
+  /** 结束处理：撤销登记，并在空了以后回收 key（避免长期运行内存涨）。 */
+  end(conversationId: string, seq: number, agentId: string): void {
+    const k = InFlight.key(conversationId, seq);
+    const set = this.holders.get(k);
+    if (set === undefined) return;
+    set.delete(agentId);
+    if (set.size === 0) this.holders.delete(k);
+  }
+
+  /**
+   * 除了我之外，还有谁正在处理这条。
+   *
+   * 返回排序后的数组，保证同一状态产生同样的文本（可测试、可审计）。
+   */
+  othersOn(conversationId: string, seq: number, selfId: string): string[] {
+    const set = this.holders.get(InFlight.key(conversationId, seq));
+    if (set === undefined) return [];
+    return [...set].filter((id) => id !== selfId).sort();
+  }
+
+  /** 当前登记总数（诊断用）。 */
+  size(): number {
+    let n = 0;
+    for (const set of this.holders.values()) n += set.size;
+    return n;
+  }
+}

@@ -149,8 +149,8 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
         },
       }));
     },
-    collectSegments: (conversationId, wake) =>
-      collectSegments(root, conversationId, wake, options.agentId),
+    collectSegments: (conversationId, wake, others) =>
+      collectSegments(root, conversationId, wake, options.agentId, others ?? []),
     drivers,
     permissions: () => ({
       isConversationMember: true,

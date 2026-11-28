@@ -40,7 +40,7 @@ import {
   MemoryError,
 } from './memory-ledger.js';
 import type { Broadcaster } from './broadcast.js';
-import { PeerBus } from './peer-bus.js';
+import { PeerBus, InFlight } from './peer-bus.js';
 import { readWakeTraces, activeDaysOf } from './agent-state.js';
 import { aggregateBoard, boardPathOf, stalledTasks } from './agent-taskboard.js';
 import { createTask, defaultAcceptance } from './taskboard.js';
@@ -76,6 +76,8 @@ export interface ServeOptions {
    * 才能被它通知。serve 内部新建一个，worker 手里那个就永远是空的。
    */
   peerBus?: PeerBus;
+  /** "谁正在处理"登记表；不给则内部新建。 */
+  inFlight?: InFlight;
 }
 
 export interface ServeHandle {
@@ -194,6 +196,8 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
   // worker 通知的将是另一个实例，路由永远收不到消息——
   // 那是一个非常安静的死锁：功能看起来存在，实际什么都没发生。
   const peerBus = options.peerBus ?? new PeerBus();
+  // 同一个 inFlight 给所有 worker，才能互相看到"谁在处理"
+  const inFlight = options.inFlight ?? new InFlight();
   for (const worker of workers) {
     peerBus.register(
       worker.agentId,
@@ -211,6 +215,7 @@ export async function serve(options: ServeOptions): Promise<ServeHandle> {
       },
     );
     worker.attachPeerBus(peerBus);
+    worker.attachInFlight(inFlight);
   }
 
   const server = createServer((req, res) => {

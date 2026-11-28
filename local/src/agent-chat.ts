@@ -334,6 +334,13 @@ export async function collectSegments(
     alsoWoken?: readonly string[];
   },
   agentId: string,
+  /**
+   * 还有谁**正在处理**这条（动态事实）。
+   *
+   * 〔为什么单独传而不是从 wake 里拿〕它不属于"这次唤醒是怎么来的"，
+   * 而是"此刻别人在干什么"。放进 wake 会让唤醒变成装得下一切的袋子。
+   */
+  othersInFlight: readonly string[] = [],
 ): Promise<Segment[]> {
   const { messages } = await readMessages(root, conversationId);
 
@@ -452,6 +459,17 @@ export async function collectSegments(
     );
   } else if (wake.source === 'MESSAGE') {
     presence.push('这条消息只唤醒了你。');
+  }
+
+  // ②' 此刻谁**正在处理**这条（动态事实，比"在场"更有用）
+  //
+  // 〔为什么这条比"还有谁被叫醒"有用〕"被叫醒"是静态的——它不随时间变化，
+  // 无法回答"该不该现在说"。而"有人正在处理"意味着：如果我等一等，
+  // 可能就不用说了。这正是人类群聊里"看到对方正在输入"的作用。
+  if (othersInFlight.length > 0) {
+    presence.push(
+      `此刻还有 ${othersInFlight.join('、')} 正在处理这条消息（他们也在读同样的内容）。`,
+    );
   }
 
   // ③ 刚才谁说过话（除了触发的那条）

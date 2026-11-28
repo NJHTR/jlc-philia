@@ -37,7 +37,7 @@ import { collectToolFailures, findFailurePatterns, toolFailureToCandidate } from
 import { consolidate } from './memory-consolidate.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
-import type { PeerBus } from './peer-bus.js';
+import type { PeerBus, InFlight } from './peer-bus.js';
 import { permissionsFromBoard, applyTaskActions, type TaskOpResult } from './agent-taskboard.js';
 
 export interface WorkerPersona {
@@ -55,6 +55,8 @@ export interface AgentWorkerOptions {
   collectSegments: (
     conversationId: string,
     wake: WakeRequest,
+    /** 还有谁正在处理这条（动态事实）。 */
+    othersInFlight?: readonly string[],
   ) => Promise<Segment[]>;
   /** 真正写消息的驱动。 */
   drivers: (
@@ -155,6 +157,8 @@ export class AgentWorker {
   private heartbeatCursor = 0;
   /** agent 之间的消息总线；没接则是单机模式（不互相唤醒）。 */
   private peerBus: PeerBus | null = null;
+  /** "谁正在处理这条"——装配时要读。 */
+  private inFlight: InFlight | null = null;
   /** 这一轮被唤醒时的传播深度，决定它说的话要不要继续传下去。 */
   private currentDepth = 0;
 
@@ -355,6 +359,22 @@ export class AgentWorker {
    */
   attachPeerBus(bus: PeerBus): void {
     this.peerBus = bus;
+  }
+
+  /**
+   * 注入"正在处理"登记表。
+   *
+   * 〔为什么和 peerBus 分开〕peerBus 管的是"agent 之间的消息传播"，
+   * inFlight 管的是"此刻谁在处理哪条"。两件事的生命周期不同，
+   * 混在一个对象里会让测试要同时构造两边。
+   */
+  attachInFlight(inFlight: InFlight): void {
+    this.inFlight = inFlight;
+  }
+
+  /** 装配时读"还有谁正在处理这条"（供 presence 段）。 */
+  othersInFlight(conversationId: string, seq: number): string[] {
+    return this.inFlight?.othersOn(conversationId, seq, this.agentId) ?? [];
   }
 
   /** 这个 agent 参与的会话（含成员快照）。路由需要它判断"谁在会话里"。 */
@@ -634,6 +654,15 @@ export class AgentWorker {
 
   private async runOne(wake: WakeRequest): Promise<void> {
     this.currentConversationId = wake.conversationId;
+
+    // ★ 登记"我正在处理这条"，让**同时被唤醒的其他人**能看到。
+    //
+    // 〔为什么这能改变行为〕第 40 轮那版只说了"还有谁被叫醒"——那是静态事实，
+    // 不随时间变化，无法告诉 agent "该不该现在说"。而"有人正在处理"是动态的，
+    // 正好对应人类群聊里的"看到对方正在输入"。
+    if (this.inFlight !== null && wake.seq !== null) {
+      this.inFlight.begin(wake.conversationId, wake.seq, this.agentId);
+    }
     this.stats.busy = true;
     // 每轮独立的取消信号与工具轨迹
     this.turnSignal = new AbortController().signal;
@@ -755,6 +784,11 @@ export class AgentWorker {
             // 入账失败不该影响这一轮的结论——它已经落盘了
           });
         }
+      }
+
+      // 撤销"正在处理"登记——这一轮已经出结论了
+      if (this.inFlight !== null && wake.seq !== null) {
+        this.inFlight.end(wake.conversationId, wake.seq, this.agentId);
       }
 
       // 工具轨迹进统计（可观测，范式 §2.4）
