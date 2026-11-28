@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 60,
+  "iteration": 61,
   "currentTask": null,
   "completed": [
     "patch",
@@ -51,7 +51,8 @@
     "extraction-quality",
     "peer-pause",
     "tool-failure-self",
-    "in-flight"
+    "in-flight",
+    "silence-metric"
   ],
   "history": [
     {
@@ -846,6 +847,19 @@
       "accept": "in-flight 10/10 + 全量 762/760（1 fail 为已知 fsx-race flake）",
       "acceptExit": 0,
       "approach": "InFlight 动态事实；区分同时性/时序性沉默；承认指标缺陷"
+    },
+    {
+      "n": 61,
+      "task": "silence-metric",
+      "title": "沉默分析指标：给出 C 阶段的可证伪结论",
+      "outcome": "PASS",
+      "strategy": "MEASURE",
+      "note": "C 两次尝试都判未达成，两次都用同一指标（一条消息几人回=5/5），但第60轮发现 WATCH 理由是\"a-writer 已完整回答\"——指标测错地方。区分两种沉默：同时性（结构上不可能，同时醒都没说话）与时序性（后续轮次看到别人已答，完全漏测）。新增 silence-stats.ts，指标=「有理由的沉默里因别人而沉默的比例」，分母用有理由的而非全部（35/74 无理由，稀释会失真）。真实数据：a-code 6%、a-writer 3% → C 判定未达成。★顺带发现更大问题：沉默主因是\"任务板没变化\"，说明 PROACTIVE 在空转——心跳每15秒唤醒一个没事做的 agent，74次沉默里绝大多数是这个。压力公式没考虑\"已检查且无变化\"。",
+      "testsBefore": 762,
+      "testsAfter": 774,
+      "accept": "silence-stats 12/12 + 全量 774/773 + 真实数据结论 3-6% + 破坏验证 3 条",
+      "acceptExit": 0,
+      "approach": "区分同时性/时序性沉默；分母用有理由的沉默；关键词启发式并标注局限"
     }
   ],
   "blocked": [],
@@ -853,7 +867,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "C 阶段指标重构（按话题统计时序性沉默）；或接受 C 部分达成并转向其他",
+  "next": "修 PROACTIVE 空转（心跳无变化衰减）—— 这是沉默分析暴露的真问题",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -957,10 +971,16 @@
       "next": "若要继续，应该改指标：统计\"同一话题多轮里，后轮因看到别人已答而 WATCH 的比例\"，而不是\"一条消息几人回\"。"
     },
     {
-      "what": "缺一个能测到时序性沉默的指标",
-      "evidence": "实测发现 WATCH 理由是\"a-writer 已经完整回答了\"，但现有指标（一条消息几人回）测不到。",
-      "decision": "指标错了会得出错误结论（\"机制无效\"）。",
-      "next": "按话题分组统计唤醒痕迹：同一话题连续多轮里，后轮因 DEPTH/已答而 WATCH 的次数。"
+      "what": "PROACTIVE 空转：心跳反复唤醒没事做的 agent",
+      "evidence": "a-code 130 次唤醒里 74 次沉默(57%)，理由绝大多数是\"任务板没变化/revision 未变\"；心跳 15 秒一次。",
+      "decision": "压力公式的 unresolvedPending 没考虑\"已检查且无变化\"，于是心跳一直唤醒。这不是聪明的沉默，是无意义的重复检查。",
+      "next": "给压力公式加\"无变化\"衰减：连续 N 次检查无变化就降低心跳频率，直到有新事件。"
+    },
+    {
+      "what": "沉默分析的关键词判定是启发式",
+      "evidence": "reasonMentionsOthers 用 10 组正则匹配自由文本，会有误判。",
+      "decision": "语义判断要再调模型，成本高且不可复现；关键词可复现可审计但会误判。报告必须标明这点。",
+      "next": "若要更准，可给 skippedReason 加结构化枚举（第 42 轮已记该缺口），但那要改模型输出契约。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

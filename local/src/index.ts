@@ -46,3 +46,4 @@ export * from './memory-decay.js';
 export * from './memory-sleep.js';
 export * from './memory-extract-run.js';
 export * from './tool-failure-self.js';
+export * from './silence-stats.js';
