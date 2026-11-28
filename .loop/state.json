@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 86,
+  "iteration": 87,
   "currentTask": null,
   "completed": [
     "patch",
@@ -78,7 +78,8 @@
     "composer-apple-metrics",
     "keep-text-button",
     "empty-process-block",
-    "tool-visibility"
+    "tool-visibility",
+    "why-still-missing"
   ],
   "history": [
     {
@@ -1211,6 +1212,19 @@
       "accept": "tool-visibility 13/13 + 全量 874/873 + vue-tsc 0 + vite build + 真实形状验证 + 破坏验证 5 条",
       "acceptExit": 0,
       "approach": "认得出形状就结构化渲染；认不出也格式化展示而非丢弃；工具补 scanned 字段"
+    },
+    {
+      "n": 87,
+      "task": "why-still-missing",
+      "title": "为什么\"还是没有\"：服务没重启 + 旧数据救不回",
+      "outcome": "PASS",
+      "strategy": "DIAGNOSE",
+      "note": "用户说还是没有。两个原因：①我的疏忽——serve 进程启动于 18:48:42 而 dist 修改于 00:04:25，改了代码编译了但没重启服务，Node 加载的是启动那刻的模块 ②detail 是写入时由 buildDetail 算好落进 meta.trace 的，旧消息里当时是 undefined，重启也变不出来。重启后实测新消息：seq440 list_tasks→tasks 任务数1、grep→matches scanned=[docs/...]；seq443 tasks；seq444 4步全有 detail。★教训：改了代码没重启比代码写错更难发现，现象和\"代码没生效\"一样但排查方向不同；我先查 dist 有没有新代码（有）再比对进程启动时间与文件修改时间才定位。★补救旧消息做不到：buildDetail 需要原始 value 与 content，但落盘只保留 digest 与 detail，原始对象已丢弃；读取时重算这条路是死的。",
+      "testsBefore": 874,
+      "testsAfter": 874,
+      "accept": "重启服务 + 实测 seq440/443/444 的新消息都带正确 detail",
+      "acceptExit": 0,
+      "approach": "比对进程启动时间与构建时间定位；实测磁盘数据确认；说明旧数据不可补救"
     }
   ],
   "blocked": [],
@@ -1218,7 +1232,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "确认工具输出在浏览器里真的可见；或查一半轮次没有 reasoning 的原因",
+  "next": "在浏览器里人工确认工具详情真的显示；或查一半轮次没有 reasoning",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1502,10 +1516,16 @@
       "next": "若用户需要完整范围，考虑分组展示（按目录前缀聚合）。"
     },
     {
-      "what": "工具输出可见性未在浏览器实测",
-      "evidence": "做了构建与纯函数验证（13 条测试），但没在浏览器里点开看过。",
-      "decision": "纯函数验证覆盖了数据生成；渲染分支需人工确认。",
-      "next": "刷新界面点开 grep 与 list_tasks 的展开，确认「扫描范围」与任务列表真的显示。"
+      "what": "旧消息（seq<440）看不到工具详情",
+      "evidence": "detail 在写入时落盘；旧消息写入时 buildDetail 返回 undefined，原始 value/content 已丢弃。",
+      "decision": "读取时重算做不到（没有原始数据）；重新跑工具会改历史，不可接受。",
+      "next": "不补。只有新消息生效。"
+    },
+    {
+      "what": "改后端代码后必须手动重启 serve",
+      "evidence": "本轮漏了重启，导致用户看到旧行为；现象与\"代码没生效\"完全相同。",
+      "decision": "这是开发流程问题，不是产品问题。Node 不热更新后端模块。",
+      "next": "记住流程：改 local/src → tsc → 重启 serve → 重新触发。或给 demo 脚本加 watch。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
