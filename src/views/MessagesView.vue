@@ -12,6 +12,7 @@ import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
 import MarkdownBody from '../components/MarkdownBody.vue';
+import MessageAttachments from '../components/MessageAttachments.vue';
 import { subscribeStream, type StreamEvent } from '../api/stream';
 import { applySquircle, OUTER_RADIUS, INNER_RADIUS } from '../lib/squircle-apply';
 
@@ -643,6 +644,16 @@ watch(() => route.query.conversation, (value) => {
                   `MarkdownBody` 内部用 Vue 插值，**没有 v-html**（§7.3）。
                 -->
                 <div class="msg-text"><MarkdownBody :text="message.content" compact /></div>
+                <!--
+                  ★ 附件（R5）。
+                  〔为什么放在正文之后〕正文是这个人在说什么，附件是附带的东西。
+                  先读话，再看附件 —— 与 §8.6「注意力可折叠」的次序一致。
+                -->
+                <MessageAttachments
+                  v-if="message.refs !== undefined && message.refs.length > 0"
+                  :refs="message.refs"
+                  :conversation-id="detail?.id ?? ''"
+                />
               </div>
               <div class="message-meta">
                 <button type="button" class="message-timestamp" :title="exactTimeKeys.has(`message-${message.id}`) ? '切换为相对时间' : '点击查看精确时间'" @click.stop="toggleTime(`message-${message.id}`)">{{ timeLabel(`message-${message.id}`, message.createdAt) }}</button>

@@ -20,6 +20,12 @@ import { join } from 'node:path';
 import { layout } from './paths.js';
 import { appendMessage, lastSeq, readMessages } from './message.js';
 import {
+  lookupAttachment,
+  readAttachment,
+  guessMime,
+  attachmentHeaders,
+} from './attachment-serve.js';
+import {
   hasHuman,
   loadCursor,
   loadMeta,
@@ -597,6 +603,41 @@ async function handle(
 
   if (method === 'GET' && path === '/api/v1/health') {
     writeJson(res, 200, { ok: true, actorId: self.actorId });
+    return;
+  }
+
+  /*
+   * GET /api/v1/attachments/:sha256?conversationId=c1 —— 读会话内的附件（R5）
+   *
+   * 〔为什么必须带 conversationId 并且校验〕
+   * 附件目录是**按会话隔离**的（`mirror/<conv>/attachment/`）。
+   * 只凭哈希就返回内容，等于让任何人用一个哈希读遍所有会话的附件。
+   * 所以：先按会话定位目录，再在**该目录内**按哈希前缀查找。
+   *
+   * 〔为什么客户端不能给路径〕
+   * 给了路径就等于把"读哪个文件"的决定权交给了客户端。
+   * 这里只接受 `sha256`（64 位十六进制），**路径由服务端自己拼**。
+   */
+  if (method === 'GET' && path.startsWith('/api/v1/attachments/')) {
+    const sha = path.slice('/api/v1/attachments/'.length);
+    const conversationId = url.searchParams.get('conversationId') ?? '';
+    if (conversationId === '') {
+      writeJson(res, 400, { code: 'INVALID_REQUEST', message: '缺少 conversationId' });
+      return;
+    }
+    const found = await lookupAttachment(root, conversationId, sha);
+    if (!found.ok) {
+      // 〔为什么 not-found 与 bad-hash 都给 404〕
+      // 区分它们会泄露"这个哈希在这个会话里存在吗"这一位信息。
+      writeJson(res, 404, { code: 'NOT_FOUND', message: '附件不存在或不属于该会话' });
+      return;
+    }
+    const data = await readAttachment(found.absPath);
+    const mime = guessMime(found.name);
+    const headers = attachmentHeaders(mime, found.name, data.length);
+    res.statusCode = 200;
+    for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+    res.end(data);
     return;
   }
 

@@ -63,6 +63,31 @@ export interface ChatMessage {
    * 流式时来自 SSE 增量；落盘后来自消息本身——所以刷新页面也能看到。
    */
   reasoning?: string | null;
+  /**
+   * 附件引用（R5）。
+   *
+   * 〔为什么是引用而不是内容〕按协作 §13.1，附件是**内容寻址**的
+   * （`attachment/<sha256>-<name>`）。消息只存哈希与元信息，
+   * 内容按需通过 `GET /api/v1/attachments/:sha256?conversationId=` 取。
+   */
+  refs?: MessageRef[];
+}
+
+/** 一条附件的元信息（与后端 `MessageRef` 同形）。 */
+export interface MessageRef {
+  /** 内容哈希（64 位十六进制）。 */
+  sha256: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+  /** 会话内相对路径，形如 `attachment/<sha256>-<name>`。 */
+  path?: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+  lang?: string;
+  /** 缩略图/预览帧的 sha256。 */
+  thumbSha256?: string;
 }
 
 /** 工具结果的可展开详情。按类型渲染，不是一段 JSON。 */

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 93,
+  "iteration": 94,
   "currentTask": null,
   "completed": [
     "patch",
@@ -85,7 +85,8 @@
     "markdown-r1",
     "code-highlight-r2",
     "table-internalref-r3",
-    "json-view-r4"
+    "json-view-r4",
+    "attachments-r5"
   ],
   "history": [
     {
@@ -1309,6 +1310,19 @@
       "accept": "json-view 35/35 + 全量 1024/1023 + vue-tsc 0 + vite build 1.30s + 产物含 md-json-lines/md-json-toggle/j-key/md-json-count + 破坏验证 6 条命中 + 四轮核验 123 条全绿",
       "acceptExit": 0,
       "approach": "产结构化行；WeakSet 进出成对；非有限数字标注原值；折叠状态记已展开路径"
+    },
+    {
+      "n": 94,
+      "task": "attachments-r5",
+      "title": "R5：附件打通（受限端点 + MIME 分派）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 §14 推进 R5。★先修正一处调研错误：设计原写\"serve 不返回 refs\"，实现时读 serve.ts:679 发现 conversationDetail 的 DTO 里已经有 refs: m.refs ?? []，断链在前端（ChatMessage 类型缺字段+界面无渲染）不在服务端；已改设计 §6.4 的\"现状\"并写明这是修正。产出 local/src/attachment-serve.ts（190 行）、17 条测试、serve 新增 GET /api/v1/attachments/:sha256、chat.ts 加 refs+MessageRef、MessageAttachments.vue（300 行 MIME 分派）、MessagesView 接线。★端点安全三条：①客户端只给哈希不给路径——sha256 必须 64 位十六进制，这一条同时挡掉 ../、/etc/passwd、%2e%2e（它们都不是合法哈希形态）；文件名从本会话目录 readdir 得到不是客户端给的；只 readdir 本会话目录绝不跨会话。如果实现成 join(dir, sha256) 就能读任意文件。②跨会话隔离：必须带 conversationId 并在服务端定位目录。③四条安全头集中一处：nosniff 防 MIME 嗅探、Content-Disposition: attachment 防浏览器把 HTML 当页面执行、Content-Type 按扩展名白名单不信任客户端、Cache-Control immutable。★SVG 不内联——SVG 可内嵌 script，内联等于让附件变成可执行页面。★真实 HTTP 实测 7/7：正常读取 200 带正确头、跨会话 404、穿越 ../ 404、穿越绝对路径 404、非哈希 404、缺参数 400、不存在 404。★意外好消息：第一次实测全是 401 说明端点自动继承了鉴权中间件，比设计要求的还多一层。★前端三决策：地址由 sha256 拼不由 ref.path 拼、音视频 preload=none 不自动播放、文本预览 200 行上限。★补设计 §12 五条附件验收条目（23-27）。",
+      "testsBefore": 1024,
+      "testsAfter": 1041,
+      "accept": "附件 17/17 + 全量 1041/1040 + vue-tsc 0 + vite build 1.18s + 产物含 att-list/att-image/att-text-head/att-file + 真实 HTTP 实测 7/7 + 四轮核验 123 条全绿",
+      "acceptExit": 0,
+      "approach": "只接受哈希不接受路径；按会话目录隔离；四条安全头集中；真实 HTTP 负例实测"
     }
   ],
   "blocked": [],
@@ -1316,7 +1330,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R5：附件打通（serve DTO 带 attachments + GET /api/v1/attachments/:sha256 + MIME 分派）",
+  "next": "R6：图片策略（占位卡/一键加载/不自动加载外部/GIF不自动播放）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1694,6 +1708,18 @@
       "evidence": "500 节点上限挡住了极端情况，但 500 行 DOM 的渲染耗时没测。",
       "decision": "R7 做性能预算时一起补。",
       "next": "R7 打点时一并测量。"
+    },
+    {
+      "what": "附件未在浏览器实测（demo 会话里没有附件）",
+      "evidence": "端点真实 HTTP 验过，但界面上的图片/音视频/文本预览观感没看到。",
+      "decision": "需要往会话里发一条带附件的消息才能看到。",
+      "next": "可考虑造一条带附件的测试消息，或等真实使用中出现。"
+    },
+    {
+      "what": "thumbSha256 字段存在但未使用",
+      "evidence": "MessageRef 有 thumbSha256，前端没有用；大图会加载原图。",
+      "decision": "缩略图生成需要图像处理依赖，本轮不做。",
+      "next": "若大图影响体验再考虑（或只加 max-width 限制显示）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

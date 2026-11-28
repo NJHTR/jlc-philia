@@ -433,7 +433,19 @@ sanitizer: 0
 
 ### 6.4 附件（打通断链）
 
-**现状**：后端有 `refs` + `sha256` 目录，`serve` 不返回。
+**现状（R5 实现时核实修正）**：
+
+```text
+后端：MessageRef{sha256,name,mime,size,path} + attachment/<sha256>-<name> 内容寻址
+      addAttachment / verifyAttachment 已实现
+serve：conversationDetail 的 DTO **已经返回 `refs`**（serve.ts:679）
+前端：ChatMessage 类型里**没有** refs；界面**不渲染**
+```
+
+> **〔修正一处调研错误〕** 本文早先写的是「`serve` 不返回」。
+> **那是错的** —— 实现 R5 时读 `conversationDetail` 发现 `refs: m.refs ?? []` 已经在 DTO 里。
+> 断链的位置在**前端**（类型缺字段 + 无渲染），不在服务端。
+> **差别很重要**：不需要改 DTO，只需要补前端。
 
 **设计**：
 
@@ -799,6 +811,11 @@ default: 渲染 children 的文字内容（丢弃样式）
 | 20 | **JSON 非有限数字标注原值（`null (Infinity)`）** | 3 条（R4 补：Infinity / NaN / -Infinity） |
 | 21 | **JSON 长字符串折叠并给出总字数** | 2 条（R4 补） |
 | 22 | **JSON 超过 500 节点截断并标记** | 2 条（R4 补） |
+| 23 | **附件端点拒绝路径穿越（`../`、绝对路径、`%2F`）** | 3 条负例（R5 补） |
+| 24 | **附件端点拒绝非哈希形态** | 1 条（R5 补，同时覆盖 63/65 位、非法字符） |
+| 25 | **附件端点带全四条安全头** | 3 条（R5 补：nosniff、disposition、cache） |
+| 26 | **SVG 不内联**（可内嵌 script） | 1 条（R5 补） |
+| 27 | **文件名里的引号/换行被替换**（防头注入） | 1 条（R5 补） |
 
 **破坏验证**（每条都必须让测试挂）：
 
