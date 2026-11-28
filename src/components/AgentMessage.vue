@@ -60,6 +60,43 @@ const reasoningText = computed(() => {
 
 const traceSteps = computed(() => props.message.trace ?? []);
 
+/**
+ * 过程块要不要出现。
+ *
+ * ══════════════════════════════════════════════════
+ * 为什么需要这个判断（用户报的 bug）
+ * ══════════════════════════════════════════════════
+ *
+ * 用户：「明明是空的但是却还是显示……就是点击过程的展开后是空的」
+ *
+ * 根因：过程块本身**没有 v-if**，永远渲染；
+ * 而它内部的两个内容区都带 v-if：
+ *
+ *   <div v-if="processOpen">                        ← 容器无条件
+ *     <div v-if="reasoningText">…</div>            ← 无思考就空
+ *     <ol v-if="traceSteps.length || liveTools">…  ← 没调工具就空
+ *   </div>
+ *
+ * 于是一条「纯回答、没调工具、没思维链」的消息，会显示一行
+ * 「● 展开」，点开之后什么都没有 —— 空壳。
+ *
+ * 〔为什么以前没暴露〕之前 agent 几乎每轮都调工具（grep / read_file），
+ * trace 总是非空。这一轮出现了一条**不调工具的纯文本回复**，
+ * 空壳就露出来了。
+ *
+ * 〔判断依据〕只要下面任一项存在，过程块才有意义：
+ *   · 有思维链（reasoning）
+ *   · 有工具步骤（trace steps 或流式中的 live tools）
+ *   · 正在流式生成（即使暂时空，也要让用户看到"它在动"）
+ */
+const hasProcess = computed(
+  () =>
+    reasoningText.value !== '' ||
+    traceSteps.value.length > 0 ||
+    (props.liveTools?.length ?? 0) > 0 ||
+    props.streaming === true,
+);
+
 /** 工具类别 → 中文标签（与服务端 process.ts 同一套）。 */
 const ACTIVITY_LABEL: Record<string, string> = {
   read: '读取', readImage: '看图', search: '搜索', write: '写入', edit: '编辑',
@@ -279,8 +316,14 @@ watch(
       </li>
     </ul>
 
-    <!-- ★ 一个过程块：思考与可折叠的工具（照 DSH） -->
-    <div class="process-block" :class="{ open: processOpen }">
+    <!--
+      ★ 一个过程块：思考与可折叠的工具（照 DSH）
+
+      〔为什么要 v-if="hasProcess"〕见上面 hasProcess 的注释——
+      没有思维链、没有工具、也不在流式生成时，这个块是**空壳**：
+      只剩一行「展开」，点开什么都没有。
+    -->
+    <div v-if="hasProcess" class="process-block" :class="{ open: processOpen }">
       <button type="button" class="process-head" :aria-expanded="processOpen" @click="toggleProcess">
         <span class="process-pulse" :class="{ live: streaming }" aria-hidden="true" />
         <span class="process-summary">{{ summary }}</span>

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 84,
+  "iteration": 85,
   "currentTask": null,
   "completed": [
     "patch",
@@ -76,7 +76,8 @@
     "squircle-v4",
     "squircle-fix",
     "composer-apple-metrics",
-    "keep-text-button"
+    "keep-text-button",
+    "empty-process-block"
   ],
   "history": [
     {
@@ -1183,6 +1184,19 @@
       "accept": "无代码改动；全量 861/860 仍全绿",
       "acceptExit": 0,
       "approach": "核实授权边界；记录产品决定；给出可替代的自建路径"
+    },
+    {
+      "n": 85,
+      "task": "empty-process-block",
+      "title": "修空的过程块——展开后什么都没有",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "用户报\"明明是空的但还显示 过程/展开，点开是空的\"。根因：过程块外层没有 v-if 永远渲染，而内部两个内容区都有 v-if（reasoningText / traceSteps），于是纯回答消息显示一行「展开」点开无内容。为什么以前没暴露：查真实数据 420 条消息中 agent 消息 52% 既无 trace 也无 reasoning，早期几乎每轮都调工具所以 trace 非空遮住了空壳；这轮出现不调工具的纯文本回复就露出来。修法加 hasProcess = reasoningText非空 || traceSteps>0 || liveTools>0 || streaming。第四个条件很关键：流式中即使暂时空也要显示，否则界面像卡住。8 条用例逐条断言全通过（含 undefined 情况，用 ?? [] 兜住避免 .length 抛错）。★顺带查清 trace 没丢：seq415 有2步、416/418/419/420 真的没做事；worker 的 setMessageExtra 只在非空时附加，逻辑正确。★我自己写遗留时疏漏：担心\"摘要为空\"但实际 summary 结尾有 || \"过程\" 兜底，已更正。",
+      "testsBefore": 861,
+      "testsAfter": 861,
+      "accept": "vue-tsc 0 + vite build 1.05s + 全量 861/860 + hasProcess 8/8 用例",
+      "acceptExit": 0,
+      "approach": "给过程块加渲染条件；用纯函数跑 8 个用例；顺带核实 trace 落盘无 bug"
     }
   ],
   "blocked": [],
@@ -1190,7 +1204,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "面板外层透明度（.48 可能太透，用户截图里壁纸全透出）",
+  "next": "查为什么一半轮次没有 reasoning",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1460,6 +1474,12 @@
       "evidence": "用户明确选择「维持文字吧」。当前按钮高30/字号11/圆角15，已符合 Apple 度量。",
       "decision": "圆形箭头更省空间但牺牲可读性；中文产品普遍用文字。这是产品决定，不待办。",
       "next": "若将来要图标，按 log/084 的方案自绘 arrow-up（公共几何，不引入依赖）。"
+    },
+    {
+      "what": "一半以上的轮次没有 reasoning",
+      "evidence": "420 条消息里 agent 消息 209 条（52%）既无 trace 也无 reasoning。",
+      "decision": "本轮只修\"空块不该显示\"，没查\"为什么没有思考\"。可能是模型侧 thinking 未触发或未稳定返回 reasoning_content。",
+      "next": "查 model-stream / tool-loop 里 reasoning 的提取路径，确认 deepseek-flash 的 reasoning_content 是否稳定。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
