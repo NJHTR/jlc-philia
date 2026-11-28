@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 66,
+  "iteration": 67,
   "currentTask": null,
   "completed": [
     "patch",
@@ -57,7 +57,8 @@
     "overlap-self",
     "overlap-wire",
     "retest",
-    "decision-failure-reason"
+    "decision-failure-reason",
+    "tool-steps"
   ],
   "history": [
     {
@@ -930,6 +931,19 @@
       "accept": "decision-failure-reason 5/5 + 全量 805/804 + 实测查明真相 + 破坏验证 2 条",
       "acceptExit": 0,
       "approach": "加 error 字段；实测读痕迹；区分失败类型"
+    },
+    {
+      "n": 67,
+      "task": "tool-steps",
+      "title": "工具步数上限 8→16，修掉步数用尽类失败",
+      "outcome": "PASS",
+      "strategy": "MEASURE",
+      "note": "第 66 轮查明失败全是\"工具步数用尽(8步)\"，但修法有三方向不能猜。本轮先看真实轨迹：失败轮(seq279)用了 6 轮往返、每轮 1-3 个工具；成功轮(seq282)只用 4 步。结论：不是任务太大，是并行读取把步数花得密集，8 步只够四五轮往返。修法第三种：maxToolSteps 8→16（不无限因为 §2.4 硬约束防跑飞；不是 12 因为实测打满那轮用了 6 轮往返，12 只多一轮仍可能踩线）。★实测验证：修复后无新增\"步数用尽\"（278/280/281 全是旧记录），新失败变成\"JSON 解析失败\"——同类失败消失即修复生效的直接证据。★新缺口：失败轮 trace 为空（setMessageExtra 只在收敛时调用），所以本轮是靠成功轮+相邻轮推断，有依据但非直接证据。",
+      "testsBefore": 805,
+      "testsAfter": 805,
+      "accept": "全量 805/804 + 实测修复生效（同类失败消失、转为 JSON 解析失败）",
+      "acceptExit": 0,
+      "approach": "先看真实轨迹再定修法；提高上限有依据；用\"失败原因变化\"验证生效"
     }
   ],
   "blocked": [],
@@ -937,7 +951,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "看步数用尽那几轮的工具序列，据实决定修法",
+  "next": "查 JSON 解析失败（seq 297）；或把失败轮轨迹写进唤醒痕迹",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1077,10 +1091,16 @@
       "next": "应如实记录到计划文档，不再重复尝试；若真要解决需改架构（错开唤醒，但那是 §17 #1 否决方向）。"
     },
     {
-      "what": "工具步数用尽（8 步）导致约 50% 的唤醒失败",
-      "evidence": "第 66 轮实测三条失败全部是\"工具步数用尽（8 步）\"，不是模型调用失败。",
-      "decision": "agent 在\"读文件→看结果→再读\"里循环，8 步没收敛。推测是任务信息分散在多个文件而一步只读一个，但无证据。修法有三种方向（拆任务/合并工具/提高上限），不能猜。",
-      "next": "看具体那几轮的工具调用序列：是否重复读同一文件、是否每次只读一行。据实决定改哪个。"
+      "what": "JSON 解析失败（模型输出格式错或截断）",
+      "evidence": "第 67 轮实测出现 seq=297 \"JSON 解析失败：Expected , or ] after array element in JSON at position 952\"。",
+      "decision": "位置 952 提示输出被截断或模型没按格式回。需查明是 token 上限还是格式约束失效。",
+      "next": "查那轮的原始模型输出长度与 finish_reason；若是截断则调 max_tokens，若是格式则加校验重试。"
+    },
+    {
+      "what": "失败轮的轨迹为空，无法直接诊断",
+      "evidence": "seq 280 的 trace steps=0，因为 setMessageExtra 只在收敛成动作时调用；失败时不落消息，轨迹丢失。",
+      "decision": "设计取舍：轨迹随消息落盘。代价是失败不可见，只能在成功轮推断。",
+      "next": "失败时也应把 toolSteps 写进唤醒痕迹（不是消息），这样诊断有直接证据。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

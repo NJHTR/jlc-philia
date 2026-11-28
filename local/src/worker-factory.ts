@@ -24,6 +24,8 @@ import { boardPathOf } from './agent-taskboard.js';
 import type { TurnDrivers } from './turn.js';
 
 export interface BuildWorkerOptions {
+  /** 工具步数上限；不给则用 16（实测 8 对并行读取偏小）。 */
+  maxToolSteps?: number;
   agentId: string;
   /** 覆盖 root（测试用）；默认 resolveHome()。 */
   root?: string;
@@ -172,6 +174,23 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     ...(options.broadcaster === undefined ? {} : { broadcaster: options.broadcaster }),
     workspaceRoot,
     // 任务板：让它能真的接活 / 拒活
+    /**
+     * 工具步数上限（范式 §2.4 的硬约束）。
+     *
+     * 〔为什么从 8 提到 16〕第 66 轮实测：三条带原因的失败**全部**是
+     * "工具步数用尽（8 步）"。看真实轨迹后发现原因：
+     * 一轮里**并行读多个文件会一次用掉好几步**。
+     *
+     *   seq 279（打满 8 步）：grep×2 → grep+read → read×2 → grep+read → read×2 → grep+read
+     *   seq 282（只用 4 步）：grep×2 → read×2 → read → 决定
+     *
+     * 所以不是"任务太大"，而是**并行读取把步数花得很密集**——
+     * 8 步只够四五轮工具往返。
+     *
+     * 〔为什么不是无限〕上限是硬约束（防跑飞）。16 是"够用但有边界"，
+     * 不是最优值——见 .loop/log/067 的遗留。
+     */
+    maxToolSteps: options.maxToolSteps ?? 16,
     boardPath: boardPathOf(root),
     ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
   });
