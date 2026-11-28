@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 75,
+  "iteration": 76,
   "currentTask": null,
   "completed": [
     "patch",
@@ -67,7 +67,8 @@
     "chat-texture",
     "bubble",
     "bubble-padding-rail",
-    "rail-align"
+    "rail-align",
+    "warm-palette"
   ],
   "history": [
     {
@@ -1057,6 +1058,19 @@
       "accept": "vite build + vue-tsc 0 + 几何复算 H=148→136/6/64 且反例 180/220/300 均居中 + rail-align.png 对照",
       "acceptExit": 0,
       "approach": "读组件源码反推几何；压高度到上限锁定容器位置；写死三处同一套数值"
+    },
+    {
+      "n": 76,
+      "task": "warm-palette",
+      "title": "暖调统一 + 外层透明/内层实心三层结构",
+      "outcome": "PASS",
+      "strategy": "CORRECTION",
+      "note": "★先认错：上轮我说\"内层变实气泡会消失\"，那是基于\"内层=中性纯白\"这个我的假设。用 PIL 从用户截图采样推翻：消息区背景 (249,248,244) R-B=+5 暖、气泡填充 (247,247,246) R-B=+1 中性——亮度差仅 0.3，气泡从来靠色相+边框站住，不靠亮度。内层变实后暖度更浓（不再被冷壁纸冲淡），色相差变大，气泡更明显。用户直觉对。我错在拿 #fafbfc 中性冷白当背景算，而真实是纸纹素材的暖调 TINT=(252,250,247)，把假设当事实没去量。★采样还暴露真问题：消息区暖(+5) 而会话区冷(-25)/列表冷(-8)/输入框冷(-6)，同一面板一半暖一半冷——这才是\"说不出来的别扭\"的来源。本轮做三层结构：外层 rgba(252,250,245,.48) 加 padding 16/18，内层 chat-list 与 chat-main 都 rgba(251,249,244,.93)。内边距用 padding 不用 margin：外层是 grid 容器，padding 让可用空间缩小两列自动缩进，不用改任何尺寸。分隔线必须从白改暖灰，否则在内层实心面上白对白看不见。纸纹也补到列表，否则左右像不同材质。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.07s + vue-tsc 0 + 截图采样验证色相差 + warm-look.png",
+      "acceptExit": 0,
+      "approach": "用截图采样纠正错误判断；三层结构；全链路暖调换算"
     }
   ],
   "blocked": [],
@@ -1268,6 +1282,18 @@
       "evidence": "rail height 148 / rail-items top10 h128 / rail-item 64px 都是写死的；公式为 tabsCount*64+8 加 12 的 pad。",
       "decision": "当前只有消息与工作台两项，可接受；但这是硬编码耦合。",
       "next": "若加导航项，按 tabsCount*64+2*4 算 containerH、+12 得 rail 高度、每项仍 64px，三处一起改。"
+    },
+    {
+      "what": "纸纹在两处挂载但拼接处不连续",
+      "evidence": ".chat-list 与 .messages 各自 background-position 0,0，边界处纹理错位。",
+      "decision": "当前可接受；若要连续需给其中一处设偏移或用父容器统一铺。",
+      "next": "把纸纹提到外层内层容器上，两列共用同一背景坐标系。"
+    },
+    {
+      "what": "顶栏无 background，暖调后与面板色差变小",
+      "evidence": ".app-topbar 没有 background，靠外层透；改成暖调后与下方暖面板接近。",
+      "decision": "用户没提，暂不改。",
+      "next": "若显得糊，给顶栏一点独立底色或加边框区分。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

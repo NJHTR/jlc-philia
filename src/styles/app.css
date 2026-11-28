@@ -1,5 +1,5 @@
 
-    :root { color-scheme: light; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; color: #26343b; background: #f2f5f8; --blue: #3478e5; --muted: #7b8996; --line: #e5eaf0; --shell-gap: clamp(7px, .7vw, 12px); --shell-pad: clamp(7px, .7vw, 12px); --topbar-height: clamp(54px, 6.4vh, 68px); --rail-width: clamp(64px, 4.8vw, 78px); --panel-radius: clamp(16px, 1.25vw, 20px); --ui-font: 12px; --ui-small: 10px; }
+    :root { color-scheme: light; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; color: #26343b; background: #f4f2ed; --blue: #3478e5; --muted: #7b8996; --line: #e5eaf0; --shell-gap: clamp(7px, .7vw, 12px); --shell-pad: clamp(7px, .7vw, 12px); --topbar-height: clamp(54px, 6.4vh, 68px); --rail-width: clamp(64px, 4.8vw, 78px); --panel-radius: clamp(16px, 1.25vw, 20px); --ui-font: 12px; --ui-small: 10px; }
     * { box-sizing: border-box; }
     html, body { width: 100%; height: 100%; overflow: hidden; }
     #app { width: 100%; height: 100%; }
@@ -31,8 +31,8 @@
     .intensity-glass { display: block; width: 100%; height: 48px; min-width: 0; touch-action: none; }
     .intensity-glass:focus-visible { outline: 2px solid #3978d8; outline-offset: 2px; border-radius: 12px; }
     .range-value { width: 34px; color: #657582; font-size: 12px; text-align: right; }
-    .stage { position: relative; isolation: isolate; overflow: hidden; width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0; background: #dfe9f1; }
-    .stage-bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: #dfe9f1; pointer-events: none; }
+    .stage { position: relative; isolation: isolate; overflow: hidden; width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0; background: #e9e4dc; }
+    .stage-bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: #e9e4dc; pointer-events: none; }
     .stage-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(135deg,rgba(239,248,252,.32),rgba(243,248,251,.16) 45%,rgba(230,240,248,.28)); }
     .backdrop-video { position: absolute; inset: -2%; width: 104%; height: 104%; object-fit: cover; opacity: var(--backdrop-opacity, .32); filter: saturate(.82) brightness(1.08) contrast(.94); transition: opacity 180ms ease; }
     .app-shell { position: relative; z-index: 1; isolation: isolate; display: grid; grid-template-rows: 58px minmax(0, 1fr); gap: 10px; width: 100%; height: 100%; padding: 10px; }
@@ -169,8 +169,65 @@
     .view { display: none; min-width: 0; min-height: 0; }
     .view:not(.active) { display: none; }
     .view.active { display: block; }
-    .view.active.chat-view { display: grid; grid-template-columns: minmax(200px, 25%) minmax(0, 1fr); height: 100%; overflow: hidden; border: 1px solid rgba(255,255,255,.92); border-radius: 18px; background: rgba(245,250,253,.48); background-clip: padding-box; box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 11px 26px rgba(41,72,92,.1); }
-    .chat-list { overflow: hidden; border-right: 1px solid #ffffff9c; background: rgba(248,250,252,.42); }
+    /**
+ * ★ 外层：暖调 + 保持透明 + 加内边距
+ *
+ * 三层结构（本轮确立）：
+ *   外层 = 玻璃壳，半透明，透出壁纸（用户要"外层还是透明一些"）
+ *   内边   中间一圈，让内层缩进去（用户要"内边距大一些"）
+ *   内层 = 实心内容面，不那么透（用户要"内层不那么透"）
+ *
+ * 〔为什么外层改成暖调〕实测原值 rgba(245,250,253) 的 B-R = +8（偏冷），
+ * 而消息区的纸纹底色是 rgb(249,248,244)（R-B = +5，偏暖）。
+ * 同一个面板上冷暖和在一起，就是"说不出来的别扭"。
+ * 改成 (252,250,245) 保持同样的亮度，只反转冷暖。
+ *
+ * 〔内边距为什么用 padding 而不是 margin〕
+ * 外层是 grid 容器；padding 会让 grid 的可用空间立刻缩小，
+ * 两列自动缩进，不需要动 chat-list / chat-main 任何尺寸。
+ */
+.view.active.chat-view {
+  display: grid;
+  grid-template-columns: minmax(200px, 25%) minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+  /* 内边距：上下 16、左右 18（用户要"大一些"） */
+  padding: 16px 18px;
+  border: 1px solid rgba(255,255,255,.92);
+  border-radius: 18px;
+  background: rgba(252, 250, 245, .48);
+  background-clip: padding-box;
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,.28),
+    0 11px 26px rgba(41,72,92,.1);
+}
+    /**
+ * ★ 内层（列表侧）：不那么透，暖调。
+ *
+ * 〔为什么从 .42 提到 .93〕.42 时能透过壁纸，和消息区一样"飘"。
+ * 内层的职责是"托住内容"，所以它要比外层实——.93 后壁纸只剩极淡影子。
+ *
+ * 〔为什么保留一点点透（不是 1.0）〕全实会成为一块贴纸，
+ * 与外层的玻璃壳割裂。.93 仍有纸感。
+ */
+.chat-list {
+  overflow: hidden;
+  border-right: 1px solid rgba(226,222,214,.75);
+  /**
+   * ★ 列表与消息区用**同一张纸**的纹理。
+   *
+   * 〔为什么〕内层是一整块"内容面"，如果只有消息区有纸纹、列表是纯色，
+   * 左右两半会看起来是不同材质——用户要的是"一个面"。
+   *
+   * 〔为什么透明度仍 .93〕纹理只是叠在底色上的极淡线条，
+   * 不改变"不那么透"的要求（壁纸依然透不过来）。
+   */
+  background-color: rgba(251, 249, 244, .93);
+  background-image: url('/chat-texture-light.jpg');
+  background-size: auto 200px;
+  background-repeat: repeat;
+  border-radius: 14px 0 0 14px;
+}
     .list-heading { display: flex; align-items: center; justify-content: space-between; height: 46px; padding: 0 12px; border-bottom: 1px solid #e8edf2; font-size: 12px; font-weight: 650; }
     .list-add { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: #718491; cursor: pointer; }
     .list-add:hover { background: rgba(255,255,255,.55); color: #3478a4; }
@@ -182,7 +239,7 @@
     .search-small textarea { flex: 1; min-width: 0; height: 20px; max-height: 72px; padding: 0; overflow: hidden; resize: none; border: 0; outline: 0; appearance: none; color: #465965; background: transparent; font: inherit; line-height: 20px; }
     .search-small textarea::placeholder { color: #7f909b; }
     .conversation-row { display: grid; grid-template-columns: 30px minmax(0,1fr) auto auto; gap: 8px; align-items: center; width: 100%; min-height: 55px; padding: 7px 10px; border-bottom: 1px solid #edf0f4; }
-    .conversation-row.selected { background: rgba(215,233,255,.24); box-shadow: inset 0 1px #ffffff9c, inset 0 -1px #ffffff8c; }
+    .conversation-row.selected { background: rgba(238, 228, 216, .5); box-shadow: inset 0 1px #ffffff9c, inset 0 -1px #ffffff8c; }
     .conversation { display: grid; grid-column: 1 / span 2; grid-template-columns: 30px minmax(0,1fr); gap: 8px; align-items: center; min-width: 0; min-height: 39px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
     .conversation:focus-visible, .conv-time:focus-visible { outline: 2px solid rgba(55,125,177,.72); outline-offset: 2px; }
     .person { display: block; width: 30px; height: 30px; overflow: hidden; border-radius: 8px; background: #dce9f1; object-fit: cover; }
@@ -192,8 +249,16 @@
     .conv-preview { overflow: hidden; margin-top: 4px; color: #687a86; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
     .conv-time { max-width: 104px; overflow: hidden; padding: 3px 0 0; border: 0; background: transparent; color: #71838e; font: inherit; font-size: 9px; text-align: right; text-overflow: ellipsis; white-space: nowrap; align-self: start; cursor: pointer; }
     .conv-time:hover, .message-timestamp:hover { color: #286c9b; text-decoration: underline; text-underline-offset: 2px; }
-    .chat-main { display: grid; grid-template-rows: 48px minmax(0, 1fr) 94px; min-width: 0; min-height: 0; background: rgba(248,250,252,.26); }
-    .chat-title { display: flex; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid #ffffff80; background: rgba(255,255,255,.22); }
+    /** ★ 内层（会话侧）：同为实心暖面，与外层形成对比。 */
+.chat-main {
+  display: grid;
+  grid-template-rows: 48px minmax(0, 1fr) 94px;
+  min-width: 0;
+  min-height: 0;
+  background: rgba(251, 249, 244, .93);
+  border-radius: 0 14px 14px 0;
+}
+    .chat-title { display: flex; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid rgba(226,222,214,.7); background: rgba(255,255,255,.34); border-radius: 0 14px 0 0; }
     .chat-title strong { font-size: 13px; }
     .member-summary { display: inline-flex; align-items: center; gap: 8px; color: #5f727e; font-size: 10px; }
     .member-stack { display: flex; align-items: center; padding-left: 5px; }
@@ -234,7 +299,7 @@
    * 〔为什么只用单层〕试过双层叠加（300+170）：更密，但线条交叉糊成一片。
    * 素材压平后单层已经够密，双层只会变噪。
    */
-  background-color: #fafbfc;
+  background-color: #faf9f5;
   background-image: url('/chat-texture-light.jpg');
   background-size: auto 200px;
   background-repeat: repeat;
@@ -322,7 +387,7 @@
     .receipt-avatars { display: inline-flex; align-items: center; padding-left: 3px; }
     .receipt-avatars img, .receipt-avatars i { display: grid; width: 16px; height: 16px; margin-left: -4px; place-items: center; border: 1px solid rgba(255,255,255,.96); border-radius: 5px; background: #e9eff3; object-fit: cover; font-size: 7px; font-style: normal; }
     .receipt-avatars i { color: #657783; }
-    .composer { display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 30px minmax(0,1fr); margin: 8px; border: 1px solid #ffffffdc; border-radius: 12px; background: rgba(255,255,255,.48); box-shadow: inset 0 1px #ffffffd5, 0 6px 18px #344c5c16; }
+    .composer { display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 30px minmax(0,1fr); margin: 8px; border: 1px solid #ffffffdc; border-radius: 12px; background: rgba(253, 251, 247, .62); box-shadow: inset 0 1px #ffffffd5, 0 6px 18px #463a2c16; }
     .composer-tools { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; padding: 0 8px; color: #75838f; }
     .composer-tools button { display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
     .composer-tools button:hover:not(:disabled) { background: rgba(255,255,255,.55); color: #3478a4; }
