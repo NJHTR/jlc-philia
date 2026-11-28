@@ -43,7 +43,13 @@ export interface ChatMessage {
   /** text / burst / system / attachment……本地运行时有更多种类。 */
   kind?: string;
   burstId?: string | null;
-  replyToSeq?: string | null;
+  /**
+   * 这条消息在回复哪一条（协作 §5.4）。
+   *
+   * **类型是 number 而不是 string**：它是消息的 seq（单调递增整数），
+   * 不是 id。把 seq 当 string 会让 Map 查找与比较都出错。
+   */
+  replyToSeq?: number | null;
   /**
    * 这条消息是**怎么产生**的（工具轨迹）。
    *

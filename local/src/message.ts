@@ -20,6 +20,29 @@ export const ATTACHMENT_DIRNAME = 'attachment';
 
 export type MessageKind = 'text' | 'burst' | 'media' | 'system';
 
+/**
+ * 消息层的错误闭集。
+ *
+ * 〔为什么单独一个类〕调用方（HTTP 路由 / worker）需要区分"参数不合法"
+ * 与"磁盘坏了"——前者返回 400，后者返回 500。混在 Error 里只能靠文案猜。
+ */
+export class MessageError extends Error {
+  readonly code: MessageErrorCode;
+  constructor(code: MessageErrorCode, message: string) {
+    super(message);
+    this.name = 'MessageError';
+    this.code = code;
+  }
+}
+
+export type MessageErrorCode =
+  /** replyToSeq 指向未来、指向自己、或不存在。 */
+  | 'INVALID_REPLY_TO'
+  /** actorId / conversationId 不合规。 */
+  | 'INVALID_ID'
+  /** 文本为空或超长。 */
+  | 'INVALID_TEXT';
+
 export interface MessageRef {
   /** 内容哈希，去重与完整性校验的依据 */
   sha256: string;
@@ -204,6 +227,14 @@ export async function appendMessage(
     }
   }
 
+  // replyToSeq 的形状校验（与具体 seq 无关的部分）：
+  // 必须是正整数。指向未来 / 指向自己 / 指向不存在，都要等分配 seq 后才知道。
+  if (draft.replyToSeq !== undefined) {
+    if (!Number.isInteger(draft.replyToSeq) || draft.replyToSeq < 1) {
+      throw new MessageError('INVALID_REPLY_TO', `replyToSeq 必须是正整数，收到 ${draft.replyToSeq}`);
+    }
+  }
+
   const filePath = messagesPath(root, conversationId);
   const durable = options.durable ?? true;
 
@@ -212,6 +243,31 @@ export async function appendMessage(
     await repairTornTail(filePath);
 
     const seq = (await lastSeq(root, conversationId)) + 1;
+
+    // ★ replyToSeq 的语义校验必须在**拿到自己的 seq 之后**做：
+    //   ① 不能指向未来（>= 自己）
+    //   ② 不能指向自己（== 自己，已被①覆盖，但错误文案要分开）
+    //   ③ 必须真实存在（否则前端引用块会指向空）
+    //
+    // 〔为什么③重要〕引用是**因果指针**。指向不存在的消息，
+    // 语义上等于"回复了一条没发生过的话"——比不引用更糟。
+    if (draft.replyToSeq !== undefined) {
+      if (draft.replyToSeq >= seq) {
+        throw new MessageError(
+          'INVALID_REPLY_TO',
+          `replyToSeq 不能指向未来或自己：目标 ${draft.replyToSeq}，本条 seq ${seq}`,
+        );
+      }
+      // 只在非 durable 之外的正常路径才读文件；这里直接扫一遍已存在的 seq
+      const existing = await readMessages(root, conversationId);
+      if (!existing.messages.some((m) => m.seq === draft.replyToSeq)) {
+        throw new MessageError(
+          'INVALID_REPLY_TO',
+          `replyToSeq 指向的消息不存在：seq ${draft.replyToSeq}`,
+        );
+      }
+    }
+
     const record: MessageRecord = {
       ...draft,
       seq,

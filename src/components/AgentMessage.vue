@@ -27,12 +27,21 @@ import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
 import { avatarForId } from '../utils/avatar';
 
+const emit = defineEmits<{ jump: [id: string] }>();
+
 const props = defineProps<{
   message: ChatMessage;
   streaming?: boolean;
   liveReasoning?: string;
   liveContent?: string;
   liveTools?: Array<{ name: string; args: string; ok: boolean; digest?: string }>;
+  /**
+   * 被引用的那条消息（父组件按 replyToSeq 查表给出）。
+   *
+   * 〔为什么由父组件传〕组件不该自己去查消息列表——那会让它依赖整个
+   * 会话状态，难测也难复用。父组件手里已经有列表。
+   */
+  quoted?: { id: string; senderName: string; content: string } | null;
 }>();
 
 /** 过程块是否展开。生成中自动展开，结束后自动收起。 */
@@ -169,6 +178,14 @@ function shortDetail(args: string): string {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text;
 }
 
+/** 引用摘要：定长，超出省略。定长是为了**不让引用块忽高忽低**。 */
+const QUOTE_MAX = 60;
+function excerpt(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat === '') return '（无文字内容）';
+  return flat.length > QUOTE_MAX ? `${flat.slice(0, QUOTE_MAX - 1)}…` : flat;
+}
+
 function fmtMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 }
@@ -230,6 +247,24 @@ watch(
       <span class="msg-sender">{{ message.senderName }}</span>
       <hr class="msg-rule" />
     </div>
+
+    <!--
+      引用块：指明这条在回哪一条（协作 §5.4）。
+      〔为什么放在正文之前、过程之前〕引用是**上下文前提**——
+      读"他在回什么"比读"他做了什么"更靠前。
+      定高一行 + 省略：否则引用长文会把消息撑高，破坏滚动稳定性。
+    -->
+    <button
+      v-if="quoted"
+      type="button"
+      class="quote-block"
+      :title="`跳转到「${quoted.senderName}」的那条消息`"
+      @click="emit('jump', quoted.id)"
+    >
+      <span class="quote-bar" aria-hidden="true" />
+      <span class="quote-head">{{ quoted.senderName }}</span>
+      <span class="quote-text">{{ excerpt(quoted.content) }}</span>
+    </button>
 
     <!-- ★ 必看的步骤：有副作用的工具，不参与折叠（Retention = Required） -->
     <ul v-if="pinnedTools.length" class="pinned-tools">
@@ -373,6 +408,43 @@ watch(
   font-weight: 600;
   color: #8a5a00;
   flex: 0 0 auto;
+}
+
+/* ── 引用块 ─────────────────────────────────────
+   一行定高。左侧一条竖线代替底色（与思考块同一套视觉语言）。 */
+.quote-block {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  padding: 2px 0 2px 8px;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 12px;
+  color: #6b7684;
+  cursor: pointer;
+  text-align: left;
+  /* 单行不换行，超出省略——保证高度恒定 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-left: 2px solid rgba(60, 68, 80, 0.14);
+}
+.quote-block:hover .quote-text {
+  color: #3c4450;
+}
+.quote-bar { display: none; }
+.quote-head {
+  color: #5d7285;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.quote-text {
+  color: #8a94a0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .process-block { background: transparent; }

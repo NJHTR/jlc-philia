@@ -51,7 +51,14 @@ export class TurnStateError extends Error {
 // ── 动作（闭集，代码定义，不是字典） ────────────────
 
 export type TurnAction =
-  | { type: 'speak'; segments: string[] }
+  /**
+   * 说话。
+   *
+   * `replyToSeq` 可选——指向它回复的那条消息（协作 §5.4）。
+   * **可选是刻意的**：文档说"引用不引用是个人习惯"，
+   * 强制引用会让 agent 为了填字段而编造因果。
+   */
+  | { type: 'speak'; segments: string[]; replyToSeq?: number }
   | { type: 'defer'; seq: number }
   | { type: 'settle'; seq: number }
   | { type: 'claim'; taskId: string; expectedRevision: number }
@@ -203,6 +210,15 @@ export function validateShape(decision: TurnDecision): ValidationIssue[] {
             });
           }
         });
+        // replyToSeq 可选；给了就必须是正整数。
+        // 指向未来 / 指向不存在由消息层在落盘时判（那里才知道自己的 seq）。
+        if (action.replyToSeq !== undefined && !isPositiveInt(action.replyToSeq)) {
+          issues.push({
+            code: 'MISSING_FIELD',
+            index: i,
+            message: 'speak 的 replyToSeq 给了就必须是正整数',
+          });
+        }
         break;
       }
       case 'defer':
@@ -392,7 +408,19 @@ export interface TurnDrivers {
    */
   appendMessages(
     segments: string[],
-    extra?: { trace?: unknown; reasoning?: string },
+    extra?: {
+      trace?: unknown;
+      reasoning?: string;
+      /**
+       * 这批消息在回复哪一条（协作 §5.4）。
+       *
+       * 注意：一轮里可能有多个 speak 动作，各自 replyToSeq 不同。
+       * 但 **burst 是同一次发言的碎片**，逻辑上共用同一个 replyToSeq，
+       * 所以这里只传一个值。若一轮里有多个 speak 且指向不同消息，
+       * 由 runTurn 按动作顺序分批调用。
+       */
+      replyToSeq?: number;
+    },
   ): Promise<number[]>;
   applyTaskOps(ops: TurnAction[]): Promise<void>;
 }
@@ -460,8 +488,22 @@ export async function runTurn(input: TurnInput): Promise<TurnTrace> {
   // ② 先提交消息（顺序有讲究，见文件头注释）
   if (segments.length > 0) {
     try {
-      const seqs = await input.drivers.appendMessages(segments, input.messageExtra);
-      seqs.forEach((seq) => outbox.push({ kind: 'message', ref: String(seq), status: 'COMMITTED' }));
+      // 〔为什么按 speak 动作分批〕每个 speak 可以指向不同的消息。
+      // 如果合并成一批，只能用一个 replyToSeq，另一个动作的引用就丢了。
+      // burst 的语义是"同一次发言的碎片"，所以**同一动作内的多段**共用引用。
+      for (const message of messages) {
+        const extra = {
+          ...(input.messageExtra ?? {}),
+          ...(message.replyToSeq === undefined ? {} : { replyToSeq: message.replyToSeq }),
+        };
+        const seqs = await input.drivers.appendMessages(
+          message.segments,
+          Object.keys(extra).length === 0 ? undefined : extra,
+        );
+        seqs.forEach((seq) =>
+          outbox.push({ kind: 'message', ref: String(seq), status: 'COMMITTED' }),
+        );
+      }
     } catch (e) {
       outbox.push({
         kind: 'message',

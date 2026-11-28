@@ -79,6 +79,10 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
       // 每条都带会把同一份轨迹和思考存好几遍。
       const meta =
         index0Meta(trace, reasoning);
+      // 引用（协作 §5.4）：`replyToSeq` 只在**第一条**上写。
+      // burst 是同一次发言的碎片，逻辑上整体在回同一条——
+      // 每条都带会让前端画出 N 个引用块。
+      const replyToSeq = extra?.replyToSeq;
       for (const [index, text] of segments.entries()) {
         seq += 1;
         await appendToMirror(root, conversationId, {
@@ -87,6 +91,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
           actorId: options.agentId,
           kind: burst ? 'burst' : 'text',
           text,
+          ...(index === 0 && replyToSeq !== undefined ? { replyToSeq } : {}),
           ...(index === 0 && meta !== undefined ? { meta } : {}),
         });
         seqs.push(seq);

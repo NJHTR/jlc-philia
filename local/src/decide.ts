@@ -156,6 +156,7 @@ export function buildMessages(
     '',
     '可用的动作（只能用这些，不能发明）：',
     '- { "type": "speak", "segments": ["第一段", "第二段"] }  说话；多段表示连发几条',
+    '- { "type": "speak", "segments": ["…"], "replyToSeq": 12 }  说话并指明在回第 12 条（可选）',
     '- { "type": "defer", "seq": 12 }                        稍后处理这条消息',
     '- { "type": "settle", "seq": 12 }                       这条消息已经处理完',
     '- { "type": "claim", "taskId": "task-1", "expectedRevision": 3 }  认领任务',

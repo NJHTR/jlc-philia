@@ -816,3 +816,10 @@
   border: none;
   margin: 0;
 }
+
+/* 引用跳转后的高亮：短暂背景提示，不做位移动画（避免布局抖动）。 */
+.message-item.is-highlighted {
+  background: rgba(47, 111, 159, 0.06);
+  border-radius: 6px;
+  transition: background 260ms ease;
+}

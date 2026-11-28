@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 37,
+  "iteration": 38,
   "currentTask": null,
   "completed": [
     "patch",
@@ -28,7 +28,8 @@
     "streaming",
     "ui-design",
     "process-block",
-    "retention"
+    "retention",
+    "replyto"
   ],
   "history": [
     {
@@ -524,6 +525,19 @@
       "accept": "node --test local/dist/test/process.test.js (26/26)",
       "acceptExit": 0,
       "approach": "BUDGET_PRIORITY 枚举替代数值；evictionRank 用 indexOf；UI Required 独立显示"
+    },
+    {
+      "n": 38,
+      "task": "replyto",
+      "title": "阶段 A：消息引用 replyToSeq",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按计划做阶段 A。发现两个既有问题：① replyToSeq 早就在 MessageRecord 与 DTO 里但从没被写入（死字段）② 前端类型写成 string（应为 number，会毁掉查找表）。新增三档校验：正整数、不能大于等于自己 seq、必须真实存在。runTurn 改为按 speak 动作分批提交（多个 speak 各指不同消息时合并成一批会丢引用）。前端加引用块（定高一行防抖动）+ 点击跳转 + 短暂高亮。端到端实测 seq93 replyToSeq=90。破坏验证 3 条全挂。顺带补写第 23-37 轮缺失的 15 个 log。",
+      "testsBefore": 474,
+      "testsAfter": 481,
+      "accept": "replyto 7/7 + 全量 481/480 + 真实 API 引用落盘",
+      "acceptExit": 0,
+      "approach": "三档校验；按动作分批提交；前端定高引用块"
     }
   ],
   "blocked": [],
@@ -531,7 +545,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "浏览器验收：必看步骤独立显示、折叠块只剩读取类",
+  "next": "阶段 B：pendingSet 真实实现（defer 留下、醒来可挑、settle 移除）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -562,5 +576,6 @@
       "decision": "与 Retention 分级无关；分级逻辑已用单元测试+直接调用验证。归因于模型选择，非实现缺陷。",
       "next": "若影响可用性，考虑在装配里给出更明确的动作提示；但注意别退化成提示词硬编码。"
     }
-  ]
+  ],
+  "plan": ".loop/plan-freedom-memory.md"
 }

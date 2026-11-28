@@ -48,6 +48,49 @@ const atBottom = ref(true);
 let unsubscribe: (() => void) | null = null;
 
 /**
+ * seq → 消息 的查找表。
+ *
+ * 〔为什么不在渲染时 find〕每条消息都扫一遍列表是 O(n²)。
+ * 一条会话几千条消息时这会明显卡。
+ */
+const messageBySeq = computed(() => {
+  const map = new Map<number, ChatMessage>();
+  for (const m of detail.value?.messages ?? []) {
+    const seq = Number(m.id);
+    if (Number.isInteger(seq)) map.set(seq, m);
+  }
+  return map;
+});
+
+/** 给一条消息找出它引用的那条（没有则 null）。 */
+function quotedOf(message: ChatMessage): { id: string; senderName: string; content: string } | null {
+  const seq = message.replyToSeq;
+  if (seq === null || seq === undefined) return null;
+  const target = messageBySeq.value.get(seq);
+  if (target === undefined) return null;
+  return { id: target.id, senderName: target.senderName, content: target.content };
+}
+
+/**
+ * 跳到某条消息并高亮一小会儿。
+ *
+ * 〔为什么要高亮〕引用块点击后如果只是滚动，人会不确定"跳到哪了"。
+ */
+const highlightedId = ref<string | null>(null);
+let highlightTimer = 0;
+
+async function jumpToMessage(id: string): Promise<void> {
+  const el = messageList.value?.querySelector(`[data-message-id="${id}"]`);
+  if (el === null || el === undefined) return;
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  highlightedId.value = id;
+  window.clearTimeout(highlightTimer);
+  highlightTimer = window.setTimeout(() => {
+    highlightedId.value = null;
+  }, 1600);
+}
+
+/**
  * 滚动条显隐计时器。
  *
  * 滚动/悬停时加 `.is-scrolling`，停下 900ms 后移除——
@@ -61,6 +104,7 @@ function markScrolling(el: HTMLElement | null): void {
   if (el === null) return;
   el.classList.add('is-scrolling');
   window.clearTimeout(scrollIdleTimer);
+  window.clearTimeout(highlightTimer);
   scrollIdleTimer = window.setTimeout(() => {
     el.classList.remove('is-scrolling');
   }, SCROLL_IDLE_MS);
@@ -497,9 +541,19 @@ watch(() => route.query.conversation, (value) => {
           <div v-if="detailLoading" class="inline-empty">正在加载消息…</div>
           <template v-for="message in detail.messages" :key="message.id">
             <div v-if="message.system" class="system-message">{{ message.content }}</div>
-            <div v-else class="message-item" :class="{ outgoing: message.own }">
+            <div
+              v-else
+              class="message-item"
+              :class="{ outgoing: message.own, 'is-highlighted': highlightedId === message.id }"
+              :data-message-id="message.id"
+            >
               <!-- agent 的消息用带过程的组件；自己的消息保持简洁 -->
-              <AgentMessage v-if="!message.own" :message="message" />
+              <AgentMessage
+                v-if="!message.own"
+                :message="message"
+                :quoted="quotedOf(message)"
+                @jump="jumpToMessage"
+              />
               <div v-else class="bubble outgoing">
                 <!-- 自己发的也带抬头：群聊里"我"也要能一眼认出来 -->
                 <div class="msg-head">
