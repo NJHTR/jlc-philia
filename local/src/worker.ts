@@ -28,7 +28,9 @@ import { decide } from './decide.js';
 import { runToolLoop, type ToolLoopStep } from './tool-loop.js';
 import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
-import { markRead } from './conversation.js';
+import { markRead, loadCursor, settle } from './conversation.js';
+import { shouldSleep, runSleep, loadLastSleep } from './memory-sleep.js';
+import type { PendingItem } from './memory-decay.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
 import type { PeerBus } from './peer-bus.js';
@@ -101,6 +103,19 @@ export interface AgentWorkerOptions {
 export interface WorkerStats {
   /** 处理过的唤醒数。 */
   wakesHandled: number;
+  /**
+   * 上次睡眠以来的累计量——睡眠压力公式的三个输入。
+   *
+   * 〔为什么放在 worker 里数而不是让调用方去扫〕因为这些量是**跑 turn 时顺手
+   * 就能数到的**（消息条数、轮数、工具调用数）。让外部扫日志去统计，
+   * 既慢又容易漏；而它们本来就是 worker 自己的事实。
+   */
+  sinceLastSleep?: {
+    /** 新经历条数（消息流里见过的条数）。 */
+    episodes: number;
+    /** 做过的判断数（turn 数 + 工具调用数）。 */
+    decisions: number;
+  };
   /** 说出口的消息条数。 */
   messagesSpoken: number;
   /** 决策失败的次数。 */
@@ -154,6 +169,7 @@ export class AgentWorker {
 
   private readonly stats: WorkerStats = {
     wakesHandled: 0,
+    sinceLastSleep: { episodes: 0, decisions: 0 },
     messagesSpoken: 0,
     decisionFailures: 0,
     contextFailures: 0,
@@ -411,6 +427,18 @@ export class AgentWorker {
    * 每轮最多排 HEARTBEAT_MAX 个，按字母序轮转，下次接着来。
    */
   private async beatAllConversations(): Promise<void> {
+    // ★ 先判断该不该睡（记忆 §1.6.2）。
+    //
+    // 〔为什么放在心跳里〕心跳是唯一的"周期性空闲时刻"。
+    // 睡眠需要"整理"，而整理只在没有急事时才有意义——心跳正好是这个时机。
+    //
+    // 〔为什么要 try〕睡眠出错不该让心跳停摆：下次心跳再来。
+    try {
+      await this.maybeSleep();
+    } catch {
+      // 睡眠失败不影响巡视
+    }
+
     let list: Array<{ conversationId: string }>;
     try {
       list = await this.options.conversations();
@@ -434,6 +462,118 @@ export class AgentWorker {
       });
     }
     this.heartbeatCursor = (this.heartbeatCursor + MAX) % sorted.length;
+  }
+
+  /**
+   * 判断并执行睡眠（记忆 §1.6.2 的触发条件）。
+   *
+   * 〔为什么这个方法是"尽力而为"的〕睡眠是**维护**，不是主流程。
+   * 它失败不该影响 agent 说话/干活；下次心跳会再试。
+   *
+   * 〔为什么三个输入这样取〕
+   *   episodes  —— 上次睡眠以来自己说出的消息条数（worker 顺手数）
+   *   decisions —— 轮数 + 工具调用数（同上）
+   *   pending   —— 游标里还没处理的条数（直接读，不用统计）
+   */
+  /**
+   * 跑一步（供测试直接驱动，不必启动常驻循环）。
+   *
+   * 〔为什么不直接调 runtime.step〕因为 runOne 里还做了统计、痕迹、广播、
+   * 销账这些事——测试要验的正是**这些接线**，不是 runtime 本身。
+   */
+  async step(): Promise<void> {
+    const wake = this.queue.takeNext(this.agentId);
+    if (wake === null) return;
+    await this.runOne(wake);
+  }
+
+  /**
+   * 手动触发一次心跳（供测试）。
+   *
+   * 〔为什么需要〕心跳靠 setInterval，测试里等十秒不现实。
+   * 暴露一个"跑一次"的入口，测的是同一段逻辑。
+   */
+  async beatOnceForTest(): Promise<void> {
+    await this.beatAllConversations();
+  }
+
+  private async maybeSleep(): Promise<void> {
+    if (this.options.stateRoot === undefined) return;
+    if (this.stats.busy) return; // 正在跑 turn 不睡
+
+    const counters = this.stats.sinceLastSleep ?? { episodes: 0, decisions: 0 };
+
+    // 待办数：从游标读（多会话求和）
+    let pendingCount = 0;
+    let pendingItems: PendingItem[] = [];
+    try {
+      const list = await this.options.conversations();
+      for (const item of list) {
+        const cursor = await loadCursor(this.options.stateRoot, item.conversationId, this.agentId);
+        pendingCount += cursor.pendingSet.length;
+        pendingItems = [
+          ...pendingItems,
+          ...cursor.pendingSet.map((e) => ({
+            seq: e.seq,
+            conversationId: item.conversationId,
+            deferCount: e.deferCount,
+            lastReason: e.lastReason,
+            since: e.since,
+          })),
+        ];
+      }
+    } catch {
+      return;
+    }
+
+    const lastSleep = await loadLastSleep(this.options.stateRoot, this.agentId).catch(() => null);
+    const decision = shouldSleep({
+      pressure: {
+        newEpisodes: counters.episodes,
+        newDecisions: counters.decisions,
+        unresolvedPending: pendingCount,
+      },
+      lastSleepAt: lastSleep?.finishedAt ?? null,
+      now: Date.now(),
+      idle: !this.stats.busy,
+    });
+
+    if (!decision.shouldSleep) return;
+
+    const slept = await runSleep({
+      root: this.options.stateRoot,
+      agentId: this.agentId,
+      now: Date.now(),
+      trigger: decision.trigger,
+      pressure: decision.pressure,
+      pending: pendingItems,
+      episodeSeqs: [],
+    });
+
+    // 睡完清零计数：这一批已经被整理过了
+    this.stats.sinceLastSleep = { episodes: 0, decisions: 0 };
+
+    // ★ 把"转自我认知"与"丢弃"的待办从游标里清掉。
+    //
+    // 〔为什么"转认知"也要清〕它已经变成一条记忆了——继续留在待办列表里
+    // 会让 agent 以为"我还有这条没回"，而实际上它已经处理过（判断为
+    // "这类事我不接"）。**处理完就该销账，否则待办会永远不清。**
+    //
+    // 〔为什么"留下"的不清〕它们还需要在下次醒来时被看到。
+    const dispose = slept.applied?.pendingTriaged ?? [];
+    const toRemove = dispose.filter((x) => x.disposition !== 'KEEP');
+    for (const item of toRemove) {
+      const pending = pendingItems.find((p) => p.seq === item.seq);
+      if (pending === undefined) continue;
+      await settle(
+        this.options.stateRoot,
+        pending.conversationId,
+        this.agentId,
+        item.seq,
+      ).catch(() => {
+        // 销账失败不影响别的：下次睡眠会再试
+      });
+    }
   }
 
   private async runOne(wake: WakeRequest): Promise<void> {
@@ -535,6 +675,16 @@ export class AgentWorker {
 
       // 工具轨迹进统计（可观测，范式 §2.4）
       this.stats.lastToolCallCount = this.toolSteps.filter((s) => s.kind === 'tool_calls').length;
+
+      // 累计"上次睡眠以来"的量——供睡眠压力公式使用
+      {
+        const counters = this.stats.sinceLastSleep ?? { episodes: 0, decisions: 0 };
+        const spoken = step.trace?.outbox.filter((e) => e.kind === 'message').length ?? 0;
+        counters.episodes += spoken;
+        counters.decisions += 1; // 这一轮本身就是一个判断
+        counters.decisions += this.stats.lastToolCallCount;
+        this.stats.sinceLastSleep = counters;
+      }
 
       if (step.skipped === null && step.trace?.state === 'DONE') {
         this.stats.wakesHandled += 1;

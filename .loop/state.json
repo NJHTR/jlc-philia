@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 49,
+  "iteration": 50,
   "currentTask": null,
   "completed": [
     "patch",
@@ -40,7 +40,8 @@
     "memory-consolidate",
     "memory-decay",
     "pending-entry",
-    "memory-sleep"
+    "memory-sleep",
+    "sleep-scheduling"
   ],
   "history": [
     {
@@ -692,6 +693,19 @@
       "accept": "memory-sleep 21/21 + 全量 641/640 + 破坏验证 5 条",
       "acceptExit": 0,
       "approach": "状态快照解顺序 bug；重要度保护；真覆盖测试"
+    },
+    {
+      "n": 50,
+      "task": "sleep-scheduling",
+      "title": "把睡眠接进心跳调度",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "补上轮两缺口。统计量：WorkerStats 加 sinceLastSleep{episodes,decisions}（可选），pending 不统计直接从游标读（已是持久化状态，再数一份会出现不一致）。触发：beatAllConversations 开头调 maybeSleep，因为心跳是唯一的周期性空闲时刻。睡完销账：DROP/PROMOTE_TO_SELF 从游标 settle（转认知也要清，否则待办永远不清）。★三个错误：①测试只测纯逻辑测不到 worker 接线，破坏后全过——上一轮刚总结的错误又犯一次 ②上一轮的破坏代码没恢复（worker.ts 里留着\"破坏：不销账\"），我恢复了 memory-sleep 但忘了 worker ③断言太松 decisions>0，破坏一个分量仍可能是 1。修法：补三条驱动真实 AgentWorker 的测试、恢复破坏、断言具体分量 + 用 decideOverride 强制说 2 段话断言 episodes===2。",
+      "testsBefore": 641,
+      "testsAfter": 650,
+      "accept": "heartbeat-sleep 9/9 + 全量 650/649 + 破坏验证 2 条（重做后）",
+      "acceptExit": 0,
+      "approach": "心跳里调 maybeSleep；待办从游标直读；睡完销账；真驱动 worker 的测试"
     }
   ],
   "blocked": [],
@@ -699,7 +713,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把睡眠接进心跳调度（需要三个统计量）；或补抽取接线让记忆自动产生",
+  "next": "抽取接线：让记忆自动产生（记忆管线最后一块）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -779,16 +793,10 @@
       "next": "把未决冲突放进装配（作为 pending 类段），让 agent 自己提问。"
     },
     {
-      "what": "睡眠还没被调度（shouldSleep/runSleep 无人调用）",
-      "evidence": "两个函数都有测试，但 worker 里没有定时判断该不该睡。",
-      "decision": "接进 worker 心跳是最自然的位置：每次醒来顺便判断。",
-      "next": "在 heartbeat 里调 shouldSleep；需要 episodes/decisions/pending 三个统计量。"
-    },
-    {
-      "what": "sleepPressure 的三个输入没有统计来源",
-      "evidence": "newEpisodes/newDecisions/unresolvedPending 需要调用方统计，目前无来源。",
-      "decision": "unresolvedPending 可从游标 pendingSet.length 得到；episodes/decisions 需要新增计数。",
-      "next": "在 agent 状态里加轻量计数器（上次睡眠以来的消息数、turn 数、工具调用数）。"
+      "what": "睡眠检查没有独立节流",
+      "evidence": "每次心跳都会算压力并可能触发 applyMaintenance（读账本 + 写文件）。心跳 15 秒一次时是每秒 4 次文件读写。",
+      "decision": "当前没做节流。功能正确但可能有 IO 浪费。",
+      "next": "给 sleep 检查加最小间隔（比如 5 分钟一次）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
