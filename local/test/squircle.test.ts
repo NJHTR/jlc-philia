@@ -116,8 +116,15 @@ test('★ 路径以 M 开头、Z 结尾（闭合）', () => {
   assert.ok(d.trimEnd().endsWith('Z'), '应以 Z 结尾');
 });
 
-test('半径为 0 退化为矩形', () => {
-  assert.equal(squirclePath(900, 560, 0, 0.55), 'M 0 0 H 900 V 560 H 0 Z');
+test('半径为 0 退化为矩形（四点闭合，无弧无曲线）', () => {
+  const d = squirclePath(900, 560, 0, 0.55);
+  assert.ok(!d.includes('A '), '不该有圆弧');
+  assert.ok(!d.includes('C '), '不该有贝塞尔');
+  // 应包含四个顶点
+  for (const corner of ['0 0', '900 0', '900 560', '0 560']) {
+    assert.ok(d.includes(corner), `缺少顶点 ${corner}，实际 ${d}`);
+  }
+  assert.ok(d.trimEnd().endsWith('Z'));
 });
 
 test('尺寸为 0 返回空串（不抛）', () => {
@@ -135,16 +142,117 @@ test('★ 只含合法命令字符', () => {
   const d = squirclePath(900, 560, 18, 0.55);
   const tokens = d.trim().split(/[\s,]+/).filter((x) => x !== '');
   const bad = tokens.filter(
-    (tk) => !/^[MLcaZ]$/.test(tk) && !/^-?\d+(\.\d+)?$/.test(tk),
+    (tk) => !/^[MLcaACZ]$/.test(tk) && !/^-?\d+(\.\d+)?$/.test(tk),
   );
   assert.deepEqual(bad, [], `出现非法 token: ${JSON.stringify(bad)}`);
 });
 
-test('★ 起点与终点在同一位置（真正闭合，不是靠 Z 硬收）', () => {
+// ══════════════════════════════════════════════════
+// ★★ 回归：所有路径点必须落在矩形内
+// ══════════════════════════════════════════════════
+
+/**
+ * 〔为什么要这条〕
+ *
+ * 第一版我照抄源码的相对命令，y 符号写反，右上角的终点跑到 y=-6.97。
+ * 四个角各自跑偏 → 路径自交 → 浏览器裁出一个**交叉的 X 形**。
+ *
+ * 之前的测试全都通过了（18/18），因为它们只检查"无 NaN / 有 M 和 Z"——
+ * **那种断言挡不住几何错误**。
+ *
+ * 这条测试把所有坐标点解出来，逐个断言在 [0,w]×[0,h] 内。
+ * 符号错误、旋转错误、镜像错误，都会立刻被抓到。
+ */
+function pathPoints(d: string): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  // 把命令与数字切开
+  const tokens = d.trim().split(/[\s,]+/).filter((x) => x !== '');
+  let i = 0;
+  let cmd = '';
+  const num = (): number => Number(tokens[i++]);
+  while (i < tokens.length) {
+    const tk = tokens[i];
+    if (/^[A-Za-z]$/.test(tk!)) {
+      cmd = tk!;
+      i += 1;
+      if (cmd === 'Z') break;
+      continue;
+    }
+    if (cmd === 'M' || cmd === 'L') {
+      pts.push([num(), num()]);
+      cmd = 'L'; // M 之后的多余坐标对按 L 处理
+    } else if (cmd === 'C') {
+      // 三对坐标
+      for (let k = 0; k < 3; k += 1) pts.push([num(), num()]);
+    } else if (cmd === 'A') {
+      // rx ry rot large sweep x y
+      num();
+      num();
+      num();
+      num();
+      num();
+      pts.push([num(), num()]);
+    } else {
+      i += 1;
+    }
+  }
+  return pts;
+}
+
+test('★★ 回归：所有路径点都在 [0,w]×[0,h] 内（抓符号错误）', () => {
+  const cases: Array<[number, number, number, number]> = [
+    [900, 560, 18, 0.55],
+    [400, 300, 14, 0.55],
+    [1600, 1000, 18, 0.55],
+    [300, 260, 18, 0],
+    [300, 260, 18, 0.8],
+    [300, 260, 18, 1],
+  ];
+  for (const [w, h, r, s] of cases) {
+    const d = squirclePath(w, h, r, s);
+    const pts = pathPoints(d);
+    assert.ok(pts.length > 0, `${w}×${h} r=${r} s=${s} 没解出点`);
+    for (const [x, y] of pts) {
+      assert.ok(
+        x >= -0.01 && x <= w + 0.01,
+        `${w}×${h} r=${r} s=${s}: x=${x} 越界 [0,${w}]`,
+      );
+      assert.ok(
+        y >= -0.01 && y <= h + 0.01,
+        `${w}×${h} r=${r} s=${s}: y=${y} 越界 [0,${h}]`,
+      );
+    }
+  }
+});
+
+test('★★ 回归：四个角的终点落在正确顶点（不再跑偏）', () => {
+  const w = 900;
+  const h = 560;
+  const d = squirclePath(w, h, 18, 0.55);
+  const pts = pathPoints(d);
+  const near = (a: number, b: number, tol = 0.5): boolean => Math.abs(a - b) <= tol;
+  // 应存在点接近四个角的"内缩点"
+  const p = 27.9;  // (1 + 0.55) * 18
+  const want: Array<[number, number]> = [
+    [w - p, 0], // 右上起点
+    [w, p], // 右上终点
+    [w, h - p], // 右下起点
+    [w - p, h], // 右下终点
+    [p, h], // 左下起点
+    [0, h - p], // 左下终点
+    [0, p], // 左上起点  (左下的终点同位置)
+    [p, 0], // 左上终点
+  ];
+  for (const [wx, wy] of want) {
+    const hit = pts.some(([x, y]) => near(x, wx) && near(y, wy));
+    assert.ok(hit, `缺少关键点 (${wx}, ${wy})`);
+  }
+});
+
+test('★ 起点在右上角内缩处、y=0', () => {
   const d = squirclePath(900, 560, 18, 0.55);
   const m = /^M\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(d);
   assert.ok(m !== null, '应有 M 命令');
-  // 路径从右上角之前开始，x = w - p
   const x0 = Number(m?.[1]);
   assert.ok(Math.abs(x0 - (900 - 27.9)) < 0.05, `起点 x=${x0} 应 ≈ 872.1`);
   assert.ok(Math.abs(Number(m?.[2])) < 1e-9, '起点 y 应为 0');
@@ -163,7 +271,8 @@ test('★ 只圆左侧两角：右侧不产生圆弧', () => {
   );
   assert.ok(d.startsWith('M '));
   assert.ok(d.trimEnd().endsWith('Z'));
-  const arcs = (d.match(/a /g) ?? []).length;
+  // 新实现用**大写 A**（绝对坐标），不是旧版的相对 `a`
+  const arcs = (d.match(/A /g) ?? []).length;
   assert.equal(arcs, 2, `应只有 2 段圆弧，实际 ${arcs}`);
 });
 
@@ -174,8 +283,8 @@ test('★ 四个角都为 0 → 矩形（无圆弧无贝塞尔）', () => {
     bottomRight: 0,
     bottomLeft: 0,
   });
-  assert.ok(!d.includes('a '), '不该有圆弧');
-  assert.ok(!d.includes('c '), '不该有贝塞尔');
+  assert.ok(!d.includes('A '), '不该有圆弧');
+  assert.ok(!d.includes('C '), '不该有贝塞尔');
 });
 
 test('部分圆角也无 NaN', () => {
@@ -195,7 +304,7 @@ test('部分圆角：左右两侧角数不同时都能生成', () => {
     topRight: 18,
     bottomRight: 18,
   });
-  const arcs = (d.match(/a /g) ?? []).length;
+  const arcs = (d.match(/A /g) ?? []).length;
   assert.equal(arcs, 4, '四角都圆应有 4 段圆弧');
 });
 

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 81,
+  "iteration": 82,
   "currentTask": null,
   "completed": [
     "patch",
@@ -73,7 +73,8 @@
     "zindex",
     "composer-focus",
     "composer-split",
-    "squircle-v4"
+    "squircle-v4",
+    "squircle-fix"
   ],
   "history": [
     {
@@ -1141,6 +1142,19 @@
       "accept": "squircle 18/18 + 全量 859/858 + vue-tsc 0 + vite build + 构建产物确认含 arcLength/clipPath",
       "acceptExit": 0,
       "approach": "内联 Figma 算法（不引依赖）；纯函数严格测试；ResizeObserver 重算；保留 border-radius 兜底"
+    },
+    {
+      "n": 82,
+      "task": "squircle-fix",
+      "title": "修 squircle 路径自交（界面裁出 X 形）",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "用户截图显示面板被裁成两条交叉白带。根因两个 bug 都在上一轮：①右上角第二段贝塞尔 y 符号反了——照抄 figma-squircle 源码的相对命令 c d -(a+b+c)，但源码是针对特定绘制方向写的，搬到\"从左上顺时针\"就不成立；复算总位移 dy=-6.97 而应为 +27.90，角终点跑到框外，四角各跑偏导致路径自交 ②左上角起点写成 L 0 (h-p) 又用同一点当角起点，L 零长度且角终点算到 (p,h-p) 而非 (p,0)。修法：全面改用绝对坐标（C/A/L），先在规范坐标系算关键点再旋转平移，绝对坐标下符号错误无处藏身。★最值得记的：上一轮 18 条测试全过而形状是错的——只断言\"无 NaN/有 M 和 Z/字符合法/数值锚点\"这种字符串格式检查挡不住几何错误。新增两条：所有路径点必须在 [0,w]×[0,h] 内、四角终点落在正确顶点。破坏验证证实这两条精确命中上述两个 bug。",
+      "testsBefore": 859,
+      "testsAfter": 861,
+      "accept": "squircle 20/20 + 全量 861/860 + vue-tsc 0 + vite build + 破坏验证精确命中 2 条",
+      "acceptExit": 0,
+      "approach": "相对命令改绝对坐标；新增几何断言（坐标越界 + 顶点位置）"
     }
   ],
   "blocked": [],
@@ -1148,7 +1162,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把 squircle 用到输入框与气泡；或统一半径语言",
+  "next": "确认圆角修好后调面板透明度；或把 squircle 接到气泡与输入框",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1400,6 +1414,12 @@
       "evidence": "本轮只解决面板的同心+曲率，未统一语言。",
       "decision": "统一语言改动面大，需单独一轮。",
       "next": "定 容器18 / 内容14 / 控件8 三档，胶囊只给导航栏。"
+    },
+    {
+      "what": "面板外层太透（壁纸完全透出）+ 阴影被裁",
+      "evidence": "第 76 轮 .48 半透明 + clip-path 裁掉 box-shadow 叠加；用户截图里壁纸清晰可见。",
+      "decision": "圆角 bug 先修，透明度是独立问题。",
+      "next": "圆角确认无误后，再把 .48 提到 .62~.7 并考虑用父容器承载 drop-shadow。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
