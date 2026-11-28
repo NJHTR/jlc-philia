@@ -151,10 +151,25 @@ export interface GrepOutput {
   truncated: boolean;
   /** 扫了多少文件。 */
   scannedFiles: number;
+  /**
+   * 扫过的文件（相对路径，有上限）。
+   *
+   * 〔为什么需要〕原来只给计数，界面显示「扫了 14 个文件」却看不出是哪 14 个。
+   * 用户要求能看到——而"扫了哪些"正是判断"范围对不对"的唯一依据：
+   * 如果它扫的是 docs/ 而你期望 src/，一眼就能发现。
+   */
+  scanned: string[];
 }
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.jlc']);
 const MAX_FILE_BYTES = 512 * 1024;
+/**
+ * grep 最多记录多少个「扫描过的文件名」。
+ *
+ * 〔为什么是 20〕它的用途是让人判断「扫的范围对不对」，不是逐条读。
+ * 20 个足以看出目录结构；再多信息量递减，而 trace 体积线性增长。
+ */
+const MAX_SCANNED = 20;
 
 export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
   return {
@@ -189,8 +204,9 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
         },
         truncated: { type: 'boolean' },
         scannedFiles: { type: 'integer' },
+        scanned: { type: 'array', items: { type: 'string' } },
       },
-      required: ['pattern', 'matches', 'truncated', 'scannedFiles'],
+      required: ['pattern', 'matches', 'truncated', 'scannedFiles', 'scanned'],
     },
     permission: { workspace: 'read', requireApproval: false },
     idempotent: true,
@@ -215,6 +231,8 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
 
       const matches: Array<{ path: string; line: number; text: string }> = [];
       let scannedFiles = 0;
+      /** 扫过的文件名（截到上限）。 */
+      const scanned: string[] = [];
       let truncated = false;
 
       const walk = async (dir: string): Promise<void> => {
@@ -251,6 +269,8 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
             continue;
           }
           scannedFiles += 1;
+          // 只留前 MAX_SCANNED 个：它是给人看"扫的范围对不对"，不是全量日志
+          if (scanned.length < MAX_SCANNED) scanned.push(relative(root, full).split(sep).join('/'));
 
           const lines = text.split('\n');
           for (let i = 0; i < lines.length; i += 1) {
@@ -275,6 +295,7 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
       if (st.isFile()) {
         const text = await readFile(scope, 'utf8').catch(() => '');
         scannedFiles = 1;
+        scanned.push(relative(root, scope).split(sep).join('/'));
         const lines = text.split('\n');
         for (let i = 0; i < lines.length && matches.length < max; i += 1) {
           const line = lines[i] ?? '';
@@ -292,7 +313,7 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
       }
 
       void isInside;
-      return { pattern: args.pattern, matches, truncated, scannedFiles };
+      return { pattern: args.pattern, matches, truncated, scannedFiles, scanned };
     },
   };
 }

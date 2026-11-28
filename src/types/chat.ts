@@ -72,6 +72,10 @@ export type ToolDetail =
       total: number;
       files: number;
       scannedFiles: number;
+      /** 实际扫过的文件名（有上限）。没有时为 undefined。 */
+      scanned?: string[];
+      /** 超出上限、没列出的文件数。 */
+      scannedMore?: number;
       items: Array<{ path: string; line: number; text: string }>;
       truncated: boolean;
     }
@@ -84,6 +88,21 @@ export type ToolDetail =
       hasMore: boolean;
     }
   | { kind: 'entries'; items: Array<{ name: string; kind: string }>; truncated: boolean }
+  | {
+      /** 任务板列表（`list_tasks`）。 */
+      kind: 'tasks';
+      items: Array<{
+        taskId: string;
+        subject: string;
+        mode: string;
+        revision: number;
+        remaining: number;
+        accepted: string[];
+        declined: Array<{ agentId: string; reason: string }>;
+        state: string;
+      }>;
+      truncated: boolean;
+    }
   | { kind: 'text'; text: string };
 
 /** L2 步骤 + L3 证据指针（与服务端 TraceStepView 同形）。 */

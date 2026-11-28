@@ -55,7 +55,46 @@ export type ToolDetail =
       total: number;
       files: number;
       scannedFiles: number;
+      /**
+       * 实际扫过的文件名（有上限）。
+       *
+       * 〔为什么需要〕原来只有 `scannedFiles: number`——界面显示
+       * 「扫了 14 个文件」，但**看不出是哪 14 个**。用户明确要求能看到。
+       *
+       * 〔为什么有上限〕扫 500 个文件时把 500 个路径塞进 trace 会让消息
+       * 记录与界面都爆掉。超出上限时只给前 N 个 + `scannedMore`。
+       */
+      scanned?: string[];
+      /** 超出上限、没列出的文件数。 */
+      scannedMore?: number;
       items: Array<{ path: string; line: number; text: string }>;
+      truncated: boolean;
+    }
+  | {
+      /**
+       * 任务板列表（`list_tasks`）。
+       *
+       * 〔为什么需要这个 kind〕`list_tasks` 返回
+       * `{ tasks: [{ taskId, subject, mode, revision, remaining, ... }] }`，
+       * 而上一版的兜底**刻意跳过 JSON**，于是界面只剩一行「返回 507 字符」——
+       * **完全看不到内容**。
+       *
+       * 用户：「这个地方没办法体现呀，我看 easyCode / dsh / codex /
+       * claudecode 他们应该是可以体现的吧」——确实，那四个都能看工具输出。
+       *
+       * 所以：认得出是任务列表就按任务列表渲染，而不是丢弃。
+       */
+      kind: 'tasks';
+      items: Array<{
+        taskId: string;
+        subject: string;
+        mode: string;
+        revision: number;
+        remaining: number;
+        accepted: string[];
+        declined: Array<{ agentId: string; reason: string }>;
+        state: string;
+      }>;
       truncated: boolean;
     }
   | {
@@ -340,6 +379,16 @@ const MAX_MATCHES = 60;
 const MAX_LINES = 120;
 const MAX_ENTRIES = 60;
 const MAX_TEXT = 2000;
+/**
+ * grep 最多列出多少个"扫描过的文件"。
+ *
+ * 〔为什么是 20〕它不是给人逐条读的，是让人判断"扫的范围对不对"。
+ * 20 个足够看出目录结构；再多的信息量递减、trace 体积却线性涨。
+ * 超出时给 `scannedMore` 计数。
+ */
+const MAX_SCANNED_NAMES = 20;
+/** 任务板最多列多少个任务。任务板通常 < 20 条，这个上限很宽。 */
+const MAX_TASKS = 30;
 
 /**
  * 从工具的规范化返回值里提取可展开的结构。
@@ -363,11 +412,19 @@ export function buildDetail(
       line: typeof m.line === 'number' ? m.line : 0,
       text: String(m.text ?? ''),
     }));
+    const scannedFiles = typeof v['scannedFiles'] === 'number' ? v['scannedFiles'] : 0;
+    const scannedAll = Array.isArray(v['scanned'])
+      ? (v['scanned'] as unknown[]).map((x) => String(x))
+      : [];
+    const scanned = scannedAll.slice(0, MAX_SCANNED_NAMES);
+    const scannedMore = Math.max(0, scannedAll.length - scanned.length);
     return {
       kind: 'matches',
       total: all.length,
       files: new Set(all.map((m) => String(m.path ?? ''))).size,
-      scannedFiles: typeof v['scannedFiles'] === 'number' ? v['scannedFiles'] : 0,
+      scannedFiles,
+      ...(scanned.length > 0 ? { scanned } : {}),
+      ...(scannedMore > 0 ? { scannedMore } : {}),
       items,
       truncated: all.length > MAX_MATCHES,
     };
@@ -399,9 +456,58 @@ export function buildDetail(
     };
   }
 
-  // 兜底：认不出形状就给文本，但**只在内容不是 JSON 时**——
-  // 认不出形状的 JSON 直接摊给人看没意义。
-  if (content !== '' && !content.trimStart().startsWith('{') && !content.trimStart().startsWith('[')) {
+  // list_tasks → 任务列表
+  if (Array.isArray(v['tasks'])) {
+    const all = v['tasks'] as Array<Record<string, unknown>>;
+    return {
+      kind: 'tasks',
+      items: all.slice(0, MAX_TASKS).map((task) => ({
+        taskId: String(task['taskId'] ?? ''),
+        subject: String(task['subject'] ?? ''),
+        mode: String(task['mode'] ?? ''),
+        revision: typeof task['revision'] === 'number' ? task['revision'] : 0,
+        remaining: typeof task['remaining'] === 'number' ? task['remaining'] : 0,
+        accepted: Array.isArray(task['accepted'])
+          ? (task['accepted'] as unknown[]).map((x) => String(x))
+          : [],
+        declined: Array.isArray(task['declined'])
+          ? (task['declined'] as Array<Record<string, unknown>>).map((d) => ({
+              agentId: String(d['agentId'] ?? ''),
+              reason: String(d['reason'] ?? ''),
+            }))
+          : [],
+        state: String(task['state'] ?? ''),
+      })),
+      truncated: all.length > MAX_TASKS,
+    };
+  }
+
+  /**
+   * 兜底：认不出形状时也给内容。
+   *
+   * 〔为什么改了上一版的行为〕上一版是「**只在内容不是 JSON 时**才给文本」，
+   * 注释说"认不出形状的 JSON 直接摊给人看没意义"。
+   *
+   * 但结果是：`list_tasks` 这类结构我们还没认识的工具，
+   * 界面上只剩一行「返回 507 字符」，**一个人完全不知道它拿到了什么**。
+   *
+   * > 看不见内容，比"看到一堆 JSON"更糟。
+   *
+   * 所以改成：认不出形状也格式化展示（有长度上限）。
+   * 人能核对"它到底拿到了什么"，这是可审计的前提。
+   */
+  if (content !== '') {
+    const trimmed = content.trimStart();
+    const isJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+    if (isJson) {
+      // 尽量格式化；失败就原样（缩进比紧凑好读）
+      try {
+        const pretty = JSON.stringify(JSON.parse(content), null, 2);
+        return { kind: 'text', text: pretty.slice(0, MAX_TEXT) };
+      } catch {
+        return { kind: 'text', text: content.slice(0, MAX_TEXT) };
+      }
+    }
     return { kind: 'text', text: content.slice(0, MAX_TEXT) };
   }
 

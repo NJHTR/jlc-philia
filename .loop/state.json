@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 85,
+  "iteration": 86,
   "currentTask": null,
   "completed": [
     "patch",
@@ -77,7 +77,8 @@
     "squircle-fix",
     "composer-apple-metrics",
     "keep-text-button",
-    "empty-process-block"
+    "empty-process-block",
+    "tool-visibility"
   ],
   "history": [
     {
@@ -1197,6 +1198,19 @@
       "accept": "vue-tsc 0 + vite build 1.05s + 全量 861/860 + hasProcess 8/8 用例",
       "acceptExit": 0,
       "approach": "给过程块加渲染条件；用纯函数跑 8 个用例；顺带核实 trace 落盘无 bug"
+    },
+    {
+      "n": 86,
+      "task": "tool-visibility",
+      "title": "工具输出可见：list_tasks 能看内容，grep 能看扫了哪些文件",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户指出两处\"数据在但看不见\"：list_tasks 只显示\"返回507字符\"、grep 只显示\"扫了14个\"看不出是哪些。★根因一：buildDetail 兜底刻意跳过 JSON（注释说\"摊给人看没意义\"），而 list_tasks 返回 {tasks:[...]} 正是 JSON，于是 detail=undefined，界面只剩字数。★根因二：tools-fs 的输出 schema 只有 scannedFiles: number，文件名从来没被读过，想展示必须先改工具。改动：A 新增 kind:tasks 结构化渲染（taskId/subject/mode/revision/remaining/accepted/declined/state），依据是 list_tasks 的 schema 本来就结构化；B grep 扫描时收集相对路径，上限20（用途是判断\"扫的范围对不对\"，20个够看出目录结构）；C ★兜底不再跳过 JSON——看不见内容比看到一堆JSON更糟，人至少要能核对。前端加 tasks 分支与「扫描范围」小节，types/chat.ts 同步。真实形状验证四种情况全通过。破坏验证：删tasks分支+兜底改回跳过JSON → 5条挂。",
+      "testsBefore": 861,
+      "testsAfter": 874,
+      "accept": "tool-visibility 13/13 + 全量 874/873 + vue-tsc 0 + vite build + 真实形状验证 + 破坏验证 5 条",
+      "acceptExit": 0,
+      "approach": "认得出形状就结构化渲染；认不出也格式化展示而非丢弃；工具补 scanned 字段"
     }
   ],
   "blocked": [],
@@ -1204,7 +1218,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "查为什么一半轮次没有 reasoning",
+  "next": "确认工具输出在浏览器里真的可见；或查一半轮次没有 reasoning 的原因",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1480,6 +1494,18 @@
       "evidence": "420 条消息里 agent 消息 209 条（52%）既无 trace 也无 reasoning。",
       "decision": "本轮只修\"空块不该显示\"，没查\"为什么没有思考\"。可能是模型侧 thinking 未触发或未稳定返回 reasoning_content。",
       "next": "查 model-stream / tool-loop 里 reasoning 的提取路径，确认 deepseek-flash 的 reasoning_content 是否稳定。"
+    },
+    {
+      "what": "grep 的 scanned 只记前 20 个文件",
+      "evidence": "MAX_SCANNED=20，超出只给计数不给文件名。",
+      "decision": "用途是判断\"扫的范围对不对\"，20 个够看出目录结构；完整范围需要目录树 hash 之类的手段，代价大。",
+      "next": "若用户需要完整范围，考虑分组展示（按目录前缀聚合）。"
+    },
+    {
+      "what": "工具输出可见性未在浏览器实测",
+      "evidence": "做了构建与纯函数验证（13 条测试），但没在浏览器里点开看过。",
+      "decision": "纯函数验证覆盖了数据生成；渲染分支需人工确认。",
+      "next": "刷新界面点开 grep 与 list_tasks 的展开，确认「扫描范围」与任务列表真的显示。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -363,6 +363,19 @@ watch(
                 <div v-if="tool.detail && expandedTools.has(step.step + '-' + ti)" class="tool-detail">
                   <template v-if="tool.detail.kind === 'matches'">
                     <div class="detail-head">{{ tool.detail.total }} 条命中 · {{ tool.detail.files }} 个文件 · 扫了 {{ tool.detail.scannedFiles }} 个</div>
+                    <!--
+                      ★ 扫了哪些文件。
+                      〔为什么要有〕原来只有「扫了 14 个」这个数字——用户看不出
+                      是哪 14 个，也就无法判断"扫的范围对不对"（比如它扫的是
+                      docs/ 而你期望 src/）。这正是这条信息的唯一用途。
+                    -->
+                    <div v-if="tool.detail.scanned?.length" class="detail-scanned">
+                      <span class="detail-scanned-label">扫描范围</span>
+                      <ul class="detail-scanned-list">
+                        <li v-for="(f, fi) in tool.detail.scanned" :key="fi">{{ f }}</li>
+                      </ul>
+                      <div v-if="tool.detail.scannedMore" class="detail-more">另有 {{ tool.detail.scannedMore }} 个文件未列出</div>
+                    </div>
                     <ul class="detail-matches">
                       <li v-for="(m, mi) in tool.detail.items" :key="mi" class="detail-match">
                         <span class="m-loc">{{ m.path }}:{{ m.line }}</span>
@@ -390,6 +403,37 @@ watch(
                       </li>
                     </ul>
                     <div v-if="tool.detail.truncated" class="detail-more">列表已截断</div>
+                  </template>
+                  <template v-else-if="tool.detail.kind === 'tasks'">
+                    <!--
+                      ★ 任务板列表。
+                      〔为什么需要〕`list_tasks` 返回的是结构化任务数组，
+                      上一版的兜底**刻意跳过 JSON**，于是界面只剩一行
+                      「返回 507 字符」——完全看不到内容。用户明确要求能看到。
+                    -->
+                    <div class="detail-head">
+                      {{ tool.detail.items.length }} 个任务{{ tool.detail.truncated ? '（已截断）' : '' }}
+                    </div>
+                    <ul class="detail-tasks">
+                      <li v-for="task in tool.detail.items" :key="task.taskId" class="detail-task">
+                        <div class="t-head">
+                          <span class="t-id">{{ task.taskId }}</span>
+                          <span class="t-mode" :class="task.mode">{{ task.mode }}</span>
+                          <span class="t-state">{{ task.state }}</span>
+                          <span class="t-meta">rev {{ task.revision }} · 剩 {{ task.remaining }}</span>
+                        </div>
+                        <div class="t-subject">{{ task.subject }}</div>
+                        <div v-if="task.accepted.length" class="t-accepted">
+                          已接：{{ task.accepted.join('、') }}
+                        </div>
+                        <div v-if="task.declined.length" class="t-declined">
+                          拒绝：
+                          <span v-for="(d, di) in task.declined" :key="di">
+                            {{ d.agentId }}{{ d.reason ? `（${d.reason}）` : '' }}
+                          </span>
+                        </div>
+                      </li>
+                    </ul>
                   </template>
                   <pre v-else class="detail-text">{{ detailText(tool.detail) }}</pre>
                 </div>
@@ -562,6 +606,33 @@ watch(
 .e-kind { color: #8a94a0; flex: 0 0 auto; }
 .e-name { color: #3c4450; }
 .detail-more { margin-top: 4px; font-size: 10px; color: #8a5a00; }
+
+/* 扫描范围：让"扫了哪些文件"可核对 */
+.detail-scanned { margin: 2px 0 6px; }
+.detail-scanned-label { font-size: 10px; color: #8a94a0; }
+.detail-scanned-list {
+  list-style: none; margin: 2px 0 0; padding: 0 0 0 8px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 10px; color: #6b7684; overflow-wrap: anywhere;
+}
+
+/* 任务板列表 */
+.detail-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.detail-task {
+  padding: 6px 0 6px 8px;
+  border-left: 1px solid rgba(60, 68, 80, 0.1);
+}
+.t-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 10px; }
+.t-id { font-family: ui-monospace, SFMono-Regular, monospace; color: #2f6f9f; }
+.t-mode { font-weight: 600; }
+.t-mode.solo { color: #8a5a00; }
+.t-mode.coop { color: #107a57; }
+.t-mode.compete { color: #b3261e; }
+.t-state { color: #6b7684; }
+.t-meta { color: #8a94a0; font-variant-numeric: tabular-nums; margin-left: auto; }
+.t-subject { color: #3c4450; overflow-wrap: anywhere; }
+.t-accepted { font-size: 10px; color: #107a57; }
+.t-declined { font-size: 10px; color: #8a5a00; overflow-wrap: anywhere; }
 .detail-text {
   margin: 0; font-family: ui-monospace, SFMono-Regular, monospace;
   white-space: pre-wrap; overflow-wrap: anywhere;
