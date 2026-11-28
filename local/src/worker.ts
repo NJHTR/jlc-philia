@@ -155,6 +155,26 @@ export class AgentWorker {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** 心跳轮转游标：避免每次都从同一个会话开始。 */
   private heartbeatCursor = 0;
+  /**
+   * 每个会话"上次唤醒时看到的最大 seq"。
+   *
+   * 〔为什么需要它〕第 61 轮的沉默分析发现：a-code 130 次唤醒里 74 次沉默，
+   * 理由绝大多数是"任务板没变化、revision 未变"。**心跳在空转** ——
+   * 每 15 秒唤醒一次，每次都发现没事做，烧掉一次模型调用。
+   *
+   * 有了这个水位，心跳可以先判断"有没有新东西"，没有就不唤醒。
+   */
+  private readonly beatWatermark = new Map<string, number>();
+  /** 连续无变化了多少次（用于指数退避）。 */
+  private idleBeats = 0;
+  /**
+   * 心跳统计（可观测，供测试与诊断）。
+   *
+   * 〔为什么需要〕`pending` 不能用来判断"这次心跳排了没有"——
+   * 队列里已有未消费的唤醒时，新入队会被**合并**，pending 不变。
+   * 第一版测试就是用 pending 差值判断，结果测不出真实行为。
+   */
+  private readonly beatStats = { dispatched: 0, skipped: 0 };
   /** agent 之间的消息总线；没接则是单机模式（不互相唤醒）。 */
   private peerBus: PeerBus | null = null;
   /** "谁正在处理这条"——装配时要读。 */
@@ -471,12 +491,74 @@ export class AgentWorker {
     }
     if (list.length === 0) return;
 
+    // ★ 变化检测：没有新消息就不唤醒。
+    //
+    // 〔为什么这是对的而不是"偷懒"〕文档 §1.6.2 用的是双过程模型
+    // （压力 + 节律），不是固定节拍空转。心跳的职责是"看看有没有新事"，
+    // 而"什么都没变"这个结论**不需要模型参与**——代码就能判断。
+    //
+    // 〔为什么不能完全不唤醒〕因为 agent 还需要"主动想做事"的机会
+    // （比如 pendingSet 里挂着的东西）。所以：无变化时**降频**而不是停掉——
+    // 用 idleBeats 做指数退避，最慢退到 MAX_IDLE_SKIP 个心跳周期一次。
+    const root = this.options.stateRoot;
+    // 没有状态根就读不到消息——只能退回"全部唤醒"（老行为）
+    const changed: Array<{ conversationId: string }> = [];
+    if (root === undefined) {
+      changed.push(...list);
+    } else {
+      for (const item of list) {
+        try {
+          const { messages } = await readMessages(root, item.conversationId);
+          const last = messages.length === 0 ? 0 : (messages[messages.length - 1]?.seq ?? 0);
+          const seen = this.beatWatermark.get(item.conversationId) ?? 0;
+          if (last > seen) changed.push(item);
+        } catch {
+          // 读不到就当作"有变化"——宁可多唤醒一次，也不要漏掉
+          changed.push(item);
+        }
+      }
+    }
+
+    if (changed.length === 0) {
+      this.idleBeats += 1;
+      /**
+       * 指数退避：第 1 次空闲起跳过，间隔按 1→2→4→8 增长，封顶 8。
+       *
+       * 〔第一版写错了〕我用 `this.idleBeats % skipEvery`，但 skipEvery
+       * 随 idleBeats 一起变，两者永远不整除——于是**永远不会放行**，
+       * agent 会彻底停止巡视 pendingSet。测试抓到了这个。
+       *
+       * 正确写法：把间隔取"上一档"，再用固定模数判断。
+       * 目标是「越来越稀疏，但一定还会来」。
+       */
+      const step = Math.min(2 ** Math.max(0, this.idleBeats - 1), 8);
+      if (this.idleBeats % step !== 0) {
+        this.beatStats.skipped += 1;
+        return;
+      }
+    } else {
+      this.idleBeats = 0;
+    }
+
+    const source = changed.length > 0 ? changed : list;
     const MAX = 3;
-    const sorted = [...list].sort((a, b) => a.conversationId.localeCompare(b.conversationId));
-    this.heartbeatCursor %= sorted.length;
+    const sorted = [...source].sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+    this.heartbeatCursor %= Math.max(1, sorted.length);
     for (let i = 0; i < Math.min(MAX, sorted.length); i += 1) {
       const item = sorted[(this.heartbeatCursor + i) % sorted.length];
       if (item === undefined) continue;
+      // 记下"我已经看过这里了"，下次判断变化用
+      try {
+        const { messages } = await readMessages(
+          root ?? '',
+          item.conversationId,
+        );
+        const last = messages.length === 0 ? 0 : (messages[messages.length - 1]?.seq ?? 0);
+        this.beatWatermark.set(item.conversationId, last);
+      } catch {
+        /* 读不到就跳过记录 */
+      }
+      this.beatStats.dispatched += 1;
       this.notifyWith({
         agentId: this.agentId,
         conversationId: item.conversationId,
@@ -834,12 +916,19 @@ export class AgentWorker {
   }
 
   /** 只读统计，供 `/api/v1/agents` 之类展示。 */
-  snapshot(): WorkerStats & { agentId: string; pending: number; wakeLogSize: number } {
+  snapshot(): WorkerStats & {
+    agentId: string;
+    pending: number;
+    wakeLogSize: number;
+    /** 心跳统计：派发了几次、因无变化跳过了几次。 */
+    beatStats: { dispatched: number; skipped: number };
+  } {
     return {
       agentId: this.agentId,
       ...this.stats,
       pending: this.queue.diagnostics(this.agentId).pendingDepth,
       wakeLogSize: this.log.list({ agentId: this.agentId }).length,
+      beatStats: { ...this.beatStats },
     };
   }
 

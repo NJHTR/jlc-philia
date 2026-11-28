@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 61,
+  "iteration": 62,
   "currentTask": null,
   "completed": [
     "patch",
@@ -52,7 +52,8 @@
     "peer-pause",
     "tool-failure-self",
     "in-flight",
-    "silence-metric"
+    "silence-metric",
+    "heartbeat-idle"
   ],
   "history": [
     {
@@ -860,6 +861,19 @@
       "accept": "silence-stats 12/12 + 全量 774/773 + 真实数据结论 3-6% + 破坏验证 3 条",
       "acceptExit": 0,
       "approach": "区分同时性/时序性沉默；分母用有理由的沉默；关键词启发式并标注局限"
+    },
+    {
+      "n": 62,
+      "task": "heartbeat-idle",
+      "title": "修 PROACTIVE 空转：心跳变化检测 + 指数退避",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第 61 轮沉默分析暴露：a-code 130 次唤醒 74 次沉默，理由多为\"任务板没变化\"，说明心跳在空转烧模型调用。文档 §1.6.2 是双过程模型不是固定节拍，而\"没变化\"这个结论不需要模型。加 beatWatermark 记录每会话看到的最后 seq，心跳前判断 last>seen，无变化则跳过并按 1→2→4→8 退避（封顶8）；没 stateRoot 时退回全部唤醒（读不到就不判断）。实测 12 次心跳从全派发降到 5 派发+8 跳过（降 58%）。★两个自踩坑：①退避公式 skipEvery 随 idleBeats 变导致永远不整除=永不放行，agent 会彻底停止巡视 pendingSet；改成取上一档做固定模数 ②测试用 pending 差值测不出行为——队列有未消费项时新入队被合并，pending 不变，\"派发\"和\"跳过\"看起来一样；改由 worker 暴露 beatStats{dispatched,skipped}。这是第二次栽在\"用间接量推断行为\"上（第42轮同类错误）。",
+      "testsBefore": 774,
+      "testsAfter": 778,
+      "accept": "heartbeat-idle 4/4 + 全量 778/777 + 实测降 58% + 破坏验证 2 条（各单独有效）",
+      "acceptExit": 0,
+      "approach": "beatWatermark 变化检测；指数退避但必放行；beatStats 可观测"
     }
   ],
   "blocked": [],
@@ -867,7 +881,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "修 PROACTIVE 空转（心跳无变化衰减）—— 这是沉默分析暴露的真问题",
+  "next": "复核目标：C 未达成（3-6%）；其余五阶段达成；空转已修",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -971,16 +985,22 @@
       "next": "若要继续，应该改指标：统计\"同一话题多轮里，后轮因看到别人已答而 WATCH 的比例\"，而不是\"一条消息几人回\"。"
     },
     {
-      "what": "PROACTIVE 空转：心跳反复唤醒没事做的 agent",
-      "evidence": "a-code 130 次唤醒里 74 次沉默(57%)，理由绝大多数是\"任务板没变化/revision 未变\"；心跳 15 秒一次。",
-      "decision": "压力公式的 unresolvedPending 没考虑\"已检查且无变化\"，于是心跳一直唤醒。这不是聪明的沉默，是无意义的重复检查。",
-      "next": "给压力公式加\"无变化\"衰减：连续 N 次检查无变化就降低心跳频率，直到有新事件。"
-    },
-    {
       "what": "沉默分析的关键词判定是启发式",
       "evidence": "reasonMentionsOthers 用 10 组正则匹配自由文本，会有误判。",
       "decision": "语义判断要再调模型，成本高且不可复现；关键词可复现可审计但会误判。报告必须标明这点。",
       "next": "若要更准，可给 skippedReason 加结构化枚举（第 42 轮已记该缺口），但那要改模型输出契约。"
+    },
+    {
+      "what": "心跳变化检测只看消息，不看任务板",
+      "evidence": "beatWatermark 只比较消息 seq；任务板 revision 变了但没有新消息时仍会被退避跳过。",
+      "decision": "任务板读取比消息读取贵，每拍都读会抵消优化收益。",
+      "next": "若要覆盖，可把任务板 revision 也纳入水位，但需先测读取成本。"
+    },
+    {
+      "what": "退避上限 8 个周期是按直觉定的",
+      "evidence": "心跳 15 秒 → 最慢 2 分钟一次。没有观测数据支撑这个数字。",
+      "decision": "太激进会漏掉及时巡视，太保守会浪费调用。",
+      "next": "真实使用一段时间后看：有多少次巡视是有意义的（产出非 WATCH）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
