@@ -245,6 +245,12 @@ export class AgentWorker {
           // 这正是第一次没生效的原因。
           return this.options.drivers(conversationId).appendMessages(segments, extra);
         },
+        applyCursorOps: async (ops) => {
+          const conversationId = this.currentConversationId;
+          if (conversationId === '') throw new Error('worker 没有当前会话');
+          // 和 appendMessages 一样必须把 op 转发出去，否则游标动作在包装层被丢掉。
+          return this.options.drivers(conversationId).applyCursorOps(ops);
+        },
         applyTaskOps: async (ops) => {
           if (this.options.boardPath === undefined) {
             // 没配任务板：交给会话驱动（它可能什么都不做）

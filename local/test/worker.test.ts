@@ -73,6 +73,7 @@ function makeWorker(over: {
         for (const text of segments) spoken.push({ conversationId, text });
         return segments.map((_, i) => i + 100);
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({
@@ -224,6 +225,7 @@ test('turn 期间到达的多条消息：合并成一次，不是 N 次', async 
         started += 1;
         return segments.map((_, i) => i + 1);
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),
@@ -269,6 +271,7 @@ test('snapshot 暴露统计，recentWakes 能查到沉默记录', async () => {
         // 不写任何消息 → 决策是 WATCH
         return [];
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),

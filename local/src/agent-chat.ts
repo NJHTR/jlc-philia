@@ -199,6 +199,7 @@ export async function chat(options: ChatOptions): Promise<ChatOutcome> {
       }
       return seqs;
     },
+    applyCursorOps: async () => {},
     async applyTaskOps() {
       // chat 命令不碰任务板；任务板操作留给 agent run
     },
@@ -383,14 +384,47 @@ export async function collectSegments(
   }
 
   // 游标里的待办（如果存在）
+  //
+  // ★ 这里必须给**实质内容**，不能只给 seq 列表。
+  //
+  // 〔为什么〕协作 §5.2 说 pendingSet 支撑"稍后回"：
+  //    t1 忙完 / 下次醒来 → 从 pendingSet 挑一条 → 回复 or 放弃
+  // 要"挑一条"，agent 得知道：谁说的、说了什么、多久以前、之前为什么没回。
+  // 只给 `seq 47, 88` 它无从判断，只能再花一次工具调用去读——
+  // 而"挑哪条"本来可以零成本决定。
   const cursor = await loadCursor(root, conversationId, agentId).catch(() => null);
   if (cursor && cursor.pendingSet.length > 0) {
+    const lines: string[] = [];
+    // 最多列 10 条：再多也不会逐条处理，而全量列会把窗口吃掉。
+    const MAX_PENDING_LINES = 10;
+    const shown = cursor.pendingSet.slice(0, MAX_PENDING_LINES);
+    for (const seq of shown) {
+      const m = messages.find((x) => x.seq === seq);
+      if (m === undefined) {
+        // 消息可能被清理过——如实说，不要假装它还在
+        lines.push(`- seq ${seq}（原文已不可见）`);
+        continue;
+      }
+      const ago = humanAge(m.ts);
+      const flat = (m.text ?? '').replace(/\s+/g, ' ').trim();
+      const excerpt = flat.length > 80 ? `${flat.slice(0, 79)}…` : flat;
+      lines.push(`- seq ${seq} · ${m.actorId} · ${ago}：${excerpt}`);
+    }
+    if (cursor.pendingSet.length > shown.length) {
+      lines.push(`- …另有 ${cursor.pendingSet.length - shown.length} 条`);
+    }
     segments.push({
       id: 'pending',
       kind: 'pending',
       // 待办属于「旁注」档：比工具结果更值钱，但不如历史消息必留
       retention: { kind: 'Optional', priority: 'Commentary' },
-      text: `待处理的消息 seq：${cursor.pendingSet.join(', ')}`,
+      text: [
+        `你有 ${cursor.pendingSet.length} 条还没处理的消息（你之前选择稍后回）：`,
+        ...lines,
+        '',
+        '你可以现在回其中一条（speak 时用 replyToSeq 指回去），也可以继续放着。',
+        '不处理也是合法选择——不需要为了清空而回复。',
+      ].join('\n'),
     });
   }
 
@@ -458,4 +492,23 @@ function renderTaskboard(tasks: readonly TaskAggregate[], agentId: string): stri
   }
   void agentId;
   return lines.join('\n');
+}
+
+/**
+ * 把时间戳变成"多久以前"。
+ *
+ * 〔为什么要人话〕`2026-11-27T16:44:04.109Z` 对判断"该不该现在回"没有帮助。
+ * "3 小时前"才有。
+ */
+export function humanAge(iso: string, now: number = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return '时间未知';
+  const diff = Math.max(0, now - then);
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return '刚刚';
+  if (mins < 60) return `${mins} 分钟前`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天前`;
 }

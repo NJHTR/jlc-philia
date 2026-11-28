@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 38,
+  "iteration": 39,
   "currentTask": null,
   "completed": [
     "patch",
@@ -29,7 +29,8 @@
     "ui-design",
     "process-block",
     "retention",
-    "replyto"
+    "replyto",
+    "pending-set"
   ],
   "history": [
     {
@@ -538,6 +539,19 @@
       "accept": "replyto 7/7 + 全量 481/480 + 真实 API 引用落盘",
       "acceptExit": 0,
       "approach": "三档校验；按动作分批提交；前端定高引用块"
+    },
+    {
+      "n": 39,
+      "task": "pending",
+      "title": "阶段 B：pendingSet 真实实现",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读代码发现 defer()/settle() 早就写好了（还有 saveCursor、幂等、锁），装配也已渲染 pending 段，但只有 cli.ts 手动命令在调，worker 的 turn 流程从不调——「实现了但没接线」，比没实现更隐蔽。接线：TurnDrivers 加 applyCursorOps（不塞进 applyTaskOps，两种介质两种失败语义）；runTurn 拆 cursorOps 在消息与任务板之后提交；worker 转发；factory 逐条落地。装配从「seq 47, 88」改成带来源/内容/多久以前的列表，并明写「不处理也是合法选择」防止软强制。端到端两段都验：defer 后 pendingSet=[93]；下次醒来它准确说出「seq 93 那条还挂着」且没再调工具。破坏验证 4 条全挂。特意写了「时间流逝不会让待办消失」防未来人加超时强回。",
+      "testsBefore": 481,
+      "testsAfter": 498,
+      "accept": "pending 12/12 + turn 39/39 + 全量 498/497 + 真实API两段验证",
+      "acceptExit": 0,
+      "approach": "applyCursorOps 独立驱动；装配给实质内容；明写\"不处理也合法\""
     }
   ],
   "blocked": [],
@@ -545,7 +559,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 B：pendingSet 真实实现（defer 留下、醒来可挑、settle 移除）",
+  "next": "阶段 C：唤醒上下文——让沉默变得理性（提供\"还有谁被叫醒\"\"刚才谁说过话\"）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

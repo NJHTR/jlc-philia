@@ -66,6 +66,7 @@ async function setup(
         spoken.push(...segments);
         return segments.map((_, i) => i + 100);
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({
@@ -146,6 +147,7 @@ test('群聊没点名也会唤醒 agent（由它自己判断）', async () => {
         spoken.push(...segments);
         return segments.map((_, i) => i + 1);
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),

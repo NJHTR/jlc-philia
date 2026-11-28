@@ -19,6 +19,7 @@ import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type Wor
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
 import { appendToMirror, collectSegments, lastSeqOf } from './agent-chat.js';
+import { defer, settle } from './conversation.js';
 import { boardPathOf } from './agent-taskboard.js';
 import type { TurnDrivers } from './turn.js';
 
@@ -101,6 +102,24 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     async applyTaskOps() {
       // 任务板操作：CLI 形态暂不接（需要同时维护 board 路径与权限）。
       // 留着这个空实现，是因为 turn 的驱动接口要求它存在。
+    },
+    async applyCursorOps(ops) {
+      // 游标是**每人私有**的事实，不是团队共享的板——所以这里直接落地。
+      // 一条失败不影响另一条：逐条 apply，各自兜住异常后统一抛。
+      const failures: string[] = [];
+      for (const op of ops) {
+        if (op.type !== 'defer' && op.type !== 'settle') continue;
+        try {
+          if (op.type === 'defer') {
+            await defer(root, conversationId, options.agentId, op.seq);
+          } else {
+            await settle(root, conversationId, options.agentId, op.seq);
+          }
+        } catch (e) {
+          failures.push(`${op.type}(${op.seq}): ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (failures.length > 0) throw new Error(failures.join('; '));
     },
   });
 

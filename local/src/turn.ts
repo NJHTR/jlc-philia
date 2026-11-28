@@ -372,12 +372,12 @@ export function validatePermissions(
 
 // ── outbox 与提交 ───────────────────────────────────
 
-export type OutboxKind = 'message' | 'task';
+export type OutboxKind = 'message' | 'task' | 'cursor';
 export type OutboxStatus = 'PENDING' | 'COMMITTED' | 'FAILED';
 
 export interface OutboxEntry {
   kind: OutboxKind;
-  /** message 时为分配到的 seq；task 时为 taskId。 */
+  /** message 时为分配到的 seq；task 时为 taskId；cursor 时为 seq。 */
   ref: string;
   status: OutboxStatus;
   error?: string;
@@ -423,6 +423,15 @@ export interface TurnDrivers {
     },
   ): Promise<number[]>;
   applyTaskOps(ops: TurnAction[]): Promise<void>;
+  /**
+   * 落地的"稍后回 / 已处理"（协作 §5.2）。
+   *
+   * **为什么必须单独一个驱动而不是塞进 applyTaskOps**：
+   * 任务板与会话游标是两种介质（板是团队共享的 JSON，游标是每人私有的文件）。
+   * 混在一个方法里，驱动实现就得既懂板又懂游标，而且其中一个失败会让
+   * 另一个回滚——但这两件事本来互不相干。
+   */
+  applyCursorOps(ops: TurnAction[]): Promise<void>;
 }
 
 export interface TurnInput {
@@ -482,6 +491,16 @@ export async function runTurn(input: TurnInput): Promise<TurnTrace> {
   const taskOps = input.decision.actions.filter((a) =>
     ['claim', 'release', 'complete', 'decline'].includes(a.type),
   );
+  /**
+   * 游标动作：defer（稍后回）/ settle（已处理）。
+   *
+   * 〔为什么这一轮的改动重要〕在这之前 `defer` 只是被记进 outbox 就算完事，
+   * 游标**完全没变**——agent 说"稍后回"，那条消息就永远丢了。
+   * 这正是"沉默是默认"退化成"必回"的原因之一：它没有留下"我可以晚点回"的凭据。
+   */
+  const cursorOps = input.decision.actions.filter(
+    (a) => a.type === 'defer' || a.type === 'settle',
+  );
 
   const outbox: OutboxEntry[] = [];
 
@@ -529,6 +548,28 @@ export async function runTurn(input: TurnInput): Promise<TurnTrace> {
     } catch (e) {
       outbox.push({
         kind: 'task',
+        ref: 'batch',
+        status: 'FAILED',
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return { ...base, state: 'FAILED', outbox, finishedAt: new Date(now()).toISOString() };
+    }
+  }
+
+  // ④ 最后提交游标（defer / settle）
+  if (cursorOps.length > 0) {
+    try {
+      await input.drivers.applyCursorOps(cursorOps);
+      cursorOps.forEach((op) =>
+        outbox.push({
+          kind: 'cursor',
+          ref: String('seq' in op ? op.seq : ''),
+          status: 'COMMITTED',
+        }),
+      );
+    } catch (e) {
+      outbox.push({
+        kind: 'cursor',
         ref: 'batch',
         status: 'FAILED',
         error: e instanceof Error ? e.message : String(e),

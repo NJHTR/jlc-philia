@@ -93,6 +93,7 @@ async function setup(options: {
       async appendMessages(segments) {
         return segments.map((_, i) => 100 + i);
       },
+      applyCursorOps: async () => {},
       async applyTaskOps() {},
     }),
     permissions: () => ({
@@ -283,6 +284,7 @@ test('★ agent 回复时，工具轨迹写进那条消息的 meta', async () =>
           seen.push(extra);
           return segments.map((_, i) => 100 + i);
         },
+        applyCursorOps: async () => {},
         async applyTaskOps() {},
       }),
       permissions: () => ({ isConversationMember: true, canWriteTasks: false, reachableAgents: [] }),

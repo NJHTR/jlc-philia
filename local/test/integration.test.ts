@@ -125,6 +125,7 @@ test('G1：一条消息让该醒的 agent 醒来，判断后说出话', async ()
           appended.push(...segments);
           return segments.map(() => (seqCounter += 1));
         },
+        applyCursorOps: async () => {},
         async applyTaskOps() {},
       },
       contextWatermark: wake.seq ?? 0,
@@ -180,6 +181,7 @@ test('G1：它决定不说话时，沉默也能被解释', async () => {
         async appendMessages() {
           throw new Error('不该写消息');
         },
+        applyCursorOps: async () => {},
         async applyTaskOps() {
           throw new Error('不该改任务板');
         },
@@ -541,6 +543,7 @@ test('全链路：消息 → 唤醒 → 认领 → 装配 → 决策 → 补丁�
         async appendMessages(segments) {
           return segments.map((_, i) => 2 + i);
         },
+        applyCursorOps: async () => {},
         async applyTaskOps() {},
       },
       contextWatermark: 1,
@@ -592,6 +595,7 @@ test('全链路：非法动作让整条 turn 被拒，零副作用', async () =>
           wroteMessages = true;
           return [1];
         },
+        applyCursorOps: async () => {},
         async applyTaskOps() {
           wroteTasks = true;
         },

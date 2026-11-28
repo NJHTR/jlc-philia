@@ -38,6 +38,7 @@ function drivers(over: { failMessages?: boolean } = {}): TurnDrivers & { message
       messages.push(...segments);
       return segments.map(() => (seq += 1));
     },
+    applyCursorOps: async () => {},
     async applyTaskOps() {},
   };
 }

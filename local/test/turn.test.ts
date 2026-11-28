@@ -43,19 +43,23 @@ function memberPerms(over: Partial<TurnPermissions> = {}): TurnPermissions {
 interface FakeDrivers extends TurnDrivers {
   readonly messageCalls: string[][];
   readonly taskCalls: TurnAction[][];
+  readonly cursorCalls: TurnAction[][];
 }
 
 function fakeDrivers(over: {
   failMessages?: boolean;
   failTasks?: boolean;
+  failCursor?: boolean;
 } = {}): FakeDrivers {
   const messageCalls: string[][] = [];
   const taskCalls: TurnAction[][] = [];
+  const cursorCalls: TurnAction[][] = [];
   let nextSeq = 100;
 
   return {
     messageCalls,
     taskCalls,
+    cursorCalls,
     async appendMessages(segments: string[]) {
       messageCalls.push([...segments]);
       if (over.failMessages) throw new Error('模拟落盘失败');
@@ -64,6 +68,10 @@ function fakeDrivers(over: {
         return nextSeq;
       });
       return out;
+    },
+    async applyCursorOps(ops: TurnAction[]) {
+      cursorCalls.push([...ops]);
+      if (over.failCursor) throw new Error('模拟游标写失败');
     },
     async applyTaskOps(ops: TurnAction[]) {
       taskCalls.push([...ops]);
@@ -324,6 +332,7 @@ test('runTurn：提交顺序必须是先消息后任务板', async () => {
       order.push(`messages:${segments.length}`);
       return segments.map((_, i) => i + 1);
     },
+    applyCursorOps: async () => {},
     async applyTaskOps(ops: TurnAction[]) {
       order.push(`tasks:${ops.length}`);
     },
@@ -476,4 +485,84 @@ test('同轮 claim 只覆盖它自己的任务，别的任务仍需参与资格'
 
   assert.equal(issues.length, 1);
   assert.equal(issues[0]?.code, 'NOT_PARTICIPANT');
+});
+
+// ── 游标动作（defer / settle）────────────────────────
+//
+// 这一组盯的是「defer 真的被交出去」。
+// 改之前 runTurn 只是把它记进 outbox 就算完事，游标完全没变——
+// agent 说"稍后回"，那条消息就永远丢了。
+
+test('★ defer 动作会被交给游标驱动', async () => {
+  const drivers = fakeDrivers();
+  await runTurn({
+    turnId: 't1',
+    agentId: 'a1',
+    conversationId: 'c1',
+    decision: decision([{ type: 'defer', seq: 7 }], '先不回'),
+    permissions: memberPerms(),
+    drivers,
+  });
+  assert.deepEqual(drivers.cursorCalls, [[{ type: 'defer', seq: 7 }]]);
+});
+
+test('★ settle 动作会被交给游标驱动', async () => {
+  const drivers = fakeDrivers();
+  await runTurn({
+    turnId: 't1',
+    agentId: 'a1',
+    conversationId: 'c1',
+    decision: decision([{ type: 'settle', seq: 9 }], '处理完了'),
+    permissions: memberPerms(),
+    drivers,
+  });
+  assert.deepEqual(drivers.cursorCalls, [[{ type: 'settle', seq: 9 }]]);
+});
+
+test('游标动作失败 → turn FAILED（不能静默吞掉）', async () => {
+  const drivers = fakeDrivers({ failCursor: true });
+  const trace = await runTurn({
+    turnId: 't1',
+    agentId: 'a1',
+    conversationId: 'c1',
+    decision: decision([{ type: 'defer', seq: 3 }]),
+    permissions: memberPerms(),
+    drivers,
+  });
+  assert.equal(trace.state, 'FAILED');
+  assert.ok(trace.outbox.some((e) => e.kind === 'cursor' && e.status === 'FAILED'));
+});
+
+test('defer + speak 同时：消息先落盘，游标后更新', async () => {
+  const drivers = fakeDrivers();
+  const trace = await runTurn({
+    turnId: 't1',
+    agentId: 'a1',
+    conversationId: 'c1',
+    decision: decision([
+      { type: 'speak', segments: ['先回这条'], replyToSeq: 2 },
+      { type: 'defer', seq: 5 },
+    ]),
+    permissions: memberPerms(),
+    drivers,
+  });
+  assert.equal(trace.state, 'DONE');
+  assert.equal(drivers.messageCalls.length, 1);
+  assert.deepEqual(drivers.cursorCalls, [[{ type: 'defer', seq: 5 }]]);
+  const kinds = trace.outbox.map((e) => e.kind);
+  assert.ok(kinds.indexOf('message') < kinds.indexOf('cursor'), '先提交消息再动游标');
+});
+
+test('只有 defer 时标签是 WAIT，且不写任何消息', async () => {
+  const drivers = fakeDrivers();
+  const trace = await runTurn({
+    turnId: 't1',
+    agentId: 'a1',
+    conversationId: 'c1',
+    decision: decision([{ type: 'defer', seq: 4 }]),
+    permissions: memberPerms(),
+    drivers,
+  });
+  assert.equal(trace.label, 'WAIT');
+  assert.equal(drivers.messageCalls.length, 0, '稍后回不该产生任何消息');
 });
