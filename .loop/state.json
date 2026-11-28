@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 90,
+  "iteration": 91,
   "currentTask": null,
   "completed": [
     "patch",
@@ -82,7 +82,8 @@
     "why-still-missing",
     "render-design",
     "render-design-evidence",
-    "markdown-r1"
+    "markdown-r1",
+    "code-highlight-r2"
   ],
   "history": [
     {
@@ -1267,6 +1268,19 @@
       "accept": "markdown 51/51 + 全量 925/924 + vue-tsc 0 + vite build + 产物含 md-inline-code/md-link/md-quote/md-code + 破坏验证 10 条命中",
       "acceptExit": 0,
       "approach": "纯函数解析器产 AST（不产 HTML 字符串）；渲染组件用 Vue 插值；安全判断集中在渲染层"
+    },
+    {
+      "n": 91,
+      "task": "code-highlight-r2",
+      "title": "R2：代码块 + 自写正则高亮 + 复制 + 展开",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 docs/render-design.md §14 推进 R2。产出 local/src/code-highlight.ts（400 行产 token）、30→33 条测试、src/components/MarkdownCode.vue（230 行）。★核心决策：产出 token 不产出带 span 的 HTML——因为代码经常含尖括号（JSX、Rust 泛型、HTML 片段），拼 HTML 就得自己转义，一处漏转义就是 XSS，而代码恰恰最容易带尖括号；产 token 后渲染层用 {{ }} 输出，结构上不可能注入。★Rust 单独关掉单引号字符串：fn f<'a>(x: &'a str) 里的 'a 是生命周期不是字符字面量，开着 singleQuote 会让 'a 被当未闭合字符串导致整行错色；LangSpec.singleQuote 就是为此存在，有专门测试钉住。★白名单 16 语言+别名归一（typescript→ts、py→python、rs→rust、yml→yaml、shell→bash），非白名单不着色但内容一字不差。★复制的是原文不含行号（行号 user-select:none 不参与选中），与 EasyCode 的 original Markdown remains the plain-text clipboard representation 同一原则。★剪贴板失败要提示不能静默（假成功比失败更糟）。★把 §8.4 的三条已知限制写成测试钉住（Rust 生命周期、模板字符串 ${} 不单独解析、跨行块注释不整体识别），免得以后被当成 bug 顺手\"修\"掉。★破坏验证三处（白名单失效/去行数截断/Rust 开单引号）恰好对应三条测试挂掉。★日志里我自己记了 expanded 定义了但没用这个欠账，随即补完：highlight 加 noTruncate 选项、MarkdownCode 加展开全部/收起按钮、补 3 条测试。",
+      "testsBefore": 925,
+      "testsAfter": 958,
+      "accept": "code-highlight 33/33 + 全量 958/957 + vue-tsc 0 + vite build 1.12s + 产物含 md-code-expand/md-code-copy/tok-keyword + 破坏验证 3 条命中",
+      "acceptExit": 0,
+      "approach": "产 token 不产 HTML；逐行正则分词；已知限制用测试钉住；展开功能当场补完"
     }
   ],
   "blocked": [],
@@ -1274,7 +1288,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R2：代码块语言高亮 + 复制按钮；或给产物加\"预期类名\"检查",
+  "next": "R3：表格（含对齐）+ 内部引用 file:line 可点击",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1616,6 +1630,18 @@
       "evidence": "第 90 轮漏了 MarkdownInline 的 import：vue-tsc 通过、vite build 通过、单测通过，但产物里没有任何 md-* 类名，运行时渲染成空。",
       "decision": "已补 import 并验证产物。但这类错误没有自动化防线。",
       "next": "考虑加一条构建后检查：断言产物里出现预期的类名集合。"
+    },
+    {
+      "what": "代码高亮未在浏览器实测",
+      "evidence": "33 条单测 + 产物检查通过，但配色（紫/绿/灰/橙）与暖调是否协调、行号对齐需实际看。",
+      "decision": "结构与安全已验证；视觉需人工确认。",
+      "next": "刷新页面看代码块观感，必要时调 token 配色。"
+    },
+    {
+      "what": "高亮性能未打点",
+      "evidence": "§9.4 说高亮预算 4ms，实现里没有测量也没有降级触发。",
+      "decision": "本轮未做。",
+      "next": "R7 做性能预算时一起补。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

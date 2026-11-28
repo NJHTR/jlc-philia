@@ -21,6 +21,7 @@ import type { MdNode } from '../../local/src/markdown-parse.js';
  * **这是一类"构建成功但界面空白"的隐形错误**，靠检查产物才发现。
  */
 import MarkdownInline from './MarkdownInline.vue';
+import MarkdownCode from './MarkdownCode.vue';
 
 const props = defineProps<{
   nodes: MdNode[];
@@ -50,7 +51,12 @@ function level(raw: number): number {
       <MarkdownInline :nodes="node.children" />
     </h3>
 
-    <pre v-else-if="node.t === 'codeBlock'" class="md-code"><code>{{ node.v }}</code></pre>
+    <!--
+      ★ 代码块走专门组件（R2）：语言高亮 + 行号 + 复制。
+      〔为什么不直接 <pre>〕高亮要按 token 输出，行号要独立元素，
+      复制要拿原始文本 —— 三件事都不适合内联在块级渲染里。
+    -->
+    <MarkdownCode v-else-if="node.t === 'codeBlock'" :code="node.v" :lang="node.lang" />
 
     <ul v-else-if="node.t === 'list' && !node.ordered" class="md-list">
       <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" /></li>
@@ -122,16 +128,5 @@ function level(raw: number): number {
   height: 1px;
   background: rgba(60, 68, 80, 0.14);
 }
-.md-code {
-  margin: 0.4em 0 0.6em;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: rgba(38, 46, 54, 0.055);
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 0.92em;
-  line-height: 1.5;
-  /* 不换行：代码缩进语义比塞进宽度更重要（§6.2） */
-  white-space: pre;
-  overflow-x: auto;
-}
+/* 代码块样式已移到 MarkdownCode.vue（R2），这里不再需要 */
 </style>
