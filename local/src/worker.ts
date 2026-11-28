@@ -33,6 +33,7 @@ import { shouldSleep, runSleep, loadLastSleep } from './memory-sleep.js';
 import { collectEpisodes, type Episode } from './memory-extract-run.js';
 import { readMessages } from './message.js';
 import { repeatedDeferToCandidate, type PendingItem } from './memory-decay.js';
+import { collectToolFailures, findFailurePatterns, toolFailureToCandidate } from './tool-failure-self.js';
 import { consolidate } from './memory-consolidate.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
@@ -725,6 +726,34 @@ export class AgentWorker {
             .catch(() => {
               // 通知失败不该影响它自己的发言——已经落盘了
             });
+        }
+      }
+
+      // ★ 工具失败模式 → 自我认知（self 的第二个来源）。
+      //
+      // 〔为什么必须由代码做〕模型抽取只读会话文本，看不到 ExecuteResult.code。
+      // "同一轮里 read_file 连续两次 not_found" 这个信号只在 toolSteps 里。
+      //
+      // 〔为什么放在这里而不是 decide 里〕因为失败要到这一轮跑完才完整；
+      // 中途入账会把"两次失败"记成"一次失败"。
+      if (
+        this.options.stateRoot !== undefined &&
+        this.toolSteps.length > 0
+      ) {
+        const failures = collectToolFailures(this.toolSteps);
+        const patterns = findFailurePatterns(failures);
+        for (const pattern of patterns) {
+          await consolidate({
+            root: this.options.stateRoot,
+            agentId: this.agentId,
+            candidates: [toolFailureToCandidate(pattern)],
+            episodeSeqs: [],
+            inputSetHash: `toolfail:${pattern.name}:${pattern.code}:${wake.seq ?? 0}`,
+            now: Date.now(),
+            promptVersion: 'self-from-toolfail-v1',
+          }).catch(() => {
+            // 入账失败不该影响这一轮的结论——它已经落盘了
+          });
         }
       }
 

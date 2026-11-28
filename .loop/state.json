@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 58,
+  "iteration": 59,
   "currentTask": null,
   "completed": [
     "patch",
@@ -49,7 +49,8 @@
     "memory-judge",
     "active-days",
     "extraction-quality",
-    "peer-pause"
+    "peer-pause",
+    "tool-failure-self"
   ],
   "history": [
     {
@@ -818,6 +819,19 @@
       "accept": "peers-pause 4/4 + 全量 736/735 + 真实端点实测 + 破坏验证 2 条",
       "acceptExit": 0,
       "approach": "暴露端点 + 界面应急开关；修双实例死锁"
+    },
+    {
+      "n": 59,
+      "task": "tool-failure-self",
+      "title": "self 的第二个来源：工具失败模式",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第 53 轮 self/ 只有\"反复搁置\"一个来源，覆盖不到工具层面的失误（路径写错、参数不对），而那些信号模型抽取看不见（只读会话文本，看不到 ExecuteResult.code）。新增 tool-failure-self.ts：collectToolFailures/findFailurePatterns/toolFailureToCandidate，接进 worker.runOne 一轮结束后检测入账。四个设计：①单次失败不算模式（阈值2，避免索引噪声化）②★transient 不算我的失误（环境问题，记成自我认知会对噪声过拟合）③★参数只留 key 不留 value（参数含路径/内容/密钥，自我认知要的是\"哪类调用出错\"不是\"传了什么\"）④同工具不同失败码分开计数（not_found+invalid 混一起会产出既不能指导行为也不能证伪的模糊断言）。fix 按失败码给不同建议，output_invalid 指向\"上报\"而非重试（文档 §2.2）。破坏验证 4 条。",
+      "testsBefore": 736,
+      "testsAfter": 752,
+      "accept": "tool-failure-self 16/16 + 全量 752/751 + 破坏验证 4 条",
+      "acceptExit": 0,
+      "approach": "检测器从 toolSteps 读信号；四道过滤；按失败码给处置建议"
     }
   ],
   "blocked": [],
@@ -825,7 +839,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "整轮目标复核：六阶段已全部完成，需对照原始需求评估是否还有遗留",
+  "next": "复核目标：六阶段已全部完成；C 的行为目标仍未达成（全员仍抢答）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -899,12 +913,6 @@
       "next": "给 sleep 检查加最小间隔（比如 5 分钟一次）。"
     },
     {
-      "what": "self 只有\"反复搁置\"一个代码来源",
-      "evidence": "其他自我认知（如\"改文件后忘记跑测试\"）仍需模型从文本看出，而模型看不到工具调用序列。",
-      "decision": "工具调用序列里的失败模式是个独立信号源，但目前没有产出 self 候选的代码。",
-      "next": "从 toolSteps 里识别重复失败模式（同一工具连续失败），转成 self 候选。"
-    },
-    {
       "what": "否决后不能反悔（EXPIRED 是终态）",
       "evidence": "人点错\"这条不对\"后无法恢复；需要\"EXPIRED → CANDIDATE\"的迁移。",
       "decision": "文档没给这条边。加它等于改状态机，得先想清楚是否值得。",
@@ -927,6 +935,18 @@
       "evidence": "publish 直接返回 PAUSED，不记录被阻断多少次。",
       "decision": "人不知道自己错过了什么；若暂停很久，恢复后也不知道发生了什么。",
       "next": "给 PeerBus 加 skippedCount，界面显示\"暂停期间跳过了 N 次传播\"。"
+    },
+    {
+      "what": "失败模式阈值为 2，未经验证",
+      "evidence": "阈值按直觉定，没有观察数据支撑\"2 次\"是合适的敏感度。",
+      "decision": "太敏感会产出噪音记忆，太迟钝会漏掉真实模式。",
+      "next": "真实使用一段时间后统计：产出的 self 记忆里有多少是\"确实该记的\"。"
+    },
+    {
+      "what": "stopRule 只是写进记忆，没有强制",
+      "evidence": "agent 第三次失败时不会被真的拦住；文档说\"重试没有意义\"但代码里没有刹车。",
+      "decision": "当前是\"建议\"不是\"约束\"。记忆能影响判断，但不改变内核行为。",
+      "next": "若要强制，应在 tool-loop 里读记忆的 stopRule——但那是\"用记忆改内核\"，需谨慎设计。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
