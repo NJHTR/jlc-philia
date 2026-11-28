@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 46,
+  "iteration": 47,
   "currentTask": null,
   "completed": [
     "patch",
@@ -37,7 +37,8 @@
     "peer-conversation",
     "memory-ledger",
     "memory-extract",
-    "memory-consolidate"
+    "memory-consolidate",
+    "memory-decay"
   ],
   "history": [
     {
@@ -650,6 +651,19 @@
       "accept": "memory-consolidate 15/15 + ledger 20/20 + 全量 589/588 + 端到端 prompt 含记忆",
       "acceptExit": 0,
       "approach": "修正强度语义；复现晋升解死锁；保守冲突判据；装配直查账本"
+    },
+    {
+      "n": 47,
+      "task": "memory-decay",
+      "title": "阶段 E4：遗忘 SHY + EPISODIC 删除闸门 + 睡眠整理待办",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "发现文档内部矛盾：§1.6.6 说\"每次被检索 strength+=0.2\"，§1.6.5 末说那是错的。按后者实现（显式自我纠正且有理由），并用测试钉住选择。新增 memory-decay.ts：SHY 分层衰减（λ EPISODIC 0.30 最快）、归档 0.10、90 天物理删除、EPISODIC 三道闸门（ACTIVE语义引用/有excerpt/7天冷却）、待办三类整理（转认知/丢弃/留下）。★最有价值的发现：闸门②的判据 /[:：]/.test(evidence) 结构上恒真——记忆 key 本身带冒号，任何引用都能过，等于闸门从未生效；第一次测试也没抓到因为我写错了测试文本。改成 hasExcerpt() 检查冒号后有实质内容。教训：一个恒真的守卫比没有守卫更危险。",
+      "testsBefore": 589,
+      "testsAfter": 609,
+      "accept": "memory-decay 20/20 + 全量 609/608 + 破坏验证 4 条",
+      "acceptExit": 0,
+      "approach": "SHY 分层 lambda；三道闸门；hasExcerpt 判据；待办三类整理不含强制回复"
     }
   ],
   "blocked": [],
@@ -657,7 +671,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 E4：SHY 衰减 + EPISODIC 删除闸门 + 睡眠整理 pendingSet；或先补抽取接线",
+  "next": "扩展游标结构（pendingSet 条目化）以补齐 E4 与 B 的缺口；或接线睡眠维护入口",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -735,6 +749,18 @@
       "evidence": "ConflictRecord 进了 sleep/<id>.json，但没进上下文、也没通知人。",
       "decision": "文档 §1.6.5 要求「醒来后主动问：我原先记的是 X，昨天看到的是 Y，哪个对？」未实现。",
       "next": "把未决冲突放进装配（作为 pending 类段），让 agent 自己提问。"
+    },
+    {
+      "what": "待处理集缺 deferCount / lastReason（E4 与 B 的真实缺口）",
+      "evidence": "pendingSet 是 number[]（E2 定义），而 triagePending 需要 deferCount 与 lastReason 才能判\"反复搁置\"。",
+      "decision": "E4 的函数写好了但没有数据来源。这是阶段之间留下的结构缺口，不是实现遗漏。",
+      "next": "扩展游标结构：pendingSet 从 number[] 改为条目数组（含 since/deferCount/lastReason），并保证向后兼容旧游标。"
+    },
+    {
+      "what": "睡眠维护没有入口（只算不写）",
+      "evidence": "planSleepMaintenance 产出计划但没有任何调度器调用；归档/删除不落盘。",
+      "decision": "刻意分开以便测试，但现在需要接线。且\"睡眠\"这个动作本身还不存在（只有心跳）。",
+      "next": "加 applyMaintenance() 落盘 + 触发时机（心跳里按压力/节律判定是否入睡）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
