@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 83,
+  "iteration": 84,
   "currentTask": null,
   "completed": [
     "patch",
@@ -75,7 +75,8 @@
     "composer-split",
     "squircle-v4",
     "squircle-fix",
-    "composer-apple-metrics"
+    "composer-apple-metrics",
+    "keep-text-button"
   ],
   "history": [
     {
@@ -1169,6 +1170,19 @@
       "accept": "vite build 1.03s + vue-tsc 0 + 全量 861/860 + 验证脚本确认 26/26 对称与 y=113 同轴",
       "acceptExit": 0,
       "approach": "联合计算两层 padding 保证光学对称；去掉 margin-bottom 修正同轴；8pt 网格"
+    },
+    {
+      "n": 84,
+      "task": "keep-text-button",
+      "title": "发送按钮维持文字（否决换 Apple 图标）",
+      "outcome": "PASS",
+      "strategy": "DECIDE",
+      "note": "用户问能否获取 Apple 图标，我核实后说明取不到且不该取：SF Symbols 是 macOS .dmg 应用（需 Sonoma+），Windows 环境取不到；授权上它是专有资源、绑定 Apple 平台应用设计，网页里用其 SVG 复制品超出许可。但如实标注不确定度——HIG 页面是 JS 渲染抓不到条款正文，开发者协议全文也没直接提到这一项，所以只说\"行业共识是不该做\"而非\"一定违法\"。用户决定维持文字。本轮不改代码，价值在于记录这个决定与理由：iMessage 圆形+箭头最像但失去文字标签且改变表单结构；微信/Slack 用文字，中文产品熟悉。同时复核第 83 轮已把文字按钮调到 Apple 度量（高30=工具盒、字号11、圆角15=真胶囊、无margin-bottom与工具行同轴）。留了一条\"将来自建箭头\"的路径：arrow-up 几何是公共的，项目已有 8 个手写 SVG path，加第 9 个不引入依赖。",
+      "testsBefore": 861,
+      "testsAfter": 861,
+      "accept": "无代码改动；全量 861/860 仍全绿",
+      "acceptExit": 0,
+      "approach": "核实授权边界；记录产品决定；给出可替代的自建路径"
     }
   ],
   "blocked": [],
@@ -1176,7 +1190,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "发送按钮是否换成箭头图标；或把 squircle 接到气泡与输入框",
+  "next": "面板外层透明度（.48 可能太透，用户截图里壁纸全透出）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1436,16 +1450,16 @@
       "next": "圆角确认无误后，再把 .48 提到 .62~.7 并考虑用父容器承载 drop-shadow。"
     },
     {
-      "what": "发送按钮是文字不是 Apple 的圆形箭头图标",
-      "evidence": "当前按钮显示\"发送\"两字；iMessage 用 ↑ 圆钮，微信用文字。",
-      "decision": "换图标是产品决定，需先确认。",
-      "next": "若要换，改成 30x30 圆形 + 箭头 svg，去掉文字。"
-    },
-    {
       "what": "工具按钮触控目标不到 44x44",
       "evidence": "盒子 30x30（视觉值）；Apple 建议点击面 >=44。",
       "decision": "桌面端为主，暂不做；严格达标需透明 padding 撑到 44 而图标仍 18。",
       "next": "若要移动端适配，再撑点击面。"
+    },
+    {
+      "what": "发送按钮用文字，不用图标",
+      "evidence": "用户明确选择「维持文字吧」。当前按钮高30/字号11/圆角15，已符合 Apple 度量。",
+      "decision": "圆形箭头更省空间但牺牲可读性；中文产品普遍用文字。这是产品决定，不待办。",
+      "next": "若将来要图标，按 log/084 的方案自绘 arrow-up（公共几何，不引入依赖）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
