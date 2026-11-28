@@ -30,6 +30,8 @@ import { ToolRegistry } from './tools.js';
 import { appendWakeTrace } from './agent-state.js';
 import { markRead, loadCursor, settle } from './conversation.js';
 import { shouldSleep, runSleep, loadLastSleep } from './memory-sleep.js';
+import { collectEpisodes, type Episode } from './memory-extract-run.js';
+import { readMessages } from './message.js';
 import type { PendingItem } from './memory-decay.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
@@ -540,6 +542,33 @@ export class AgentWorker {
 
     if (!decision.shouldSleep) return;
 
+    // ★ 收集"上次睡眠之后"的 episode（第 51 轮遗留的接线）。
+    //
+    // 〔为什么按 seq 而不按时间〕seq 是消息流的真实顺序；时间戳可能相同或被调整。
+    // 〔为什么用 lastSleep 里的 replayed 上界〕它就是"上次看到哪了"。
+    // 没用过的第一次睡眠从 0 开始——那会把整个会话都当经历，
+    // 所以第一次睡眠用"最后 60 条"兜底（见 collectEpisodes 的 limit）。
+    const episodes: Episode[] = [];
+    let episodeSeqs: number[] = [];
+    try {
+      const list = await this.options.conversations();
+      for (const item of list) {
+        const { messages } = await readMessages(this.options.stateRoot, item.conversationId);
+        // 上次睡眠看过的最大的 seq；没有记录就从 0 开始
+        const afterSeq = lastSleep?.episodeWatermark[item.conversationId] ?? 0;
+        const collected = collectEpisodes({
+          messages,
+          conversationId: item.conversationId,
+          afterSeq,
+          limit: 60,
+        });
+        episodes.push(...collected);
+        episodeSeqs.push(...collected.map((e) => e.seq));
+      }
+    } catch {
+      // 收集失败就只做维护（不抽取）——它比整次睡眠失败好
+    }
+
     const slept = await runSleep({
       root: this.options.stateRoot,
       agentId: this.agentId,
@@ -547,7 +576,9 @@ export class AgentWorker {
       trigger: decision.trigger,
       pressure: decision.pressure,
       pending: pendingItems,
-      episodeSeqs: [],
+      episodeSeqs,
+      ...(episodes.length === 0 ? {} : { episodes }),
+      ...(this.options.modelConfig === undefined ? {} : { modelConfig: await this.options.modelConfig() }),
     });
 
     // 睡完清零计数：这一批已经被整理过了

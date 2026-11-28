@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 51,
+  "iteration": 52,
   "currentTask": null,
   "completed": [
     "patch",
@@ -42,7 +42,8 @@
     "pending-entry",
     "memory-sleep",
     "sleep-scheduling",
-    "extraction-wiring"
+    "extraction-wiring",
+    "extraction-production"
   ],
   "history": [
     {
@@ -720,6 +721,19 @@
       "accept": "memory-extract-run 23/23 + 全量 673/672 + 真模型实测 2 条候选合规 + 破坏验证 3 条",
       "acceptExit": 0,
       "approach": "提示注入防护；审查统一走 admit；hash 由代码补；失败退化空集"
+    },
+    {
+      "n": 52,
+      "task": "extraction-production",
+      "title": "把抽取接进生产路径，记忆链路闭环",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "补上轮缺口（runSleep 支持抽取但 worker 没传参数）。新增 collectEpisodes（三条过滤：system/空/短于8字）与 messageHashOf（内容身份，不用 seq）。★水位：第一版写 afterSeq:0，每次睡眠会重抽整个历史——花钱、重复产出、语义丢失；改为从 lastSleep.episodeWatermark 取，SleepProgressRecord 加该字段。★端到端真模型验证四点：生产路径走到抽取、watermark={\"c1\":2}、候选进账本、可进提示ACTIVE=0（硬规则①）。破坏验证 5 条。",
+      "testsBefore": 673,
+      "testsAfter": 686,
+      "accept": "episode-collect 13/13 + 全量 686/685 + 端到端真模型四点验证 + 破坏验证 5 条",
+      "acceptExit": 0,
+      "approach": "collectEpisodes + 水位；内容 hash 零依赖；端到端验证"
     }
   ],
   "blocked": [],
@@ -727,7 +741,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把抽取接进生产路径（心跳收集 episodes）；或接 promoteToSelf → self 候选",
+  "next": "promoteToSelf → self 候选接线；或做 20 次抽取质量统计",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -813,16 +827,16 @@
       "next": "给 sleep 检查加最小间隔（比如 5 分钟一次）。"
     },
     {
-      "what": "生产路径上还不会抽取（心跳没传 episodes/modelConfig）",
-      "evidence": "runSleep 支持抽取，但 worker.maybeSleep() 调用时没传这两个参数。",
-      "decision": "抽取能力已就位且有测试，但生产路径走不到。属于接线缺口。",
-      "next": "从消息流收集\"上次睡眠之后的\"消息转成 Episode[]，连同 modelConfig 传给 runSleep。"
-    },
-    {
       "what": "模型抽取质量只测了 1 次",
       "evidence": "用 3 条 episode 跑真模型一次，产出 2 条合规候选。",
       "decision": "文档要求概率性行为跑 ≥20 次。本轮只做冒烟，不能据此断言\"抽取稳定\"。",
       "next": "跑 20 次不同 episode 组合，统计通过率与常见拒绝码。"
+    },
+    {
+      "what": "promoteToSelf 未接进抽取",
+      "evidence": "applyMaintenance 产出\"反复搁置该转自我认知\"，但没有代码把它变成 self 候选。",
+      "decision": "self/ 目录目前只能由模型抽取产生，而\"反复搁置\"这个信号模型看不到。",
+      "next": "把 promoteToSelf 转成带 shield 五段的 self 候选，走 consolidate 入账。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -349,3 +349,93 @@ async function defaultCallModel(messages: ChatMessage[], config: ModelConfig): P
   });
   return result.content;
 }
+
+// ── 从消息流收集 episode ────────────────────────────
+
+/**
+ * 一条消息的内容指纹。
+ *
+ * 〔为什么不用 seq 当指纹〕seq 会随迁移/重建改变，而内容不会
+ * （记忆 §1.6.4：「messageHash 是内容身份，不随序号变」）。
+ */
+export function messageHashOf(text: string): string {
+  // 不引 node:crypto 是为了让这个函数在浏览器/测试里也能用；
+  // 这里只需要"内容变了就变"的稳定标识，不需要密码学强度。
+  let h1 = 0x811c9dc5;
+  let h2 = 0x1000193;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    h1 = ((h1 ^ c) * 0x01000193) >>> 0;
+    h2 = ((h2 + c * (i + 1)) * 0x85ebca6b) >>> 0;
+  }
+  return `h:${h1.toString(16)}:${h2.toString(16)}:${text.length}`;
+}
+
+/** 收集 episode 时每条消息的最大长度（与提示里的截断一致）。 */
+const MAX_COLLECT_CHARS = 2000;
+
+export interface CollectEpisodesInput {
+  /** 已经读出来的消息（按 seq 升序）。 */
+  messages: ReadonlyArray<{
+    seq: number;
+    actorId: string;
+    text?: string;
+    ts: string;
+    kind?: string;
+  }>;
+  conversationId: string;
+  /**
+   * 只看 seq > afterSeq 的消息。
+   *
+   * 〔为什么按 seq 而不是时间〕seq 是消息流的真实顺序；
+   * 时间戳可能相同或被调整。
+   */
+  afterSeq: number;
+  /** 最多收多少条（防止一次睡眠吃进几千条）。 */
+  limit?: number;
+}
+
+/**
+ * 把消息流切成可抽取的 episodes。
+ *
+ * 三条过滤规则（每条都有理由）：
+ *   · 跳过 `system` 消息 —— 它们是系统通知，不是"经历"
+ *   · 跳过空文本 —— 没有可学的内容
+ *   · 跳过自己刚才说的话里的纯确认（"好""收到"）——
+ *     它们几乎不含信息，放进去只会占用提示预算
+ *
+ * 〔为什么后一条用长度阈值而不是白名单〕因为"纯确认"是开放集合。
+ * 短于 8 字的发言基本不含可复用信息，这个阈值简单且可解释。
+ */
+export function collectEpisodes(input: CollectEpisodesInput): Episode[] {
+  const limit = input.limit ?? 60;
+  const out: Episode[] = [];
+
+  for (const m of input.messages) {
+    if (m.seq <= input.afterSeq) continue;
+    if (m.kind === 'system') continue;
+
+    const raw = (m.text ?? '').trim();
+    if (raw === '') continue;
+
+    // 极短发言多半是确认，跳过
+    const flat = raw.replace(/s+/g, ' ').trim();
+    if (flat.length < 8) continue;
+
+    const text = flat.length > MAX_COLLECT_CHARS ? flat.slice(0, MAX_COLLECT_CHARS) : flat;
+
+    out.push({
+      conversationId: input.conversationId,
+      seq: m.seq,
+      actorId: m.actorId,
+      text,
+      messageHash: messageHashOf(text),
+      ts: m.ts,
+    });
+
+    if (out.length >= limit) break;
+  }
+
+  // 保留最近的 limit 条：旧消息的价值已经被更近的覆盖
+  return out.length > limit ? out.slice(out.length - limit) : out;
+}

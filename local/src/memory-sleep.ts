@@ -170,6 +170,13 @@ export interface SleepProgressRecord {
     extracted: string[];
     forgotten: string[];
   };
+  /**
+   * 已经抽取到哪条消息（每个会话一个水位）。
+   *
+   * 〔为什么需要〕下一次睡眠要只抽"上次之后"的消息。
+   * 没有水位就只能重复抽整个历史——花钱、重复产出、语义也丢了。
+   */
+  episodeWatermark: Record<string, number>;
   checkpoints: SleepCheckpoint[];
   /** 幂等键前缀：`${sleepId}:${sourceHash}`。 */
   idempotencyKeys: string[];
@@ -401,6 +408,7 @@ export async function runSleep(input: SleepRunInput): Promise<SleepRunResult> {
       extracted: [],
       forgotten: [],
     },
+    episodeWatermark: {},
     checkpoints: [],
     idempotencyKeys: [],
     conflicts: 0,
@@ -463,6 +471,12 @@ export async function runSleep(input: SleepRunInput): Promise<SleepRunResult> {
     committed: applied.archived,
     cursor: null,
   });
+  // 记录水位：这次看到哪条就记到哪条
+  for (const e of input.episodes ?? []) {
+    const prev = record.episodeWatermark[e.conversationId] ?? 0;
+    if (e.seq > prev) record.episodeWatermark[e.conversationId] = e.seq;
+  }
+
   record.stage = 'WAKE';
 
   record.stage = 'DONE';
