@@ -81,6 +81,24 @@ export interface MemoryEntry {
   provenance: MemoryProvenance;
   /** 证据：用户原话 / 具体 seq / 任务号。 */
   evidence: string;
+  /**
+   * 证据内容的指纹集合（用于判定"同源"）。
+   *
+   * 〔为什么需要它与 evidence 并存〕`evidence` 是给人看的摘要；
+   * 判定"这是不是同一批证据"需要机器可比的**内容身份集合**。
+   * 用摘要比较会被措辞影响——同一份证据换个说法就成了"新的"。
+   *
+   * 〔为什么是数组而不是单个字符串〕集合语义，且可稳定比较。
+   */
+  evidenceKeys?: string[];
+  /**
+   * 独立复现次数（不含首次抽取）。
+   *
+   * 〔为什么不从 evidence 条目数推〕投递进来的接受若与原证据同源，
+   * **不能算复现**。用条目数会把它算进去，于是 N=3 退化成
+   * "三个同源附和"——那正是知识污染。
+   */
+  reproductionCount?: number;
   /** 被哪条取代（SUPERSEDED 时非空）。 */
   supersedesId: string | null;
   /** 到期时间；CANDIDATE 默认 +14 天。 */
@@ -240,6 +258,13 @@ export interface AddMemoryInput {
   status?: MemoryStatus;
   confidence?: number;
   expiresAt?: string | null;
+  /**
+   * 初始证据的内容指纹集合（同源判定用，§5.4）。
+   *
+   * 〔为什么必须能传入〕记忆诞生时就要记下"它基于哪几份证据"。
+   * 否则后来有人拿着**同一批证据**来"确认"，系统会把它当成新观察。
+   */
+  evidenceKeys?: string[];
 }
 
 export async function addMemory(
@@ -265,6 +290,11 @@ export async function addMemory(
     confidence: input.confidence ?? (status === 'CANDIDATE' ? 0.3 : 0.8),
     provenance: input.provenance,
     evidence: input.evidence,
+    // 〔为什么要在这里落 evidenceKeys〕同源判定（§5.4）比较的就是它。
+    // 若不记录初始证据集合，第一次"投递"就会被误判成独立观察——
+    // 那是把知识污染从后门放进来。
+    ...(input.evidenceKeys === undefined ? {} : { evidenceKeys: [...input.evidenceKeys] }),
+    reproductionCount: 0,
     supersedesId: null,
     expiresAt: input.expiresAt === undefined ? ttl : input.expiresAt,
     importance: input.importance,
@@ -299,9 +329,17 @@ export async function confirmMemory(
   root: string,
   agentId: string,
   key: string,
-  options: { by: string; confidence?: number; now?: number } = { by: 'human' },
+  options: { by: string; confidence?: number; now?: number; evidenceKeys?: string[] } = {
+    by: 'human',
+  },
 ): Promise<MemoryEntry> {
   const now = options.now ?? Date.now();
+  const by = options.by ?? 'human';
+  // 〔为什么用前缀判断而不是枚举〕by 是自由字符串（人可以是任意 id），
+  // 而 agent 的 id 在不同部署里形态不同。约定 "agent:<id>" 前缀最简且可读。
+  // 依据：docs/memory-share-design.md §5.3。
+  const isAgent = by.startsWith('agent:');
+
   let updated: MemoryEntry | undefined;
 
   await mutate(root, agentId, (ledger) => {
@@ -315,12 +353,58 @@ export async function confirmMemory(
         `只有 CANDIDATE 能被确认，${key} 当前是 ${entry.status}`,
       );
     }
+
+    if (isAgent) {
+      // ★ agent 的同意：只计复现，不给 ACTIVE。
+      //
+      // 依据（docs/memory-share-design.md §5.3）：
+      //   · 记忆 §1.6.5 路径①的名字就是「人类确认」；
+      //   · §1.6.5「confidence 只来自确认与结果」——agent 的同意
+      //     既不是人的确认，也不是"结果"，它是**另一个样本**；
+      //   · 协作 §18.2「知识污染」：A 猜的 → B 信了 → C 引用 → 变成事实。
+      const incoming = options.evidenceKeys ?? [];
+      const existing = new Set(entry.evidenceKeys ?? []);
+      const fresh = incoming.filter((k) => !existing.has(k));
+
+      if (fresh.length === 0) {
+        // 同源附和：证据没有任何新东西 —— 不计复现。
+        // 〔为什么要留痕〕说明"它看过并同意"是有信息量的；
+        // 但"看同一批证据"不等于"独立观察到"。§5.4。
+        entry.evidence = appendEvidence(
+          entry.evidence,
+          `${by} 同源附和（证据与已有重复，不计复现）`,
+        );
+        entry.provenance = { ...entry.provenance, at: new Date(now).toISOString() };
+        updated = entry;
+        return;
+      }
+
+      entry.evidenceKeys = [...existing, ...fresh];
+      entry.reproductionCount = (entry.reproductionCount ?? 0) + 1;
+      entry.evidence = appendEvidence(
+        entry.evidence,
+        `${by} 独立复现 #${entry.reproductionCount}（新增证据 ${fresh.length} 条）`,
+      );
+      // confidence 不动 —— 依据 §1.6.5「只来自确认与结果」
+      entry.provenance = { ...entry.provenance, at: new Date(now).toISOString() };
+
+      if (entry.reproductionCount >= REPRODUCTION_THRESHOLD) {
+        entry.status = 'ACTIVE';
+        // 复现出来的置信度低于人类确认——它是统计证据，不是断言
+        entry.confidence = Math.max(entry.confidence, 0.7);
+        entry.expiresAt = null;
+      }
+      updated = entry;
+      return;
+    }
+
+    // ── 人确认：直接 ACTIVE（记忆 §1.6.5 路径①）────────
     entry.status = 'ACTIVE';
     entry.confidence = options.confidence ?? 0.8;
     entry.expiresAt = null;
     entry.provenance = {
       ...entry.provenance,
-      via: options.by === 'human' ? 'USER_CONFIRMED' : entry.provenance.via,
+      via: 'USER_CONFIRMED',
       at: new Date(now).toISOString(),
       confidence: entry.confidence,
     };
@@ -329,6 +413,12 @@ export async function confirmMemory(
 
   if (updated === undefined) throw new MemoryError('INVALID_ENTRY', `找不到记忆：${key}`);
   return updated;
+}
+
+/** 追加一条证据，用固定分隔符（与既有格式一致）。 */
+function appendEvidence(existing: string, addition: string): string {
+  if (existing.trim() === '') return addition;
+  return `${existing} | ${addition}`;
 }
 
 // ── 晋升路径（解决"候选永不进提示"的死锁）────────────
