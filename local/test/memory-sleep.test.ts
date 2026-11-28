@@ -253,7 +253,9 @@ test('★ 反复搁置的待办被识别为"转自我认知"', async () => {
     });
     assert.equal(applied.promoteToSelf.length, 1);
     assert.equal(applied.promoteToSelf[0]?.seq, 7);
-    assert.equal(applied.promoteToSelf[0]?.reason, '缺要件');
+    // promoteToSelf 现在带完整 item（转 self 候选要 deferCount 与 since）
+    assert.equal(applied.promoteToSelf[0]?.lastReason, '缺要件');
+    assert.equal(applied.promoteToSelf[0]?.deferCount, 3);
   } finally {
     await cleanup();
   }

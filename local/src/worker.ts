@@ -32,7 +32,8 @@ import { markRead, loadCursor, settle } from './conversation.js';
 import { shouldSleep, runSleep, loadLastSleep } from './memory-sleep.js';
 import { collectEpisodes, type Episode } from './memory-extract-run.js';
 import { readMessages } from './message.js';
-import type { PendingItem } from './memory-decay.js';
+import { repeatedDeferToCandidate, type PendingItem } from './memory-decay.js';
+import { consolidate } from './memory-consolidate.js';
 import { toStepView } from './agent-activity.js';
 import type { Broadcaster } from './broadcast.js';
 import type { PeerBus } from './peer-bus.js';
@@ -591,6 +592,29 @@ export class AgentWorker {
     // "这类事我不接"）。**处理完就该销账，否则待办会永远不清。**
     //
     // 〔为什么"留下"的不清〕它们还需要在下次醒来时被看到。
+    // ★ 把"反复搁置"转成自我认知（协作 §9.1）。
+    //
+    // 〔为什么必须由代码做〕模型抽取看不见 `deferCount`——它只读会话文本。
+    // 而"搁置了三次"这个信号恰恰只在游标里。指望模型发现它是不可能的。
+    //
+    // 〔为什么放在维护之后〕因为 `promoteToSelf` 是维护阶段算出来的；
+    // 顺序反过来就没有输入。
+    const promoted = slept.applied?.promoteToSelf ?? [];
+    for (const item of promoted) {
+      const candidate = repeatedDeferToCandidate(item);
+      await consolidate({
+        root: this.options.stateRoot,
+        agentId: this.agentId,
+        candidates: [candidate],
+        episodeSeqs: [item.seq],
+        inputSetHash: `pending:${item.conversationId}#${item.seq}`,
+        now: Date.now(),
+        promptVersion: 'self-from-defer-v1',
+      }).catch(() => {
+        // 入账失败不阻塞销账——否则待办会一直堆着
+      });
+    }
+
     const dispose = slept.applied?.pendingTriaged ?? [];
     const toRemove = dispose.filter((x) => x.disposition !== 'KEEP');
     for (const item of toRemove) {

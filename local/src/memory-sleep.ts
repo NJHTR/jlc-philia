@@ -222,7 +222,15 @@ export interface MaintenanceApplied {
   deleted: string[];
   pendingTriaged: PendingTriage[];
   /** 待办里需要转成自我认知的（含可证伪 shield 的输入）。 */
-  promoteToSelf: Array<{ seq: number; reason: string }>;
+  /**
+   * 反复搁置、该转成自我认知的待办。
+   *
+   * 〔为什么带完整 item 而不是只带 seq + reason〕转成 self 候选要填
+   * failure shield 五段（symptom/cause/fix/verification/stopRule），
+   * 而那段需要 deferCount / since / conversationId。
+   * 只传 seq 和 reason 会逼调用方再去查一遍——等于把同一份数据搬两次。
+   */
+  promoteToSelf: PendingItem[];
   index: IndexCheck;
   advice?: string;
 }
@@ -305,10 +313,8 @@ export async function applyMaintenance(input: {
   const pendingTriaged = triagePending(input.pending, { now });
   const promoteToSelf = pendingTriaged
     .filter((t) => t.disposition === 'PROMOTE_TO_SELF')
-    .map((t) => {
-      const item = input.pending.find((p) => p.seq === t.seq);
-      return { seq: t.seq, reason: item?.lastReason ?? '' };
-    });
+    .map((t) => input.pending.find((p) => p.seq === t.seq))
+    .filter((p): p is PendingItem => p !== undefined);
 
   // ④ 落盘
   const dir = agentPaths(root, agentId).memory;

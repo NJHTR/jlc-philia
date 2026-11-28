@@ -333,6 +333,80 @@ export function repeatedDeferToShield(item: PendingItem): {
   };
 }
 
+/**
+ * 把"反复搁置"转成一条 `self` 候选。
+ *
+ * ── 为什么这条规则必须存在 ──────────────────────────
+ *
+ * 协作 §9.1：「反复搁置的变成自我认知」。
+ * 但这句话只说了"要变"，没说"变成什么形状"。
+ *
+ * 模型抽取看不见这个信号——它只看会话文本，看不到 `deferCount`。
+ * 所以这条必须由**代码**产出，不能指望模型。
+ *
+ * ── 为什么用 claim + falsifiable + shield，而不是"我这个人怎样" ──
+ *
+ * 协作 §17 #34 否决「自由形式的总结今天学了什么」，理由是会产出
+ * 不可证伪的空话。而"我这个人做事谨慎"正是那种空话。
+ *
+ * 这里的 claim 说的是**可观察的行为**：
+ *   "被要求做 X 时我会用'稍后回'拖着，而不是明确说接或不接"
+ * 它可以被证伪：下次同类请求若当轮给了明确结论，这条就该降权。
+ *
+ * ── 为什么证据给的是 wake/pending 而不是消息 ──
+ *
+ * 这条认知的来源是"搁置了三次"这个**行为事实**，不是某句话的内容。
+ * 用 message 证据会让人以为"因为某人说了什么"，而真相是"我三次都没接"。
+ */
+export function repeatedDeferToCandidate(item: PendingItem): {
+  category: 'self';
+  claim: string;
+  falsifiable: string;
+  layer: 'SEMANTIC';
+  scope: 'SELF';
+  scopeRef: string;
+  evidence: Array<{ kind: 'wake'; agentId: string; seq: number | null; decision: string }>;
+  surprise: number;
+  confidence: number;
+  importance: number;
+  selfShield: {
+    symptom: string;
+    cause: string;
+    fix: string;
+    verification: string;
+    stopRule: string;
+  };
+} {
+  const shield = repeatedDeferToShield(item);
+  const reason = item.lastReason.trim();
+
+  // claim 写成"可观察的行为模式"，不写"我是什么样的人"
+  const claim =
+    reason === ''
+      ? `我在同一条请求上连续搁置了 ${item.deferCount} 次而没有给出明确结论`
+      : `遇到「${reason}」这类请求时，我会连续搁置 ${item.deferCount} 次，而不明确说接或不接`;
+
+  return {
+    category: 'self',
+    claim,
+    // ★ 反例条件必须具体到可观察
+    falsifiable:
+      '若之后再遇到同类请求时，我在当轮就给出了明确结论（接受或拒绝并说明原因），' +
+      '则这条不再成立',
+    layer: 'SEMANTIC',
+    scope: 'SELF',
+    scopeRef: 'self',
+    evidence: [
+      { kind: 'wake', agentId: 'self', seq: item.seq, decision: 'WAIT' },
+    ],
+    // 意外程度中等：搁置本身不意外，"搁置三次"才意外
+    surprise: 0.5,
+    confidence: 0.3,
+    importance: 3,
+    selfShield: shield,
+  };
+}
+
 // ── 账本层面的执行 ──────────────────────────────────
 
 export interface SleepMaintenanceResult {

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 52,
+  "iteration": 53,
   "currentTask": null,
   "completed": [
     "patch",
@@ -43,7 +43,8 @@
     "memory-sleep",
     "sleep-scheduling",
     "extraction-wiring",
-    "extraction-production"
+    "extraction-production",
+    "self-cognition"
   ],
   "history": [
     {
@@ -734,6 +735,19 @@
       "accept": "episode-collect 13/13 + 全量 686/685 + 端到端真模型四点验证 + 破坏验证 5 条",
       "acceptExit": 0,
       "approach": "collectEpisodes + 水位；内容 hash 零依赖；端到端验证"
+    },
+    {
+      "n": 53,
+      "task": "self-cognition",
+      "title": "反复搁置 → 自我认知",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "兑现用户最早提问（自我认知与用户偏好都要）。self/ 一直空着因为模型看不见 deferCount（它在游标里）。promoteToSelf 改为带完整 PendingItem；新增 repeatedDeferToCandidate。★关键设计：claim 写可观察行为不写人格——\"遇到缺要件这类请求我会连续搁置3次\"而不是\"我这个人做事不够果断\"；前者可证伪且能指导行为，后者两者都不能。测试禁止 claim 出现谨慎/果断/认真等人格词。证据用 wake 而非 message（来源是\"我三次都没接\"这个行为事实，不是某句话）。破坏验证：改成人格断言挂 4 条、falsifiable 抄 claim 挂 1 条。端到端验证 self/ 目录真的有文件且待办销账。",
+      "testsBefore": 686,
+      "testsAfter": 696,
+      "accept": "self-from-defer 10/10 + 全量 696/695 + 破坏验证 5 条 + 端到端 self/ 落盘",
+      "acceptExit": 0,
+      "approach": "claim 写行为；证据用 wake；falsifiable 具体到可观察；代码产出而非模型"
     }
   ],
   "blocked": [],
@@ -741,7 +755,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "promoteToSelf → self 候选接线；或做 20 次抽取质量统计",
+  "next": "抽取质量 20 次统计；或从工具失败模式产出更多 self 候选",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -833,10 +847,10 @@
       "next": "跑 20 次不同 episode 组合，统计通过率与常见拒绝码。"
     },
     {
-      "what": "promoteToSelf 未接进抽取",
-      "evidence": "applyMaintenance 产出\"反复搁置该转自我认知\"，但没有代码把它变成 self 候选。",
-      "decision": "self/ 目录目前只能由模型抽取产生，而\"反复搁置\"这个信号模型看不到。",
-      "next": "把 promoteToSelf 转成带 shield 五段的 self 候选，走 consolidate 入账。"
+      "what": "self 只有\"反复搁置\"一个代码来源",
+      "evidence": "其他自我认知（如\"改文件后忘记跑测试\"）仍需模型从文本看出，而模型看不到工具调用序列。",
+      "decision": "工具调用序列里的失败模式是个独立信号源，但目前没有产出 self 候选的代码。",
+      "next": "从 toolSteps 里识别重复失败模式（同一工具连续失败），转成 self 候选。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
