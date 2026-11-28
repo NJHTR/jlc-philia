@@ -32,3 +32,35 @@ export async function getMemoryOverview(
     return null;
   }
 }
+
+/**
+ * 确认或否决一条候选记忆。
+ *
+ * 〔为什么返回 boolean 而不是抛错〕调用方（面板）要做的只有"刷新或提示失败"。
+ * 把 HTTP 状态码漏到组件里会让组件开始懂业务错误码——那是 api 层的职责。
+ */
+export async function judgeMemory(
+  agentId: string,
+  key: string,
+  verdict: 'accept' | 'reject',
+  accessToken: string,
+  options: { reason?: string; confidence?: number } = {},
+): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const res = await fetch(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/memory/${encodeURIComponent(key)}/confirm`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ verdict, ...options }),
+      },
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { message?: string };
+      return { ok: false, message: body.message ?? `HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+  }
+}

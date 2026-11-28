@@ -608,6 +608,8 @@ watch(() => route.query.conversation, (value) => {
 
         <MemoryPanel
           v-if="memoryOpen && memoryData !== null"
+          :agent-id="memoryAgentId ?? ''"
+          :access-token="readSessionToken()"
           :overview="memoryData"
           :loading="memoryLoading"
           @refresh="loadMemory"

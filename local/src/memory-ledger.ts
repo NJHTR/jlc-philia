@@ -460,6 +460,57 @@ export async function supersedeMemory(
 }
 
 /**
+ * 人拒绝一条候选：CANDIDATE → EXPIRED。
+ *
+ * 〔为什么不直接删掉〕因为"这条被否决"本身是信息：
+ *   · 审计链要能回答"为什么我记得/不记得这件事"
+ *   · 同一件事再次被抽出来时，能看出它反复被否（说明抽取规则有问题）
+ *
+ * 〔为什么用 EXPIRED 而不是新增 REJECTED 状态〕
+ * 文档的 status 闭集只有 CANDIDATE | ACTIVE | SUPERSEDED | ARCHIVED | EXPIRED
+ * （记忆 §1.2）。擅自加状态会让所有状态判断的地方都要跟着改。
+ * "被人否决"的语义放进 evidence —— 它是一条事实，不是一个状态机分支。
+ */
+export async function rejectMemory(
+  root: string,
+  agentId: string,
+  key: string,
+  options: { reason?: string; now?: number } = {},
+): Promise<MemoryEntry> {
+  const now = options.now ?? Date.now();
+  let updated: MemoryEntry | undefined;
+
+  await mutate(root, agentId, (ledger) => {
+    const entry = ledger.entries.find((e) => e.key === key);
+    if (entry === undefined) {
+      throw new MemoryError('INVALID_ENTRY', `找不到记忆：${key}`);
+    }
+    if (entry.status !== 'CANDIDATE') {
+      throw new MemoryError(
+        'FORBIDDEN',
+        `只有 CANDIDATE 能被否决，${key} 当前是 ${entry.status}`,
+      );
+    }
+    entry.status = 'EXPIRED';
+    // 强度归零：它不再有任何影响
+    entry.strength = 0;
+    // 否决理由追加到证据里，保留原文与原因
+    const note = options.reason === undefined || options.reason === ''
+      ? '（人未给理由）'
+      : options.reason;
+    entry.evidence = `${entry.evidence} | 人否决：${note}`;
+    entry.provenance = {
+      ...entry.provenance,
+      at: new Date(now).toISOString(),
+    };
+    updated = entry;
+  });
+
+  if (updated === undefined) throw new MemoryError('INVALID_ENTRY', `找不到记忆：${key}`);
+  return updated;
+}
+
+/**
  * 记录一次"记忆被用上了"。
  *
  * ★ **只在 outcome = helpful 时增强强度。**

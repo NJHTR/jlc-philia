@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 54,
+  "iteration": 55,
   "currentTask": null,
   "completed": [
     "patch",
@@ -45,7 +45,8 @@
     "extraction-wiring",
     "extraction-production",
     "self-cognition",
-    "memory-visible"
+    "memory-visible",
+    "memory-judge"
   ],
   "history": [
     {
@@ -762,6 +763,19 @@
       "accept": "memory-view 14/14 + 全量 710/709 + vue-tsc 0 + vite build + 实测三分组正确 + 破坏验证 5 条",
       "acceptExit": 0,
       "approach": "MemoryView 与账本分开；先分生效/待确认；证据永远显示"
+    },
+    {
+      "n": 55,
+      "task": "memory-judge",
+      "title": "记忆判定：确认 / 否决",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "上轮记忆能看不能操作，而晋升路径①（人类确认）需要操作入口。rejectMemory：CANDIDATE→EXPIRED、强度归零、理由追加到 evidence（不直接删：审计链要能回答为什么，且反复被否说明抽取规则有问题）。为什么用 EXPIRED 而非新增 REJECTED：文档 status 闭集只有五个值，擅自加会让所有状态判断跟着改；否决语义放进 evidence（是事实不是状态机分支）。接口 POST .../confirm，404 表示找不到、409 表示状态不允许（参数对但当前状态不允许=冲突）。前端两个按钮而非开关（对/错是两种结果不是布尔值），点击后禁用防重复点导致 409 像 bug。破坏验证：reject 直接删挂 5 条、confirm 不检查状态挂 2 条。",
+      "testsBefore": 710,
+      "testsAfter": 723,
+      "accept": "memory-judge 13/13 + 全量 723/722 + vue-tsc 0 + vite build + 破坏验证 7 条",
+      "acceptExit": 0,
+      "approach": "rejectMemory 用 EXPIRED 不新增状态；409 表冲突；两按钮不用开关"
     }
   ],
   "blocked": [],
@@ -769,7 +783,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "记忆确认按钮（POST confirm）——让晋升路径①在界面上走得通",
+  "next": "activeDays 来源（从唤醒记录最早一条推算）；或抽提质量 20 次统计",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -867,16 +881,16 @@
       "next": "从 toolSteps 里识别重复失败模式（同一工具连续失败），转成 self 候选。"
     },
     {
-      "what": "确认操作没有界面按钮",
-      "evidence": "接口能读记忆，但没有\"这条对/不对\"的点击入口；晋升路径①（人类确认）只能靠 CLI。",
-      "decision": "面板能看但不能操作，确认流程走不通。这是记忆可见之后最明显的缺口。",
-      "next": "加 POST /api/v1/agents/:id/memory/:key/confirm 与面板按钮。"
-    },
-    {
       "what": "资历的 activeDays 恒为 0",
       "evidence": "接口里 computeConsolidationLevel 传的是 { activeDays: 0 }，所以\"老员工\"永远到不了。",
       "decision": "需要\"首次活动时间\"的来源（唤醒记录最早一条）。",
       "next": "从 wakes.ndjson 最早记录推算 activeDays。"
+    },
+    {
+      "what": "否决后不能反悔（EXPIRED 是终态）",
+      "evidence": "人点错\"这条不对\"后无法恢复；需要\"EXPIRED → CANDIDATE\"的迁移。",
+      "decision": "文档没给这条边。加它等于改状态机，得先想清楚是否值得。",
+      "next": "若用户反馈需要，再考虑加 restore 端点并明确它的语义（是人改主意还是新证据）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

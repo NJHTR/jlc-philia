@@ -31,7 +31,14 @@ import { requireSelf, type SelfIdentity } from './identity.js';
 import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
 import { toActivityView, toWakeViews } from './agent-activity.js';
-import { loadLedger, memoryOverview, computeConsolidationLevel } from './memory-ledger.js';
+import {
+  loadLedger,
+  memoryOverview,
+  computeConsolidationLevel,
+  confirmMemory,
+  rejectMemory,
+  MemoryError,
+} from './memory-ledger.js';
 import type { Broadcaster } from './broadcast.js';
 import { PeerBus } from './peer-bus.js';
 import { readWakeTraces } from './agent-state.js';
@@ -441,6 +448,51 @@ async function handle(
     } catch (e) {
       writeJson(res, 500, {
         code: 'MEMORY_READ_FAILED',
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+    return;
+  }
+
+  // POST /api/v1/agents/:id/memory/:key/confirm —— 人确认一条候选
+  //
+  // 〔为什么这个端点必须存在〕硬规则①：CANDIDATE 永不进提示。
+  // 而文档给的晋升路径①就是"人类确认"。没有这个端点，
+  // 候选永远升不了级 —— 记忆能看，但**永远是猜测**。
+  const confirmMatch = /^\/api\/v1\/agents\/([^/]+)\/memory\/([^/]+)\/confirm$/.exec(path);
+  if (method === 'POST' && confirmMatch) {
+    const agentId = decodeURIComponent(confirmMatch[1]!);
+    const key = decodeURIComponent(confirmMatch[2]!);
+    const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>);
+    const verdict = body['verdict'] === 'reject' ? 'reject' : 'accept';
+    try {
+      if (verdict === 'accept') {
+        const entry = await confirmMemory(root, agentId, key, {
+          by: 'human',
+          // 人可以给一个置信度，但仍走 confirmMemory 的校验
+          ...(typeof body['confidence'] === 'number' ? { confidence: body['confidence'] } : {}),
+        });
+        writeJson(res, 200, {
+          ok: true,
+          key: entry.key,
+          status: entry.status,
+          confidence: entry.confidence,
+        });
+      } else {
+        const reason = typeof body['reason'] === 'string' ? body['reason'] : '';
+        const entry = await rejectMemory(root, agentId, key, {
+          reason,
+          ...(typeof body['now'] === 'number' ? { now: body['now'] } : {}),
+        });
+        writeJson(res, 200, { ok: true, key: entry.key, status: entry.status });
+      }
+    } catch (e) {
+      const code = e instanceof MemoryError ? e.code : 'MEMORY_WRITE_FAILED';
+      // 〔为什么 409 而不是 400〕"找不到"和"状态不对"是**冲突**，
+      // 不是参数错——参数是对的，只是当前状态不允许这么做。
+      const status = e instanceof MemoryError && e.code === 'INVALID_ENTRY' ? 404 : 409;
+      writeJson(res, status, {
+        code,
         message: e instanceof Error ? e.message : String(e),
       });
     }
