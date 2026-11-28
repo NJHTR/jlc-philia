@@ -39,7 +39,17 @@ import {
   type PendingItem,
   type PendingTriage,
 } from './memory-decay.js';
-import { renderIndex, renderDetail, checkIndex, detailPathFor, type IndexCheck } from './memory-consolidate.js';
+import {
+  renderIndex,
+  renderDetail,
+  checkIndex,
+  detailPathFor,
+  consolidate,
+  type IndexCheck,
+} from './memory-consolidate.js';
+import { extractMemories, type Episode } from './memory-extract-run.js';
+import type { ModelConfig } from './model.js';
+import type { ChatMessage } from './model.js';
 
 // ── 触发判定（记忆 §1.6.2）──────────────────────────
 
@@ -338,6 +348,18 @@ export interface SleepRunInput {
   pending: readonly PendingItem[];
   /** 本次输入窗口的消息 seq（审计）。 */
   episodeSeqs: number[];
+  /**
+   * 可供抽取的经历。
+   *
+   * 〔为什么不给就跳过抽取〕因为抽取要调模型（花钱、变慢），
+   * 而睡眠的维护部分（遗忘/归档/整理）不需要模型。
+   * 两者分开：不接模型也能遗忘，接了才"学东西"。
+   */
+  episodes?: readonly Episode[];
+  /** 模型配置；给了才会跑抽取。 */
+  modelConfig?: ModelConfig;
+  /** 注入模型调用（测试用）。 */
+  callModel?: (messages: ChatMessage[], config: ModelConfig) => Promise<string>;
   promptVersion?: string;
 }
 
@@ -346,6 +368,12 @@ export interface SleepRunResult {
   stage: SleepStage;
   applied: MaintenanceApplied | null;
   record: SleepProgressRecord;
+  /** 本次抽取出并通过审查的候选数。 */
+  extracted?: number;
+  /** 被审查拒掉的候选数（用于观察"模型爱产出什么空话"）。 */
+  rejected?: number;
+  /** 抽取失败时的说明（不影响睡眠其他部分）。 */
+  extractError?: string;
 }
 
 /**
@@ -389,7 +417,38 @@ export async function runSleep(input: SleepRunInput): Promise<SleepRunResult> {
   });
   record.stage = 'N3';
 
-  // N3：遗忘与整理
+  // N3 前半：抽取（要调模型，失败不影响后半）
+  let extracted: number | undefined;
+  let rejected: number | undefined;
+  let extractError: string | undefined;
+
+  if (input.episodes !== undefined && input.modelConfig !== undefined) {
+    const result = await extractMemories(input.episodes, {
+      modelConfig: input.modelConfig,
+      ...(input.callModel === undefined ? {} : { callModel: input.callModel }),
+    });
+    extracted = result.admitted.length;
+    rejected = result.rejected.length;
+    if (result.error !== undefined) extractError = result.error;
+
+    // 候选入账：走 consolidate（含冲突检测与索引渲染）
+    if (result.admitted.length > 0) {
+      const consolidated = await consolidate({
+        root: input.root,
+        agentId: input.agentId,
+        candidates: result.admitted,
+        episodeSeqs: input.episodes.map((e) => e.seq),
+        inputSetHash: hashEpisodes(input.episodes),
+        ...(input.promptVersion === undefined ? {} : { promptVersion: input.promptVersion }),
+        now: input.now,
+      });
+      record.progress.extracted = consolidated.added;
+      record.conflicts = consolidated.conflicts.length;
+      record.idempotencyKeys = consolidated.added.map((k) => `${sleepId}:${k}`);
+    }
+  }
+
+  // N3 后半：遗忘与整理
   const applied = await applyMaintenance({
     root: input.root,
     agentId: input.agentId,
@@ -410,7 +469,15 @@ export async function runSleep(input: SleepRunInput): Promise<SleepRunResult> {
   record.finishedAt = new Date().toISOString();
   await saveSleep(input.root, input.agentId, record);
 
-  return { sleepId, stage: 'DONE', applied, record };
+  return {
+    sleepId,
+    stage: 'DONE',
+    applied,
+    record,
+    ...(extracted === undefined ? {} : { extracted }),
+    ...(rejected === undefined ? {} : { rejected }),
+    ...(extractError === undefined ? {} : { extractError }),
+  };
 }
 
 /** 便捷：读条目（供调用方组装 pending 输入）。 */
@@ -419,3 +486,19 @@ export async function loadEntries(root: string, agentId: string): Promise<Memory
 }
 
 void (undefined as unknown as MemoryStatus);
+
+/**
+ * 输入窗口的指纹——审计链要用。
+ *
+ * 〔为什么用 seq 列表的哈希而不是内容哈希〕它标识"这次看了哪几条"，
+ * 内容哈希会随消息编辑而变，但那不是"窗口变了"。两者用途不同。
+ */
+function hashEpisodes(episodes: readonly Episode[]): string {
+  const ids = episodes.map((e) => `${e.conversationId}#${e.seq}`).sort().join(',');
+  // 简易稳定哈希：不需要密码学强度，只要可比较
+  let h = 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    h = (h * 31 + ids.charCodeAt(i)) | 0;
+  }
+  return `window:${(h >>> 0).toString(16)}:${episodes.length}`;
+}
