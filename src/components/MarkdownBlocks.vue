@@ -28,6 +28,8 @@ const props = defineProps<{
   nodes: MdNode[];
   /** 紧凑模式：标题层级压缩（消息气泡里不需要 4 级字号）。 */
   compact?: boolean;
+  /** 会话 id —— 图片若是本会话附件要用它取内容（逐层透传到行内渲染）。 */
+  conversationId?: string;
 }>();
 
 /** 标题的视觉层级：消息里最多 3–4 级（`§5.1`）。 */
@@ -43,13 +45,13 @@ function level(raw: number): number {
     <div v-if="node.t === 'hr'" class="md-hr" />
 
     <h1 v-else-if="node.t === 'heading' && level(node.level) === 1" class="md-h1">
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId ?? ''" />
     </h1>
     <h2 v-else-if="node.t === 'heading' && level(node.level) === 2" class="md-h2">
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId ?? ''" />
     </h2>
     <h3 v-else-if="node.t === 'heading'" class="md-h3">
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId ?? ''" />
     </h3>
 
     <!--
@@ -60,18 +62,18 @@ function level(raw: number): number {
     <MarkdownCode v-else-if="node.t === 'codeBlock'" :code="node.v" :lang="node.lang" />
 
     <ul v-else-if="node.t === 'list' && !node.ordered" class="md-list">
-      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" /></li>
+      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" :conversation-id="conversationId ?? ''" /></li>
     </ul>
     <ol
       v-else-if="node.t === 'list' && node.ordered"
       class="md-list"
       :start="node.start === 1 ? undefined : node.start"
     >
-      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" /></li>
+      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" :conversation-id="conversationId ?? ''" /></li>
     </ol>
 
     <blockquote v-else-if="node.t === 'blockquote'" class="md-quote">
-      <MarkdownBlocks :nodes="node.children" :compact="compact" />
+      <MarkdownBlocks :nodes="node.children" :compact="compact" :conversation-id="conversationId ?? ''" />
     </blockquote>
 
     <!-- ★ 表格（R3）：对齐、横向滚动、单元格内行内节点 -->
@@ -80,17 +82,18 @@ function level(raw: number): number {
       :align="node.align"
       :head="node.head"
       :rows="node.rows"
+      :conversation-id="conversationId ?? ''"
     />
 
     <p v-else-if="node.t === 'paragraph'" class="md-p">
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId ?? ''" />
     </p>
 
     <!--
       §11.3 未知节点兜底：丢样式留文字。
       〔为什么不是直接丢弃〕看不见内容比看见丑内容更糟（第 86 轮的教训）。
     -->
-    <p v-else class="md-p"><MarkdownInline :nodes="[node]" /></p>
+    <p v-else class="md-p"><MarkdownInline :nodes="[node]" :conversation-id="conversationId ?? ''" /></p>
   </template>
 </template>
 

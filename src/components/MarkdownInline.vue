@@ -20,8 +20,19 @@
 import { ref } from 'vue';
 
 import { checkUrl, type MdNode } from '../../local/src/markdown-parse.js';
+import MarkdownImage from './MarkdownImage.vue';
 
-defineProps<{ nodes: MdNode[] }>();
+defineProps<{
+  nodes: MdNode[];
+  /**
+   * 会话 id。
+   *
+   * 〔为什么行内渲染也需要它〕图片若是本会话附件（裸 sha256），
+   * 要拼 `?conversationId=` 才能取内容 —— 服务端靠它做归属校验（§6.4）。
+   * 从 Body → Blocks → Inline 逐层透传，没有别的来源。
+   */
+  conversationId: string;
+}>();
 
 /** 最近被复制的引用（用于短暂反馈）。 */
 const copiedRef = ref('');
@@ -79,9 +90,9 @@ function imageAlt(node: MdNode): string {
 <template>
   <template v-for="(node, i) in nodes" :key="i">
     <span v-if="node.t === 'text'">{{ node.v }}</span>
-    <strong v-else-if="node.t === 'strong'"><MarkdownInline :nodes="node.children" /></strong>
-    <em v-else-if="node.t === 'emphasis'"><MarkdownInline :nodes="node.children" /></em>
-    <del v-else-if="node.t === 'strike'"><MarkdownInline :nodes="node.children" /></del>
+    <strong v-else-if="node.t === 'strong'"><MarkdownInline :nodes="node.children" :conversation-id="conversationId" /></strong>
+    <em v-else-if="node.t === 'emphasis'"><MarkdownInline :nodes="node.children" :conversation-id="conversationId" /></em>
+    <del v-else-if="node.t === 'strike'"><MarkdownInline :nodes="node.children" :conversation-id="conversationId" /></del>
     <code v-else-if="node.t === 'inlineCode'" class="md-inline-code">{{ node.v }}</code>
     <br v-else-if="node.t === 'break'" />
     <a
@@ -91,16 +102,26 @@ function imageAlt(node: MdNode): string {
       target="_blank"
       rel="noopener noreferrer"
     >
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId" />
     </a>
     <!--
       §7.2 / §10：链接不可用时**内容仍然可见**，只是不可点。
       显示原始文字而不是"（不安全链接）"这类标签 —— 让人能看到它本来是什么。
     -->
     <span v-else-if="node.t === 'link'" class="md-link-blocked">
-      <MarkdownInline :nodes="node.children" />
+      <MarkdownInline :nodes="node.children" :conversation-id="conversationId" />
     </span>
-    <span v-else-if="node.t === 'image'" class="md-image-alt">{{ imageAlt(node) }}</span>
+    <!--
+      ★ 图片（R6）：按来源分三套策略。
+      〔为什么不再显示 alt 文本〕R1 时那样做是因为拿不到"是不是本会话附件"
+      的上下文；R5 打通附件端点后就够了（§6.3）。
+    -->
+    <MarkdownImage
+      v-else-if="node.t === 'image'"
+      :src="node.href"
+      :alt="node.alt"
+      :conversation-id="conversationId"
+    />
     <!--
       内部引用（R3）：`docs/README.md:36` 变成代码样式标签。
       〔为什么可点〕让「复制这个引用去搜索」变顺。
@@ -120,7 +141,7 @@ function imageAlt(node: MdNode): string {
       〔为什么必须有〕将来解析器加了新节点而这里还没跟上时，
       内容仍然可见，不会白屏。
     -->
-    <span v-else-if="'children' in node"><MarkdownInline :nodes="node.children" /></span>
+    <span v-else-if="'children' in node"><MarkdownInline :nodes="node.children" :conversation-id="conversationId" /></span>
   </template>
 </template>
 

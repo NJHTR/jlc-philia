@@ -35,6 +35,8 @@ const props = defineProps<{
   text: string;
   /** 紧凑模式（消息气泡）：标题层级更少。 */
   compact?: boolean;
+  /** 会话 id —— 图片若是本会话附件要用它取内容（§6.4）。 */
+  conversationId?: string;
 }>();
 
 const parsed = computed(() => parseMarkdown(props.text ?? ''));
@@ -52,7 +54,7 @@ const parsed = computed(() => parseMarkdown(props.text ?? ''));
     </span>
     <pre class="md-degraded-body">{{ text }}</pre>
   </div>
-  <MarkdownBlocks v-else :nodes="parsed.nodes" :compact="compact" />
+  <MarkdownBlocks v-else :nodes="parsed.nodes" :compact="compact" :conversation-id="conversationId ?? ''" />
 </template>
 
 <style scoped>

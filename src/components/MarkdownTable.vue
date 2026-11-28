@@ -30,6 +30,8 @@ const props = defineProps<{
   align: Array<'left' | 'center' | 'right' | null>;
   head: MdNode[][];
   rows: MdNode[][][];
+  /** 会话 id —— 单元格里的图片若是本会话附件要用它（逐层透传）。 */
+  conversationId?: string;
 }>();
 
 /** 超过这个行数就折叠（§6.7）。 */
@@ -73,7 +75,7 @@ function alignOf(index: number): 'left' | 'center' | 'right' {
             :key="ci"
             :style="{ textAlign: alignOf(ci) }"
           >
-            <MarkdownInline :nodes="cell" />
+            <MarkdownInline :nodes="cell" :conversation-id="conversationId ?? ''" />
           </th>
         </tr>
       </thead>
@@ -84,7 +86,7 @@ function alignOf(index: number): 'left' | 'center' | 'right' {
             :key="ci"
             :style="{ textAlign: alignOf(ci) }"
           >
-            <MarkdownInline :nodes="cell" />
+            <MarkdownInline :nodes="cell" :conversation-id="conversationId ?? ''" />
           </td>
         </tr>
       </tbody>

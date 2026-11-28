@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 94,
+  "iteration": 95,
   "currentTask": null,
   "completed": [
     "patch",
@@ -86,7 +86,8 @@
     "code-highlight-r2",
     "table-internalref-r3",
     "json-view-r4",
-    "attachments-r5"
+    "attachments-r5",
+    "image-policy-r6"
   ],
   "history": [
     {
@@ -1323,6 +1324,19 @@
       "accept": "附件 17/17 + 全量 1041/1040 + vue-tsc 0 + vite build 1.18s + 产物含 att-list/att-image/att-text-head/att-file + 真实 HTTP 实测 7/7 + 四轮核验 123 条全绿",
       "acceptExit": 0,
       "approach": "只接受哈希不接受路径；按会话目录隔离；四条安全头集中；真实 HTTP 负例实测"
+    },
+    {
+      "n": 95,
+      "task": "image-policy-r6",
+      "title": "R6：图片策略——外部不自动加载（隐私边界）",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 §14 推进 R6。产出 local/src/image-policy.ts（210 行纯函数分类）、26 条测试、MarkdownImage.vue（280 行占位卡/加载/折叠）。★核心职责是\"不发请求\"：外部图片在没有 src 之前不渲染 img，只在用户点击后才设置 src——这不是性能优化而是隐私边界，![](https://tracker/x.png) 自动加载会把\"谁何时看了什么\"告诉第三方；这类错误不崩溃不报错界面完全正常只是悄悄发外连，所以必须负例测试钉死。★三类来源三套策略：本地附件(裸 sha256)/站内相对路径/data:image 自动加载；外部 URL 占位卡+一键；http 标注非加密。★被测试抓到的实现缺陷：裸 sha256 没有扩展名没有斜杠，第一版按\"无协议=相对路径\"处理→被当同源路径请求 404，而它其实是本会话附件该走 ?conversationId= 端点；测试\"附件 alt 缺失用哈希前缀\"挂掉才发现；修法是在相对路径判断之前加 SHA256_RE 检查并转小写。★data: 白名单只允许 png/jpeg/jpg/gif/webp + base64，data:image/svg 与 data:text/html 都拒。★同域信任：点过一次后该域名后续自动加载（同域已泄露过一次，再泄露不增加信息量），不持久到 sessionStorage 以免信任跨会话累积扩大暴露面。★透传 conversationId 逐层：MessagesView/AgentMessage→Body→Blocks(引用块递归)→Inline(6 处递归)→Table(表头+单元格两处)→Inline；漏了 Table 两处由 vue-tsc 的 TS2345 抓出来。★破坏验证三处（外部自动加载/data 不限 MIME/去裸 sha256 附件）9 条精确命中，第一组 3 条正是隐私边界失效信号。★补设计 §12 五条图片验收条目（28-32）。",
+      "testsBefore": 1041,
+      "testsAfter": 1067,
+      "accept": "image-policy 26/26 + 全量 1067/1066 + vue-tsc 0 + vite build 1.17s + 产物含 md-img-card/md-img-card-load/md-img-rejected/md-img-collapse + 破坏验证 9 条命中 + 四轮核验 123 条全绿",
+      "acceptExit": 0,
+      "approach": "纯函数分类；无 src 不渲染 img；负例穷举；逐层透传 conversationId"
     }
   ],
   "blocked": [],
@@ -1330,7 +1344,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R6：图片策略（占位卡/一键加载/不自动加载外部/GIF不自动播放）",
+  "next": "R7：流式冻结 + 缓存 + 解析预算 8ms 打点",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1720,6 +1734,18 @@
       "evidence": "MessageRef 有 thumbSha256，前端没有用；大图会加载原图。",
       "decision": "缩略图生成需要图像处理依赖，本轮不做。",
       "next": "若大图影响体验再考虑（或只加 max-width 限制显示）。"
+    },
+    {
+      "what": "图片策略未在浏览器实测",
+      "evidence": "真实消息里图片频次为 0，占位卡/折叠/动图标记只有测试覆盖。",
+      "decision": "结构与安全已验证，观感未验证。",
+      "next": "可造一条含外部图片的消息来验证占位卡。"
+    },
+    {
+      "what": "图片折叠发生在加载之后（有一次跳动）",
+      "evidence": "要靠 naturalHeight 才知道是否超过 400px，而它加载完才有。",
+      "decision": "已记录为已知瑕疵；修它需要额外探测尺寸（head 请求或服务端存 width/height）。",
+      "next": "MessageRef 已有 width/height 字段，附件场景可以用它提前折叠。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -44,6 +44,14 @@ const props = defineProps<{
    * 会话状态，难测也难复用。父组件手里已经有列表。
    */
   quoted?: { id: string; senderName: string; content: string } | null;
+  /**
+   * 会话 id（R6）。
+   *
+   * 〔为什么需要〕正文里的图片若是本会话附件（裸 sha256），
+   * 要拼 `?conversationId=` 才能取内容 —— 服务端靠它做归属校验（§6.4）。
+   * 由父组件传入，组件不自己查会话状态。
+   */
+  conversationId?: string;
 }>();
 
 /** 过程块是否展开。生成中自动展开，结束后自动收起。 */
@@ -478,7 +486,11 @@ watch(
       `MarkdownBody` 的解析是 computed，文本不变不会重解析（§9.3）。
     -->
     <div class="msg-text" :class="{ 'is-streaming': streaming }">
-      <MarkdownBody :text="streaming ? (liveContent ?? message.content) : message.content" compact />
+      <MarkdownBody
+        :text="streaming ? (liveContent ?? message.content) : message.content"
+        compact
+        :conversation-id="conversationId ?? ''"
+      />
     </div>
 
     <p v-if="!streaming && message.content === '' && !reasoningText" class="msg-empty">（这一轮没有输出）</p>

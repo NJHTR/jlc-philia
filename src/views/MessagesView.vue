@@ -630,6 +630,7 @@ watch(() => route.query.conversation, (value) => {
                 :message="message"
                 :quoted="quotedOf(message)"
                 @jump="jumpToMessage"
+                            :conversation-id="detail?.id ?? ''"
               />
               <div v-else class="bubble outgoing">
                 <!-- 自己发的也带抬头：群聊里"我"也要能一眼认出来 -->
@@ -643,7 +644,7 @@ watch(() => route.query.conversation, (value) => {
                   之前每一处反引号都原样显示（`docs/render-design.md §4.2.1`）。
                   `MarkdownBody` 内部用 Vue 插值，**没有 v-html**（§7.3）。
                 -->
-                <div class="msg-text"><MarkdownBody :text="message.content" compact /></div>
+                <div class="msg-text"><MarkdownBody :text="message.content" compact :conversation-id="detail?.id ?? ''" /></div>
                 <!--
                   ★ 附件（R5）。
                   〔为什么放在正文之后〕正文是这个人在说什么，附件是附带的东西。
@@ -680,6 +681,7 @@ watch(() => route.query.conversation, (value) => {
               :live-reasoning="live.reasoning"
               :live-content="live.content"
               :live-tools="live.tools"
+                        :conversation-id="detail?.id ?? ''"
             />
           </div>
           <div v-if="!detailLoading && !detail.messages.length && live === null" class="inline-empty">还没有消息，发一条开始协作吧。</div>
