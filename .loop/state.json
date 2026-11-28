@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 91,
+  "iteration": 92,
   "currentTask": null,
   "completed": [
     "patch",
@@ -83,7 +83,8 @@
     "render-design",
     "render-design-evidence",
     "markdown-r1",
-    "code-highlight-r2"
+    "code-highlight-r2",
+    "table-internalref-r3"
   ],
   "history": [
     {
@@ -1281,6 +1282,19 @@
       "accept": "code-highlight 33/33 + 全量 958/957 + vue-tsc 0 + vite build 1.12s + 产物含 md-code-expand/md-code-copy/tok-keyword + 破坏验证 3 条命中",
       "acceptExit": 0,
       "approach": "产 token 不产 HTML；逐行正则分词；已知限制用测试钉住；展开功能当场补完"
+    },
+    {
+      "n": 92,
+      "task": "table-internalref-r3",
+      "title": "R3：表格（含对齐）+ 内部引用 file:line",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "按 §14 推进 R3。新增 table 与 internalRef 两种节点、31 条测试、MarkdownTable.vue。★表格三个易错点：①必须在段落之前判断，否则 |a|b| 会被段落吞掉且吞掉后续行 ②折行会让列对不上——单元格 white-space:nowrap + 外层横向滚动 ③切单元格不能直接 split(\"|\")，要感知反引号（`a|b` 不切）与转义 |，行列数不一致要补空防错位。★对设计做了一次修正：原 §6.6 写\"点击→打开文件预览\"，实现时意识到开读文件端点会新增攻击面（路径穿越/越权读取/符号链接），而 §7.1 与 §2.1 是通信边界硬规则，随手可读的端点会绕过它们全部；结论是读文件端点必须和 R5 附件通道一起设计（那时才有内容寻址+会话归属校验+大小上限可复用）。所以 R3 的点击改成\"复制引用文本\"——不假装能打开文件，但让复制去搜索变顺。已改 docs §6.6 写明理由。★内部引用在解析层识别而不是渲染层：渲染层扫纯文本会把代码里的路径也变成链接，而 codeBlock/inlineCode 的文本根本不经过行内解析；两条测试钉住（行内代码与代码块里 0 个引用节点，表格里仍有）。★误判防护 6 类：时间12:36、比分3:1、a.md:0、a.xyz:1、version1.2.md:3 要识别、xdocs/a.md:1 要识别。★破坏验证第一次失败：把 tryParseTable 置 null 被 TS 推断成 never 编译挂了，破坏没生效；改用温和破坏（去白名单+去行号校验）后 4 条精确命中。教训：破坏要保证\"编译得过的破坏\"。★核验脚本第五次假阳性：我在注释里写\"本文件没有一处 v-html\"，而核验用 includes(\"v-html\") 匹配到了注释文字；同时那条断言已过时（R1 后正文不再是纯文本插值）。改成查真实指令 v-html= 与 innerHTML= 并跳过注释行。",
+      "testsBefore": 958,
+      "testsAfter": 989,
+      "accept": "r3 31/31 + 全量 989/988 + vue-tsc 0 + vite build 1.22s + 产物含 md-table/md-ref/md-table-toggle + 破坏验证 4 条命中 + 四轮核验 123 条全绿",
+      "acceptExit": 0,
+      "approach": "表格在段落前判断；切单元格感知反引号；内部引用在解析层识别；对设计做修正并记录理由"
     }
   ],
   "blocked": [],
@@ -1288,7 +1302,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R3：表格（含对齐）+ 内部引用 file:line 可点击",
+  "next": "R4：JSON 视图（深度3折叠/五类着色/MAX_JSON_NODES=500/循环引用降级）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1642,6 +1656,18 @@
       "evidence": "§9.4 说高亮预算 4ms，实现里没有测量也没有降级触发。",
       "decision": "本轮未做。",
       "next": "R7 做性能预算时一起补。"
+    },
+    {
+      "what": "内部引用不能打开文件（有意为之）",
+      "evidence": "读文件端点会新增路径穿越/越权/符号链接等攻击面，与 §7.1 §2.1 冲突。",
+      "decision": "R3 改成复制引用文本；真正打开文件留到 R5，届时复用附件的约束。",
+      "next": "R5 设计附件通道时一并设计受约束的文件读端点。"
+    },
+    {
+      "what": "表格与内部引用未在浏览器实测",
+      "evidence": "31 条单测 + 产物检查通过，但对齐观感与标签样式需人工看。",
+      "decision": "结构与安全已验证。",
+      "next": "刷新页面看表格对齐与 md-ref 标签。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

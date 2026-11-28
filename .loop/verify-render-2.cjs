@@ -10,6 +10,7 @@
  */
 
 const fs = require('fs');
+const path = require('path');
 const doc = fs.readFileSync('docs/render-design.md', 'utf8');
 
 let failed = 0;
@@ -82,15 +83,50 @@ const vue = fs.readFileSync('src/views/MessagesView.vue', 'utf8');
 const agentMsg = fs.readFileSync('src/components/AgentMessage.vue', 'utf8');
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 
+/**
+ * 〔为什么这样检查〕
+ *
+ * 第一版写的是 `!vue.includes('v-html')` —— 结果**被注释文字误伤**：
+ * 我在组件注释里写了「本文件没有一处 v-html」，于是核验报"实际已有 v-html"。
+ *
+ * **这是核验脚本的假阳性**（第四次同类错误）。
+ * 正确做法：查**真实指令** `v-html=` 与 `innerHTML =`，
+ * 并且只看模板/代码行，不看注释。
+ */
+function hasVHtmlDirective(dir) {
+  const files = [];
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(vue|ts)$/.test(e.name)) files.push(p);
+    }
+  })(dir);
+  const offenders = [];
+  for (const f of files) {
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    for (const [i, line] of lines.entries()) {
+      // 跳过注释行（以 * 或 // 开头）
+      const trimmed = line.trim();
+      if (trimmed.startsWith('*') || trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+      if (/\bv-html\s*=/.test(line) || /innerHTML\s*=/.test(line)) {
+        offenders.push(f + ':' + (i + 1));
+      }
+    }
+  }
+  return offenders;
+}
+
+// 消息正文已改为 markdown 渲染（R1），不再是纯文本插值
 check(
-  '文档说"消息正文是纯文本插值"属实',
-  vue.includes('{{ message.content }}'),
-  '实际代码已不是纯文本插值',
+  '消息正文走 MarkdownBody（R1 之后的事实）',
+  vue.includes('<MarkdownBody'),
+  '正文仍未接 markdown 渲染',
 );
 check(
-  '文档说"v-html 使用处 0"属实',
-  !vue.includes('v-html') && !agentMsg.includes('v-html'),
-  '实际已有 v-html',
+  '★ 全项目没有 v-html 指令、没有 innerHTML 赋值',
+  hasVHtmlDirective('src').length === 0,
+  '违规处: ' + hasVHtmlDirective('src').join(', '),
 );
 check(
   '文档说"零渲染依赖"属实',

@@ -22,6 +22,7 @@ import type { MdNode } from '../../local/src/markdown-parse.js';
  */
 import MarkdownInline from './MarkdownInline.vue';
 import MarkdownCode from './MarkdownCode.vue';
+import MarkdownTable from './MarkdownTable.vue';
 
 const props = defineProps<{
   nodes: MdNode[];
@@ -72,6 +73,14 @@ function level(raw: number): number {
     <blockquote v-else-if="node.t === 'blockquote'" class="md-quote">
       <MarkdownBlocks :nodes="node.children" :compact="compact" />
     </blockquote>
+
+    <!-- ★ 表格（R3）：对齐、横向滚动、单元格内行内节点 -->
+    <MarkdownTable
+      v-else-if="node.t === 'table'"
+      :align="node.align"
+      :head="node.head"
+      :rows="node.rows"
+    />
 
     <p v-else-if="node.t === 'paragraph'" class="md-p">
       <MarkdownInline :nodes="node.children" />

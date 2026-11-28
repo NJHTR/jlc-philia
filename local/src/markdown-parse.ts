@@ -48,6 +48,33 @@ export type MdNode =
   | { t: 'codeBlock'; lang: string; v: string }
   | { t: 'link'; href: string; children: MdNode[] }
   /**
+   * 表格（R3，GFM）。
+   *
+   * 〔为什么要有专门的节点〕§6.7 要求：对齐（`:--` / `--:` / `:-:`）、
+   * 横向滚动不折行、单元格内支持行内代码与链接。
+   * 用 `paragraph` + 文本硬凑做不到对齐，也做不到"单元格内容是行内节点"。
+   */
+  | {
+      t: 'table';
+      /** 每列对齐方式；`null` 表示默认（左）。 */
+      align: Array<'left' | 'center' | 'right' | null>;
+      /** 表头单元格（每个单元格是行内节点数组）。 */
+      head: MdNode[][];
+      /** 数据行。 */
+      rows: MdNode[][][];
+    }
+  /**
+   * 内部引用 `docs/README.md:36`（R3）。
+   *
+   * 〔为什么要专门节点，而不是渲染层用正则匹配纯文本〕
+   * 渲染层匹配文本会把**代码里的路径**也变成可点链接——
+   * 而代码块是 `codeBlock` 节点，行内代码是 `inlineCode` 节点，
+   * 它们的文本根本不经过行内解析。**在解析层识别就不会误伤代码。**
+   *
+   * 〔为什么要求带扩展名〕避免把时间 `12:36` 误判成引用（§6.6）。
+   */
+  | { t: 'internalRef'; path: string; line: number; raw: string }
+  /**
    * 图片。**R6 才渲染成 `<img>`**；R1 阶段渲染层只显示 alt 文本。
    *
    * 〔为什么要一个专门的节点，而不是复用 emphasis〕
@@ -210,6 +237,22 @@ function parseBlocks(lines: string[], depth = 0): MdNode[] {
       continue;
     }
 
+    // 表格（GFM）
+    /*
+     * 〔为什么必须在段落之前判断〕`|a|b|` 本身是一个合法段落。
+     * 如果先走段落分支，表格永远轮不到 —— 而且段落会继续吞掉后续行，
+     * 把整个表格变成一大段文本。
+     *
+     * 〔判定条件〕当前行含 `|`，且**下一行是分隔行**（`|---|:--:|`）。
+     * 只认两行结构，避免把"含竖线的普通文本"误判成表格。
+     */
+    const table = tryParseTable(lines, i, depth);
+    if (table !== null) {
+      out.push(table.node);
+      i = table.next;
+      continue;
+    }
+
     // 列表（有序 / 无序）
     const ul = UL_RE.exec(line);
     const ol = OL_RE.exec(line);
@@ -259,6 +302,107 @@ function parseBlocks(lines: string[], depth = 0): MdNode[] {
   }
 
   return out;
+}
+
+// ══════════════════════════════════════════════════
+// 表格（R3）
+// ══════════════════════════════════════════════════
+
+/** 分隔行：`|---|:--:|--:|` 这类。 */
+const TABLE_DELIM_RE = /^ {0,3}\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+
+/**
+ * 按 `|` 切单元格。
+ *
+ * 〔为什么不直接 `split('|')`〕因为单元格里可能有 `\|` 转义，
+ * 也可能有行内代码里的 `|`（例如 `` `a|b` ``）。
+ * 这里做**一层感知代码跨度的切分**：反引号内的 `|` 不切。
+ */
+function splitCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells: string[] = [];
+  let buf = '';
+  let inCode = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      buf += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = inCode === 0 ? 1 : 0;
+      buf += ch;
+      continue;
+    }
+    if (ch === '|' && inCode === 0) {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+/** 从分隔行解析每一列的对齐方式（§6.7）。 */
+function parseAlignment(delimLine: string): Array<'left' | 'center' | 'right' | null> {
+  return splitCells(delimLine).map((cell) => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return null;
+  });
+}
+
+/**
+ * 尝试解析从 `start` 开始的表格。
+ *
+ * 返回 `null` 表示这里不是表格（调用方继续按其它块处理）。
+ */
+function tryParseTable(
+  lines: string[],
+  start: number,
+  depth: number,
+): { node: MdNode; next: number } | null {
+  const headLine = lines[start] ?? '';
+  const delimLine = lines[start + 1] ?? '';
+  if (!headLine.includes('|')) return null;
+  if (!TABLE_DELIM_RE.test(delimLine)) return null;
+  // 分隔行必须含 `-`，否则 `|a|` + `|b|` 会被误判
+  if (!/-/.test(delimLine)) return null;
+
+  const headCells = splitCells(headLine);
+  const align = parseAlignment(delimLine);
+  // 列数以表头为准；分隔行的列数不作为依据（有人只写一个 `---`）
+  if (headCells.length === 0) return null;
+
+  const rows: MdNode[][][] = [];
+  let i = start + 2;
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    if (line.trim() === '' || !line.includes('|')) break;
+    // 遇到下一个块级起始就停
+    if (FENCE_RE.test(line) || ATX_RE.test(line) || BQ_RE.test(line)) break;
+    const cells = splitCells(line);
+    // 行数不足时补空单元格，保证每行列数一致（否则渲染会错位）
+    const normalized = Array.from({ length: headCells.length }, (_, ci) => cells[ci] ?? '');
+    rows.push(normalized.map((cell) => parseInline(cell, depth + 1)));
+    i += 1;
+  }
+
+  return {
+    node: {
+      t: 'table',
+      align: Array.from({ length: headCells.length }, (_, ci) => align[ci] ?? null),
+      head: headCells.map((cell) => parseInline(cell, depth + 1)),
+      rows,
+    },
+    next: i,
+  };
 }
 
 // ══════════════════════════════════════════════════
@@ -421,6 +565,26 @@ function parseInline(text: string, depth: number): MdNode[] {
       }
     }
 
+    // ④.5 内部引用 `docs/README.md:36`（R3）
+    /*
+     * 〔为什么在这里、而不是渲染层用正则扫纯文本〕
+     * 渲染层扫文本会把**代码里的路径**也变成可点链接。
+     * 而代码块是 `codeBlock` 节点、行内代码是 `inlineCode` 节点，
+     * 它们的文本根本不经过行内解析 —— **在解析层识别就不会误伤代码**。
+     *
+     * 〔为什么要求带扩展名〕避免把时间 `12:36`、比分 `3:1` 误判成引用（§6.6）。
+     * 扩展名白名单见 INTERNAL_REF_RE。
+     */
+    if (ch === '/' || /[A-Za-z0-9_.-]/.test(ch)) {
+      const ref = matchInternalRef(text, i, buf);
+      if (ref !== null) {
+        flush();
+        out.push(ref.node);
+        i = ref.end;
+        continue;
+      }
+    }
+
     // ⑤ 换行
     if (ch === '\n') {
       // 行尾两个空格 = 硬换行
@@ -438,6 +602,47 @@ function parseInline(text: string, depth: number): MdNode[] {
 
   flush();
   return out;
+}
+
+/**
+ * 内部引用允许的文件扩展名。
+ *
+ * 〔为什么用白名单，而不是「任意 xxx:数字」〕§6.6 要求避免把 `12:36` 这类
+ * 时间、`3:1` 这类比分误判成引用。只有「看起来像源文件或文档」的路径才算。
+ */
+const INTERNAL_REF_EXT = [
+  'md', 'ts', 'tsx', 'js', 'jsx', 'vue', 'rs', 'go',
+  'java', 'py', 'json', 'yaml', 'yml', 'css', 'html', 'sql', 'sh',
+];
+
+const INTERNAL_REF_RE = new RegExp(
+  '([A-Za-z0-9_./-]+\\.(' + INTERNAL_REF_EXT.join('|') + ')):([0-9]{1,6})(?![0-9])',
+);
+
+/**
+ * 尝试从 `start` 匹配一个内部引用。
+ *
+ * 〔为什么要检查前一个字符〕如果起点前面也是路径字符，说明我们正处在
+ * 一个更长单词的中间（例如 `xdocs/a.md:1` 里的 `docs/a.md:1`），
+ * 从中间开始匹配会切出一个**错的路径**——点击后找不到文件。
+ * 所以要求「起点前面不是路径字符」。
+ */
+function matchInternalRef(
+  text: string,
+  start: number,
+  buf: string,
+): { node: MdNode; end: number } | null {
+  const prev = start === 0 ? '' : (text[start - 1] ?? '');
+  if (/[A-Za-z0-9_./-]/.test(prev)) return null;
+  if (buf !== '' && /[A-Za-z0-9_./-]/.test(buf[buf.length - 1] ?? '')) return null;
+
+  const m = INTERNAL_REF_RE.exec(text.slice(start));
+  if (m === null) return null;
+  const raw = m[0];
+  const path = m[1] ?? '';
+  const line = Number(m[3] ?? '0');
+  if (path === '' || line <= 0) return null;
+  return { node: { t: 'internalRef', path, line, raw }, end: start + raw.length };
 }
 
 /** 去掉代码跨度首尾各一个空格（CommonMark 规则），并折叠内部换行为空格。 */

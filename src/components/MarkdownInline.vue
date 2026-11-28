@@ -17,9 +17,15 @@
  * §7.2：链接能不能点，由 `checkUrl` 决定。解析层**不判断安全性**，
  * 只产出结构；安全判定只有一个出口，便于审计。
  */
+import { ref } from 'vue';
+
 import { checkUrl, type MdNode } from '../../local/src/markdown-parse.js';
 
 defineProps<{ nodes: MdNode[] }>();
+
+/** 最近被复制的引用（用于短暂反馈）。 */
+const copiedRef = ref('');
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * 链接的可用地址；不可用时返回 null（渲染成纯文本）。
@@ -41,6 +47,29 @@ function safeHref(raw: string): string | null {
  *
  * 〔为什么不直接丢掉图片〕丢内容比显示文字更糟（§10 的原则）。
  */
+/**
+ * 点击内部引用：**复制引用文本**并提示。
+ *
+ * 〔为什么不是打开文件〕见 docs/render-design.md §6.6 的修正说明：
+ * 读文件端点必须有「会话归属校验 + 内容寻址 + 大小上限」这一套约束，
+ * 那是 R5（附件通道）的范围。单独为 R3 开一个随手可读的端点，
+ * 会绕过 §7.1 与 §2.1 两条通信边界的硬规则。
+ *
+ * 〔为什么复制而不是什么都不做〕让「复制这个引用去搜索」变顺，
+ * 而且**不假装能做到做不到的事**（假成功比失败糟）。
+ */
+async function copyRef(raw: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(raw);
+    copiedRef.value = raw;
+    if (copyTimer !== null) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copiedRef.value = '';
+    }, 1400);
+  } catch {
+    window.alert('这个环境不允许访问剪贴板，请手动选中复制。');
+  }
+}
 function imageAlt(node: MdNode): string {
   if (node.t !== 'image') return '';
   return node.alt !== '' ? node.alt : node.href;
@@ -73,6 +102,20 @@ function imageAlt(node: MdNode): string {
     </span>
     <span v-else-if="node.t === 'image'" class="md-image-alt">{{ imageAlt(node) }}</span>
     <!--
+      内部引用（R3）：`docs/README.md:36` 变成代码样式标签。
+      〔为什么可点〕让「复制这个引用去搜索」变顺。
+      〔为什么不打开文件〕见 §6.6 的修正说明 —— 读文件端点要等 R5 的约束齐了再开。
+    -->
+    <button
+      v-else-if="node.t === 'internalRef'"
+      type="button"
+      class="md-ref"
+      :title="`复制引用 ${node.raw}`"
+      @click="copyRef(node.raw)"
+    >
+      {{ copiedRef === node.raw ? '已复制 ' + node.raw : node.raw }}
+    </button>
+    <!--
       §11.3 未知节点兜底：丢掉样式，但把里面的文字显示出来。
       〔为什么必须有〕将来解析器加了新节点而这里还没跟上时，
       内容仍然可见，不会白屏。
@@ -101,6 +144,21 @@ function imageAlt(node: MdNode): string {
   color: inherit;
   border-bottom: 1px dashed rgba(60, 68, 80, 0.25);
 }
+.md-ref {
+  display: inline;
+  padding: 0 3px;
+  border: 1px solid rgba(47, 111, 159, 0.22);
+  border-radius: 4px;
+  background: rgba(47, 111, 159, 0.06);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.9em;
+  color: #2f6f9f;
+  cursor: pointer;
+}
+.md-ref:hover {
+  background: rgba(47, 111, 159, 0.13);
+}
+
 .md-image-alt {
   color: #6b7684;
   font-style: italic;
