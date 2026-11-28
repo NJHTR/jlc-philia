@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 82,
+  "iteration": 83,
   "currentTask": null,
   "completed": [
     "patch",
@@ -74,7 +74,8 @@
     "composer-focus",
     "composer-split",
     "squircle-v4",
-    "squircle-fix"
+    "squircle-fix",
+    "composer-apple-metrics"
   ],
   "history": [
     {
@@ -1155,6 +1156,19 @@
       "accept": "squircle 20/20 + 全量 861/860 + vue-tsc 0 + vite build + 破坏验证精确命中 2 条",
       "acceptExit": 0,
       "approach": "相对命令改绝对坐标；新增几何断言（坐标越界 + 顶点位置）"
+    },
+    {
+      "n": 83,
+      "task": "composer-apple-metrics",
+      "title": "输入框内边距与按钮尺寸按 Apple 度量重排",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户要求调输入框上边距与按钮大小/位置符合 Apple。核心判断：Apple 是光学留白均匀，而文字实际位置由两层 padding 叠加决定，必须联合算——文字距上 = composer.padding-top + input.padding-top，距左 = composer.padding-left + input.padding-left。原值距上 12、距左 26 不对称；改为 composer 14/16/10 + input 12/10/2 → 距上 26、距左 26 对称。★发送按钮不同轴的真因：margin: 0 0 6px 8px 配 align-self:center 会整体上浮 3px，改成去掉 margin-bottom 后两者自动同轴（验证脚本算出中心都是 y=113）。其余：高度 32→30 与工具盒一致形成基线、字号 9→11（Apple 按钮不低于 11px）、圆角 16→15=高度一半真胶囊。工具按钮按 8pt 网格：盒 26→30、图标 16→18、间距 6→8、圆角 6→8。★渲染验证又发现新问题：数值对齐后胶囊下重上轻（工具栏贴底沿），padding-bottom 4→10。",
+      "testsBefore": 861,
+      "testsAfter": 861,
+      "accept": "vite build 1.03s + vue-tsc 0 + 全量 861/860 + 验证脚本确认 26/26 对称与 y=113 同轴",
+      "acceptExit": 0,
+      "approach": "联合计算两层 padding 保证光学对称；去掉 margin-bottom 修正同轴；8pt 网格"
     }
   ],
   "blocked": [],
@@ -1162,7 +1176,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "确认圆角修好后调面板透明度；或把 squircle 接到气泡与输入框",
+  "next": "发送按钮是否换成箭头图标；或把 squircle 接到气泡与输入框",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1420,6 +1434,18 @@
       "evidence": "第 76 轮 .48 半透明 + clip-path 裁掉 box-shadow 叠加；用户截图里壁纸清晰可见。",
       "decision": "圆角 bug 先修，透明度是独立问题。",
       "next": "圆角确认无误后，再把 .48 提到 .62~.7 并考虑用父容器承载 drop-shadow。"
+    },
+    {
+      "what": "发送按钮是文字不是 Apple 的圆形箭头图标",
+      "evidence": "当前按钮显示\"发送\"两字；iMessage 用 ↑ 圆钮，微信用文字。",
+      "decision": "换图标是产品决定，需先确认。",
+      "next": "若要换，改成 30x30 圆形 + 箭头 svg，去掉文字。"
+    },
+    {
+      "what": "工具按钮触控目标不到 44x44",
+      "evidence": "盒子 30x30（视觉值）；Apple 建议点击面 >=44。",
+      "decision": "桌面端为主，暂不做；严格达标需透明 padding 撑到 44 而图标仍 18。",
+      "next": "若要移动端适配，再撑点击面。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

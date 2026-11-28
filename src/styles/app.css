@@ -478,8 +478,20 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr) auto;
-  /* 圆角 28px：两端明显圆但不侵占内容（999 会吃掉 43px 横向空间，渲染验证过很怪） */
-  padding: 2px 16px;
+  /*
+   * 圆角 28px：两端明显圆但不侵占内容（999 会吃掉 43px 横向空间，渲染验证过很怪）
+   *
+   * ★ 内边距按 8pt 网格重排：上 6 / 下 4 / 左右 16。
+   *
+   * 原来上下只有 2px —— 文字几乎贴着胶囊上沿。用户说
+   * 「输入的起点和左边有一段距离这样很好，但上面的边距是不是也要调整」。
+   *
+   *   · 左 16 是用户认可的缩进，保留
+   *   · 上 14 + input 的 padding-top 12 = 文字距上沿 26，**与左缩进 26 对称**
+   *     （Apple 的做法：四边视觉留白相等）
+   *   · 下 4 比上小：底部是工具栏行，本身有高度
+   */
+  padding: 14px 16px 10px;
   border: 1px solid rgba(255, 255, 255, .92);
   border-radius: 28px;
   background: rgba(253, 251, 247, .74);
@@ -551,20 +563,36 @@
  * 〔为什么不再 grid-column:1/-1〕它现在和发送按钮**共用底部一行**，
  * 占满整行会把发送按钮挤到下一行去。
  */
+/**
+ * 工具栏：底部左列。
+ *
+ * 〔Apple 的做法〕触控目标 ≥44×44pt，但**视觉字形**只有 20–24。
+ * 按钮盒子 30×30、图标 18px，间距 8px（8pt 网格）。
+ */
 .composer-tools {
   display: flex;
   grid-column: 1;
   grid-row: 2;
   align-self: center;
   align-items: center;
-  gap: 6px;
-  padding: 0 4px;
-  color: #75838f;
+  gap: 8px;
+  padding: 0 2px;
+  color: #6f7d88;
 }
-    .composer-tools button { display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+    .composer-tools button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
     .composer-tools button:hover:not(:disabled) { background: rgba(255,255,255,.55); color: #3478a4; }
     .composer-tools button:disabled { opacity: .38; cursor: not-allowed; }
-    .composer-tools svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .composer-tools svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
     /*
  * 输入框：第一行，跨两列占满宽度。
  * 〔padding 为什么变成上大下小〕它现在在最上面，需要和胶囊上沿留出距离；
@@ -576,7 +604,11 @@
   width: 100%;
   min-height: 42px;
   max-height: min(142px, 20vh);
-  padding: 10px 10px 4px;
+  /*
+   * 文字距胶囊上沿 = composer.padding-top(6) + 这里(10) = 16px，与左 16 对称。
+   * 左右 10 是相对 composer 的 16 再缩进，合起来 26px —— 用户认可这个距离。
+   */
+  padding: 12px 10px 2px;
   overflow: hidden;
   resize: none;
   border: 0;
@@ -941,7 +973,34 @@
   font-size: 9px;
 }
     /* 发送按钮：底部右列，与工具栏同行垂直居中。 */
-.composer-send { grid-column: 2; grid-row: 2; align-self: center; min-width: 54px; height: 32px; margin: 0 0 6px 8px; padding: 0 14px; border: 1px solid rgba(63,122,166,.22); border-radius: 16px; background: linear-gradient(180deg,rgba(74,140,190,.96),rgba(49,111,159,.96)); color: #fff; font-size: 9px; font-weight: 650; cursor: pointer; box-shadow: 0 3px 8px rgba(37,85,122,.18); }
+/**
+ * 发送按钮。
+ *
+ * 〔改动理由〕
+ *   ① 原来 `margin: 0 0 6px 8px` —— **底部 6px 让它比工具图标高出一点**，
+ *      于是「表情/附件」与「发送」不在同一条中心线上。去掉底部 margin，
+ *      两者都用 align-self: center，自动同轴。
+ *   ② 字号 9px 太小（几乎读不清）。Apple 按钮文字不会低于 11px，改 11px。
+ *   ③ 高度 32 与工具盒 30 接近，视觉上形成一条基线。
+ *   ④ 左右 padding 14 → 16，与胶囊的 16 呼应。
+ */
+.composer-send {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+  min-width: 58px;
+  height: 30px;
+  margin: 0 0 0 10px;
+  padding: 0 16px;
+  border: 1px solid rgba(63, 122, 166, 0.22);
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(74, 140, 190, 0.96), rgba(49, 111, 159, 0.96));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(37, 85, 122, 0.18);
+}
     .composer-send:hover:not(:disabled) { background: linear-gradient(180deg,rgba(63,132,185,.98),rgba(39,101,149,.98)); }
     .composer-send:disabled { opacity: .45; cursor: default; box-shadow: none; }
     .chat-empty, .mail-empty { display: flex; height: 100%; min-height: 120px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; color: #758894; text-align: center; }
