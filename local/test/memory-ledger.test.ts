@@ -27,7 +27,8 @@ import {
   addMemory,
   confirmMemory,
   supersedeMemory,
-  touchMemory,
+  recordMemoryUse,
+  markRecalled,
   expireDue,
   loadForPrompt,
   loadLedger,
@@ -241,17 +242,64 @@ test('★ 取代时旧的变 SUPERSEDED 而不是被删（可追溯）', async (
 // ⑤ 检索增强（SHY）
 // ══════════════════════════════════════════════════
 
-test('被检索一次 strength +0.2（上限 1）', async () => {
+/**
+ * ★ 文档明确纠正过这一点（记忆 §1.6.5 末）：
+ *   「上一版写"被检索则强度 +0.2"——这是错的：检索了但没用上也在强化。」
+ *   正确做法是只在 memory_use.outcome = helpful 时增强。
+ *
+ * 这组测试防的是：一条每次被读进来、每次被忽略的错误记忆
+ * 越来越强、永不衰减——那是"记忆自我增殖"的另一条路径。
+ */
+test('★ 只被读过（markRecalled）不改强度', async () => {
   const { root, cleanup } = await setup();
   try {
     await addMemory(root, 'a-1', baseInput({ status: 'ACTIVE' }));
+    // 先把强度压低便于观察
+    await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'harmful');
     const before = (await loadLedger(root, 'a-1')).entries[0]?.strength ?? 0;
-    assert.equal(before, 1, '初始强度 1');
+    assert.ok(before < 1);
 
-    // 先压低再验证增强
-    const touched = await touchMemory(root, 'a-1', 'rule:验收单:审计金额');
-    assert.equal(touched?.strength, 1, '已满则不加超过 1');
-    assert.ok(touched?.lastRecalledAt !== null, '要记录检索时间');
+    await markRecalled(root, 'a-1', 'rule:验收单:审计金额');
+    const after = (await loadLedger(root, 'a-1')).entries[0];
+    assert.equal(after?.strength, before, '只是读过，强度不该变');
+    assert.ok(after?.lastRecalledAt !== null, '但检索时间要记');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('★ 只有 helpful 才增强强度', async () => {
+  const { root, cleanup } = await setup();
+  try {
+    await addMemory(root, 'a-1', baseInput({ status: 'ACTIVE' }));
+    await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'harmful');
+    const afterHarmful = (await loadLedger(root, 'a-1')).entries[0]?.strength ?? 0;
+    assert.ok(Math.abs(afterHarmful - 0.7) < 1e-9, `harmful 应减 0.3，实际 ${afterHarmful}`);
+
+    await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'neutral');
+    const afterNeutral = (await loadLedger(root, 'a-1')).entries[0]?.strength ?? 0;
+    assert.equal(afterNeutral, afterHarmful, 'neutral 不该动强度');
+
+    await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'helpful');
+    const afterHelpful = (await loadLedger(root, 'a-1')).entries[0]?.strength ?? 0;
+    assert.ok(Math.abs(afterHelpful - 0.9) < 1e-9, `helpful 应加 0.2，实际 ${afterHelpful}`);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('强度上限 1、下限 0', async () => {
+  const { root, cleanup } = await setup();
+  try {
+    await addMemory(root, 'a-1', baseInput({ status: 'ACTIVE' }));
+    for (let i = 0; i < 3; i += 1) {
+      await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'helpful');
+    }
+    assert.equal((await loadLedger(root, 'a-1')).entries[0]?.strength, 1, '不得超 1');
+    for (let i = 0; i < 10; i += 1) {
+      await recordMemoryUse(root, 'a-1', 'rule:验收单:审计金额', 'harmful');
+    }
+    assert.equal((await loadLedger(root, 'a-1')).entries[0]?.strength, 0, '不得低于 0');
   } finally {
     await cleanup();
   }

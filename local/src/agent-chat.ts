@@ -20,6 +20,7 @@ import { decide } from './decide.js';
 import { loadModelConfig, type ModelConfig } from './model.js';
 import { readMessages } from './message.js';
 import { loadCursor } from './conversation.js';
+import { loadForPrompt } from './memory-ledger.js';
 import type { TurnDrivers, TurnPermissions } from './turn.js';
 
 export interface ChatOptions {
@@ -390,6 +391,33 @@ export async function collectSegments(
       seq: watermark,
     },
   ];
+
+  // ★ 记忆索引（阶段 E3）：让 agent 真的"记得"东西。
+  //
+  // 〔为什么给索引而不是全部记忆〕记忆 §1.3 / §13.3：
+  //   索引是**唯一自动进上下文**的东西，上限 200 行 / 25KB。
+  //   详情靠 grep 按需读——这正是"指针 + grep"（主设计 §9.5）。
+  //
+  // 〔为什么只给 ACTIVE〕这是硬规则①的唯一闸门在前端的延续：
+  //   `loadForPrompt` 已经过滤，这里再数一次是为了"没有记忆就不给空段"。
+  // 〔为什么直接查账本而不是读 MEMORY.md〕
+  // 第一版要求"索引文件存在"才给记忆段，结果刚 confirm 的记忆进不了上下文——
+  // 因为 MEMORY.md 只在巩固（consolidate）时渲染，而确认是随时发生的。
+  // **一个刚被确认的事实应该立刻可用**，不该等下一次睡眠。
+  // 索引文件仍然有用（人要看、grep 要看），但它不该是装配的前置条件。
+  const activeEntries = await loadForPrompt(root, agentId, { limit: 20 }).catch(() => []);
+  if (activeEntries.length > 0) {
+    segments.push({
+      id: 'memory',
+      kind: 'pointer',
+      // 记忆是「旁注」档：它影响判断，但不是本轮必须的事实
+      retention: { kind: 'Optional', priority: 'Commentary' },
+      text:
+        `以下是你已确认的经验（${activeEntries.length} 条，详情可 grep memory/ 目录）：\n` +
+        activeEntries.map((e) => `- [${e.key}] ${e.canonicalText}`).join('\n'),
+      age: 0,
+    });
+  }
 
   // ★ 阶段 C：把"在场事实"放进上下文，让沉默成为理性选择。
   //

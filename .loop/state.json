@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 45,
+  "iteration": 46,
   "currentTask": null,
   "completed": [
     "patch",
@@ -36,7 +36,8 @@
     "skipped-reason",
     "peer-conversation",
     "memory-ledger",
-    "memory-extract"
+    "memory-extract",
+    "memory-consolidate"
   ],
   "history": [
     {
@@ -636,6 +637,19 @@
       "accept": "memory-extract 24/24 + 全量 572/571 + 破坏验证 3 测试 + 1 编译",
       "acceptExit": 0,
       "approach": "生成与审查分离；三条准入规则；四组对象词表；结构化证据"
+    },
+    {
+      "n": 46,
+      "task": "memory-consolidate",
+      "title": "阶段 E3：Phase 2 巩固 + 接进装配",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读文档发现两处必须纠正：① 文档明确说我 E1 的 touchMemory 是错的——\"被检索则强度+0.2\"会让错误记忆永不衰减，改为 recordMemoryUse(helpful+0.2/harmful-0.3/neutral只记时间) + markRecalled(只读不动强度) ② 文档指出 CANDIDATE 永不进提示 → 永远没机会晋升的死锁，给了三条独立晋升路径，本轮实现②独立复现N=3。新增 memory-consolidate.ts：consolidate/冲突检测(保守，宁可漏判不误判)/索引渲染/索引上限(不拒绝写入返回advice)/审计链 sleepId。两个真 bug：Windows 上 join(dir,绝对路径).split(\"/\")[0] 得到 \"C:\" 导致 mkdir ENOENT；装配依赖 MEMORY.md 存在导致刚 confirm 的记忆进不了上下文（索引只在巩固时渲染），改为直接查账本。端到端验证记忆真的进了 prompt：段 ids 含 memory，prompt 有\"## 记忆索引\"。",
+      "testsBefore": 572,
+      "testsAfter": 589,
+      "accept": "memory-consolidate 15/15 + ledger 20/20 + 全量 589/588 + 端到端 prompt 含记忆",
+      "acceptExit": 0,
+      "approach": "修正强度语义；复现晋升解死锁；保守冲突判据；装配直查账本"
     }
   ],
   "blocked": [],
@@ -643,7 +657,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 E3：Phase 2 巩固（候选入账本 + MEMORY.md 渲染 + 冲突检测）+ 接进装配",
+  "next": "阶段 E4：SHY 衰减 + EPISODIC 删除闸门 + 睡眠整理 pendingSet；或先补抽取接线",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -709,6 +723,18 @@
       "evidence": "观察中 a-code 的回复出现在 90 秒观察窗口之后。",
       "decision": "未测量具体延迟分布，不能下结论说\"太慢\"。",
       "next": "测量 agent 从被唤醒到发言的延迟分布（含模型调用与工具步骤）。"
+    },
+    {
+      "what": "抽取（消息序列→候选）仍未调模型",
+      "evidence": "consolidate() 接受 MemoryCandidate[]，但代码里没有任何地方产生它。",
+      "decision": "这是记忆管线的最后一块。E1/E2/E3 都把契约与审查做完了，缺的只是\"谁来产出候选\"。",
+      "next": "设计抽取提示词 + 产出解析；解析失败要能退化为空集（允许空手而归）。"
+    },
+    {
+      "what": "冲突只记录，还没\"醒来后主动问人\"",
+      "evidence": "ConflictRecord 进了 sleep/<id>.json，但没进上下文、也没通知人。",
+      "decision": "文档 §1.6.5 要求「醒来后主动问：我原先记的是 X，昨天看到的是 Y，哪个对？」未实现。",
+      "next": "把未决冲突放进装配（作为 pending 类段），让 agent 自己提问。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

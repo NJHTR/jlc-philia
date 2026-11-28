@@ -331,6 +331,84 @@ export async function confirmMemory(
   return updated;
 }
 
+// ── 晋升路径（解决"候选永不进提示"的死锁）────────────
+
+/**
+ * ★ 文档在这里指出过一个真实的死锁，本文件必须避开它。
+ *
+ * 记忆 §1.6.5：
+ *   「规则 A：CANDIDATE 永不进提示；规则 B：成功使用后晋升为 ACTIVE。
+ *    如果 CANDIDATE 永不进提示，它就永远没有机会被"使用"，于是永远不能晋升。
+ *    **这是一个逻辑死锁。**」
+ *
+ * 文档给的解法：**验证不必通过日常使用**。三条独立路径：
+ *
+ *   ① 人类确认        —— 人看独立的待审列表（不是对话上下文）→ confirmMemory
+ *   ② 独立复现 N=3    —— 睡眠时在**新的** episode 上再观察到一致结论 → 本函数
+ *   ③ 受控试验        —— 显式用于一次隔离可回滚的验证任务，带"待验证"标记
+ *
+ * 〔本函数实现的是路径②〕因为路径①已经由 confirmMemory 覆盖，
+ * 路径③需要一套受控试验的基础设施（沙箱、回滚、验收），属于更后面的阶段。
+ *
+ * 〔为什么 N=3 而不是 N=2〕文档写的就是 N=3。两次可能是巧合，
+ * 三次一致才有统计意义——这与"confidence 只来自确认与结果"是同一种谨慎。
+ */
+export const REPRODUCTION_THRESHOLD = 3;
+
+/**
+ * 记录一次独立复现：在**新的** episode 上观察到一致结论。
+ *
+ * 〔"新的"是关键〕同一条消息不能算两次复现——
+ * 那会让"复现"退化成"我自己又看了一遍自己的证据"。
+ * 所以调用方必须传入新的 evidence，且函数会拒绝重复的证据。
+ *
+ * 达到阈值 → 自动晋升 ACTIVE（这条路径**不需要**进提示）。
+ */
+export async function recordReproduction(
+  root: string,
+  agentId: string,
+  key: string,
+  evidence: string,
+  now: number = Date.now(),
+): Promise<{ entry: MemoryEntry; promoted: boolean } | null> {
+  let result: { entry: MemoryEntry; promoted: boolean } | null = null;
+
+  await mutate(root, agentId, (ledger) => {
+    const entry = ledger.entries.find((e) => e.key === key);
+    if (entry === undefined) return;
+    if (entry.status !== 'CANDIDATE') return;
+
+    // 复现证据追加到 evidence（用分隔符隔开，便于人读）
+    const seen = entry.evidence.split(' | ');
+    if (seen.includes(evidence)) {
+      // 同一条证据不能算两次——否则"复现"变成"重读自己"
+      result = { entry, promoted: false };
+      return;
+    }
+    entry.evidence = [...seen, evidence].join(' | ');
+    const count = entry.evidence.split(' | ').length;
+    // 首条证据是抽取时的原始证据，复现次数 = 证据数 - 1
+    const reproductions = count - 1;
+
+    if (reproductions >= REPRODUCTION_THRESHOLD) {
+      entry.status = 'ACTIVE';
+      // 复现出来的置信度低于人类确认——它是统计证据，不是断言
+      entry.confidence = Math.max(entry.confidence, 0.7);
+      entry.expiresAt = null;
+      entry.provenance = {
+        ...entry.provenance,
+        at: new Date(now).toISOString(),
+        confidence: entry.confidence,
+      };
+      result = { entry, promoted: true };
+    } else {
+      result = { entry, promoted: false };
+    }
+  });
+
+  return result;
+}
+
 /**
  * 用新证据取代旧记忆（旧 → SUPERSEDED，新 → 指定状态）。
  *
@@ -382,26 +460,62 @@ export async function supersedeMemory(
 }
 
 /**
- * 把一个记忆标记为"被检索过"——按 SHY 曲线增强强度。
+ * 记录一次"记忆被用上了"。
  *
- * 〔为什么检索就增强〕记忆 §1.6.6：`每次被检索: strength += 0.2（上限 1.0）`。
- * 反复被用到的东西活下来，没人提的自然衰减。
+ * ★ **只在 outcome = helpful 时增强强度。**
+ *
+ * 〔文档明确纠正过这一点〕记忆 §1.6.5 末：
+ *   「〔强度只在 helpful 时增强〕上一版写"被检索则强度 +0.2"——这是错的：
+ *    **检索了但没用上也在强化**。正确做法是只在 `memory_use.outcome = helpful` 时增强。」
+ *
+ * 〔为什么这个区别重要〕如果"被读进上下文"就算强化，那么一条**每次都被读、
+ * 每次都被忽略**的错误记忆会越来越强，永远不会衰减——那正是"记忆自我增殖"
+ * 的另一种形式，只是通过了检索这条路径。
+ *
+ * 所以这里分两件事：
+ *   · `lastRecalledAt` —— 它被读过（只用于观察，不影响强度）
+ *   · `strength` —— 它被证明有用（只由 helpful 触发）
  */
-export async function touchMemory(
+export async function recordMemoryUse(
   root: string,
   agentId: string,
   key: string,
+  outcome: 'helpful' | 'neutral' | 'harmful',
   now: number = Date.now(),
 ): Promise<MemoryEntry | null> {
   let updated: MemoryEntry | null = null;
   await mutate(root, agentId, (ledger) => {
     const entry = ledger.entries.find((e) => e.key === key);
     if (entry === undefined) return;
-    entry.strength = Math.min(1, entry.strength + 0.2);
     entry.lastRecalledAt = new Date(now).toISOString();
+    if (outcome === 'helpful') {
+      entry.strength = Math.min(1, entry.strength + 0.2);
+    } else if (outcome === 'harmful') {
+      // 用错了要降权——否则错误记忆只要"被用一次"就能硬起来
+      entry.strength = Math.max(0, entry.strength - 0.3);
+    }
+    // neutral：只记检索时间，不动强度
     updated = entry;
   });
   return updated;
+}
+
+/**
+ * 记录一次"只是被读过"（没有判定有用与否）。
+ *
+ * **不动 strength**——只更新 `lastRecalledAt`，供观察与老化判断。
+ */
+export async function markRecalled(
+  root: string,
+  agentId: string,
+  key: string,
+  now: number = Date.now(),
+): Promise<void> {
+  await mutate(root, agentId, (ledger) => {
+    const entry = ledger.entries.find((e) => e.key === key);
+    if (entry === undefined) return;
+    entry.lastRecalledAt = new Date(now).toISOString();
+  });
 }
 
 /**

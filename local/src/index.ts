@@ -41,3 +41,4 @@ export * from './process.js';
 export * from './peer-bus.js';
 export * from './memory-ledger.js';
 export * from './memory-extract.js';
+export * from './memory-consolidate.js';
