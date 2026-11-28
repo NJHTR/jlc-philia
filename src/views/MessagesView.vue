@@ -620,12 +620,18 @@ watch(() => route.query.conversation, (value) => {
           <div v-if="!detailLoading && !detail.messages.length && live === null" class="inline-empty">还没有消息，发一条开始协作吧。</div>
         </div>
         <p v-if="messageError" class="composer-error" role="alert">{{ messageError }}</p>
+        <!--
+          ★ DOM 顺序 = 视觉顺序 = Tab 顺序。
+          原来是「工具栏 → 输入 → 发送」，视觉上工具栏在最上，
+          但发送按钮在右边，三者顺序对不上。改成「输入 → 工具栏 → 发送」，
+          Tab 键从输入框走到底部按钮，和眼睛看到的一致。
+        -->
         <div class="composer">
+          <textarea v-model="draft" class="composer-input" rows="1" :placeholder="`发送给 ${detail.name}`" aria-label="消息内容" @input="resizeComposer" @compositionend="resizeComposer" />
           <div class="composer-tools">
             <button type="button" aria-label="表情" title="表情功能暂未开放" disabled><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" /><path d="M7 12c.8 1 1.8 1.5 3 1.5s2.2-.5 3-1.5M7.5 8h.01M12.5 8h.01" /></svg></button>
             <button type="button" aria-label="附件" title="附件功能暂未开放" disabled><svg viewBox="0 0 20 20"><path d="m7 10.5 4.8-4.8a2.6 2.6 0 0 1 3.7 3.7L9 15.9a4 4 0 0 1-5.7-5.7l6.4-6.4" /></svg></button>
           </div>
-          <textarea v-model="draft" class="composer-input" rows="1" :placeholder="`发送给 ${detail.name}`" aria-label="消息内容" @input="resizeComposer" @compositionend="resizeComposer" />
           <button type="button" class="composer-send" :disabled="!draft.trim() || sending" @click="send">{{ sending ? '发送中' : '发送' }}</button>
         </div>
       </template>

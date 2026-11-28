@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 79,
+  "iteration": 80,
   "currentTask": null,
   "completed": [
     "patch",
@@ -71,7 +71,8 @@
     "warm-palette",
     "composer-capsule",
     "zindex",
-    "composer-focus"
+    "composer-focus",
+    "composer-split"
   ],
   "history": [
     {
@@ -1113,6 +1114,19 @@
       "accept": "vite build 1.16s + vue-tsc 0 + focus-compare.png 对照",
       "acceptExit": 0,
       "approach": ":focus-within 区分两态；去 blur 而非加大 blur；修掉冲突的旧媒体查询规则"
+    },
+    {
+      "n": 80,
+      "task": "composer-split",
+      "title": "输入框拆成两段：输入在上，操作按钮在下",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "原来乱在三处：①工具栏在输入框上方(rows 30px 1fr)，视野先撞一排图标 ②输入框只占左列(grid-column:1)，发送按钮独占右列，打字区被挤 ③发送按钮 align-self:end 掉到右列底部，与工具栏高度对不上。改成 rows「1fr auto」：行1 输入跨两列占满宽度，行2 工具栏在左列+发送在右列、都 align-self:center。★关键收益正是用户说的\"不会因为高度导致一些情况\"：原来工具栏在上，输入框长高会把工具栏推走；现在工具栏锚在底部不动，长高只影响上半部分，高度变化方向固定。连带调整：input padding 2/10/10→10/10/4（在最上面要与胶囊上沿留距离，底部紧跟工具栏）；tools 从 grid-column:1/-1 改成 1（否则占满整行会把发送挤到下一行）；send margin-bottom 8→6。DOM 顺序也从「工具栏→输入→发送」改成「输入→工具栏→发送」，让 DOM=视觉=Tab 顺序。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vue-tsc 0 + vite build 1.14s + composer-split.png 验证三种高度工具栏都锚定",
+      "acceptExit": 0,
+      "approach": "行定义反转 + 三元素重定位 + DOM 顺序对齐视觉"
     }
   ],
   "blocked": [],
@@ -1348,6 +1362,12 @@
       "evidence": "工具栏两个按钮是 disabled 无法 Tab 到，焦点只能在 textarea；:focus-within 行为实际未验证。",
       "decision": "CSS 逻辑正确但缺少运行时验证。",
       "next": "在浏览器里 Tab 进输入框确认柔光出现与消失时机。"
+    },
+    {
+      "what": "--composer-reserve 的 +28 呼吸空间可能偏大",
+      "evidence": "工具栏移到底部后输入框视觉重心上移，最高状态下 28px 额外留白显得空。",
+      "decision": "需要看真实截图决定是否缩到 +20。",
+      "next": "实测后调整 syncComposerReserve 里的常量。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
