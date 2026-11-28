@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 44,
+  "iteration": 45,
   "currentTask": null,
   "completed": [
     "patch",
@@ -35,7 +35,8 @@
     "proactive-skeleton",
     "skipped-reason",
     "peer-conversation",
-    "memory-ledger"
+    "memory-ledger",
+    "memory-extract"
   ],
   "history": [
     {
@@ -622,6 +623,19 @@
       "accept": "memory-ledger 18/18 + 全量 548/547 + 破坏验证 3 条（CANDIDATE 规则 2 条、置信度 1 条）",
       "acceptExit": 0,
       "approach": "loadForPrompt 作为唯一闸门；CANDIDATE 默认；supersede 保留旧记录"
+    },
+    {
+      "n": 45,
+      "task": "memory-extract",
+      "title": "阶段 E2：Phase 1 抽取契约与审查",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "读 §1.6.3/§1.6.4/§1.6.5。文档警告\"让模型总结今天学了什么会得到不可证伪的空话，比没有更糟\"，所以本轮不调模型，只做契约+审查，把生成与审查分开——审查必须能被单独测试，空话必须被代码挡住而非靠提示词。三条准入规则全部实现（可证伪/引用原始证据/必须具体）。三分法额外要求：self 必须填满 symptom→cause→fix→verification→stop（codex 做法，\"我做事谨慎\"填不进五段天然被挡）；preference 必须有用户原话。证据结构化（conversationId+messageHash+excerpt）解决文档列的四个裸 seq 问题；三态 LIVE/EXCERPT_ONLY/BROKEN。允许空手而归。测试暴露判据缺陷：第一版只收技术词，把\"对外发函前先列要件再问人\"判成空话——用户偏好天然是流程性的，只认技术词会整类挡掉最有价值的记忆；改成四组词表。破坏验证 4 条有效。",
+      "testsBefore": 548,
+      "testsAfter": 572,
+      "accept": "memory-extract 24/24 + 全量 572/571 + 破坏验证 3 测试 + 1 编译",
+      "acceptExit": 0,
+      "approach": "生成与审查分离；三条准入规则；四组对象词表；结构化证据"
     }
   ],
   "blocked": [],
@@ -629,7 +643,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 E2：Phase1 抽取（会话 → 三分法结构化候选，含准入规则）",
+  "next": "阶段 E3：Phase 2 巩固（候选入账本 + MEMORY.md 渲染 + 冲突检测）+ 接进装配",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
