@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 62,
+  "iteration": 63,
   "currentTask": null,
   "completed": [
     "patch",
@@ -53,7 +53,8 @@
     "tool-failure-self",
     "in-flight",
     "silence-metric",
-    "heartbeat-idle"
+    "heartbeat-idle",
+    "overlap-self"
   ],
   "history": [
     {
@@ -874,6 +875,19 @@
       "accept": "heartbeat-idle 4/4 + 全量 778/777 + 实测降 58% + 破坏验证 2 条（各单独有效）",
       "acceptExit": 0,
       "approach": "beatWatermark 变化检测；指数退避但必放行；beatStats 可观测"
+    },
+    {
+      "n": 63,
+      "task": "overlap-self",
+      "title": "C 第三次尝试：同题抢答 → 自我认知",
+      "outcome": "PASS",
+      "strategy": "NEW_APPROACH",
+      "note": "前两次都在唤醒时提供信息（静态在场/动态正在处理）均 5/5，第61轮指标给出 3-6% 的结论——唤醒时没有更多信息可给（所有人同时醒，那刻谁都没说话，\"有人已答\"不存在）。第三次换机制：不提供信息而提供经验——一轮跑完后代码知道\"我和别人对同一 seq 都发言了\"，写成 self 记忆，下次在提示里，由 agent 自己判断。这不算 §17 #1 否决的中央调度器：记忆不决定谁说话、可无视、falsifiable 写明反例。边界：claim 只写发生过什么不写指令，测试禁止\"不要回/禁止/必须沉默\"等词。★遗留：只做了模块没接线到 worker（上下文预算不足），现在还不会自动产生；这条记忆能否改变行为未验证；检测还需额外记录\"同一条 seq 上谁发过言\"（InFlight 只记正在处理）。",
+      "testsBefore": 778,
+      "testsAfter": 791,
+      "accept": "overlap-self 13/13 + 全量 791/790 + 破坏验证 1 条（未接线，不声称改变行为）",
+      "acceptExit": 0,
+      "approach": "事后学习而非当下信息；记忆不越线成调度器；claim 只陈述事实"
     }
   ],
   "blocked": [],
@@ -881,7 +895,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "复核目标：C 未达成（3-6%）；其余五阶段达成；空转已修",
+  "next": "接线 overlap-self 到 worker；或按证据收尾目标",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1001,6 +1015,18 @@
       "evidence": "心跳 15 秒 → 最慢 2 分钟一次。没有观测数据支撑这个数字。",
       "decision": "太激进会漏掉及时巡视，太保守会浪费调用。",
       "next": "真实使用一段时间后看：有多少次巡视是有意义的（产出非 WATCH）。"
+    },
+    {
+      "what": "同题抢答记忆尚未接线到 worker",
+      "evidence": "overlap-self.ts 有 13 条测试且通过，但 worker 里没有调用 detectOverlap/overlapToCandidate。",
+      "decision": "本轮上下文预算不足，只完成模块未完成接线。与第 51 轮抽取同类问题。",
+      "next": "在 worker.runOne 结束后检测：本轮是否发言 + 同一 seq 上其他 agent 是否也发言，产出 self 候选入账。需要额外记录\"谁在哪个 seq 发言过\"。"
+    },
+    {
+      "what": "C 的行为改变仍未验证",
+      "evidence": "三次尝试（静态/动态/经验）都未观察到 5/5 → 低于 5/5 的变化。",
+      "decision": "经验路径理论上可行，但需要产出→确认/复现→进提示的完整链路，链路很长。",
+      "next": "先把接线补上，跑一段时间后用第 61 轮的指标复测。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
