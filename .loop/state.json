@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 53,
+  "iteration": 54,
   "currentTask": null,
   "completed": [
     "patch",
@@ -44,7 +44,8 @@
     "sleep-scheduling",
     "extraction-wiring",
     "extraction-production",
-    "self-cognition"
+    "self-cognition",
+    "memory-visible"
   ],
   "history": [
     {
@@ -748,6 +749,19 @@
       "accept": "self-from-defer 10/10 + 全量 696/695 + 破坏验证 5 条 + 端到端 self/ 落盘",
       "acceptExit": 0,
       "approach": "claim 写行为；证据用 wake；falsifiable 具体到可观察；代码产出而非模型"
+    },
+    {
+      "n": 54,
+      "task": "memory-visible",
+      "title": "记忆可见：接口 + 面板",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "此前记忆只在文件里，人看不到也就无法确认——而确认流程（晋升路径①）需要人看。服务端加 MemoryView + memoryOverview（inPrompt/statusLabel/evidenceState/category，视图与账本分开避免界面层重复解释状态）+ GET /api/v1/agents/:id/memory。前端 MemoryPanel：先分\"生效/待确认\"而非按三分法分组（人第一个问题是\"它现在会怎么做事\"，只有 ACTIVE 影响行为），CANDIDATE 标\"不影响行为\"并用虚线边框，证据永远显示，不提供编辑入口（等于绕过确认）。实测三类记忆分组正确。破坏验证：inPrompt 恒 true 挂 3 条、不检测 BROKEN 挂 2 条。",
+      "testsBefore": 696,
+      "testsAfter": 710,
+      "accept": "memory-view 14/14 + 全量 710/709 + vue-tsc 0 + vite build + 实测三分组正确 + 破坏验证 5 条",
+      "acceptExit": 0,
+      "approach": "MemoryView 与账本分开；先分生效/待确认；证据永远显示"
     }
   ],
   "blocked": [],
@@ -755,7 +769,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "抽取质量 20 次统计；或从工具失败模式产出更多 self 候选",
+  "next": "记忆确认按钮（POST confirm）——让晋升路径①在界面上走得通",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -851,6 +865,18 @@
       "evidence": "其他自我认知（如\"改文件后忘记跑测试\"）仍需模型从文本看出，而模型看不到工具调用序列。",
       "decision": "工具调用序列里的失败模式是个独立信号源，但目前没有产出 self 候选的代码。",
       "next": "从 toolSteps 里识别重复失败模式（同一工具连续失败），转成 self 候选。"
+    },
+    {
+      "what": "确认操作没有界面按钮",
+      "evidence": "接口能读记忆，但没有\"这条对/不对\"的点击入口；晋升路径①（人类确认）只能靠 CLI。",
+      "decision": "面板能看但不能操作，确认流程走不通。这是记忆可见之后最明显的缺口。",
+      "next": "加 POST /api/v1/agents/:id/memory/:key/confirm 与面板按钮。"
+    },
+    {
+      "what": "资历的 activeDays 恒为 0",
+      "evidence": "接口里 computeConsolidationLevel 传的是 { activeDays: 0 }，所以\"老员工\"永远到不了。",
+      "decision": "需要\"首次活动时间\"的来源（唤醒记录最早一条）。",
+      "next": "从 wakes.ndjson 最早记录推算 activeDays。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

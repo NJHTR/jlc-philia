@@ -823,3 +823,23 @@
   border-radius: 6px;
   transition: background 260ms ease;
 }
+
+/* 记忆入口：标题栏右侧的小按钮。
+   只用文字与一点颜色，不加底色——它是个旁支入口，不该抢标题的注意力。 */
+.memory-entry {
+  margin-left: auto;
+  background: none;
+  border: none;
+  padding: 0 2px;
+  font: inherit;
+  font-size: 11px;
+  color: #2f6f9f;
+  cursor: pointer;
+}
+.memory-entry:hover {
+  text-decoration: underline;
+}
+/* 记忆面板与消息区之间留一点呼吸，但不要成为独立卡片 */
+.memory-panel {
+  border-bottom: 1px solid rgba(60, 68, 80, 0.08);
+}

@@ -613,3 +613,156 @@ export function computeConsolidationLevel(
 
   return { level: clamped, band, semanticCount, proceduralCount, relationCount, activeDays };
 }
+
+// ── 对外视图（供界面与 API）────────────────────────
+
+/**
+ * 一条记忆的展示视图。
+ *
+ * 〔为什么要单独一个形状而不是直接返回账本条目〕因为界面要显示的东西
+ * 与账本要存的东西不同：
+ *   · 界面要"状态的中文说法""证据是否还能核对"
+ *   · 账本要机器可读的原始字段
+ * 混在一起会让界面层开始"解释"状态值，那是重复的业务逻辑。
+ *
+ * 〔为什么带 evidenceState〕文档 §1.6.4：证据有 LIVE / EXCERPT_ONLY / BROKEN
+ * 三态，而 BROKEN 应该是零——把它暴露出来，人才能发现删除闸门出了 bug。
+ */
+export interface MemoryView {
+  key: string;
+  /** 三分法归类：偏好 / 知识 / 自我认知。 */
+  category: 'preference' | 'rule' | 'self';
+  layer: MemoryLayer;
+  scope: MemoryScope;
+  scopeRef: string;
+  text: string;
+  status: MemoryStatus;
+  /** 状态的中文说法（界面直接用，不再自己 if/else）。 */
+  statusLabel: string;
+  confidence: number;
+  importance: number;
+  strength: number;
+  evidence: string;
+  /** 证据现在还能不能核对。 */
+  evidenceState: 'LIVE' | 'EXCERPT_ONLY' | 'BROKEN';
+  /** 能进提示吗（= ACTIVE）。界面据此显示"是否影响行为"。 */
+  inPrompt: boolean;
+  createdAt: string;
+  expiresAt: string | null;
+  supersedesId: string | null;
+  /** 审计：这条是哪来的。 */
+  provenance: MemoryProvenance;
+}
+
+const STATUS_LABEL: Record<MemoryStatus, string> = {
+  CANDIDATE: '待确认',
+  ACTIVE: '已生效',
+  SUPERSEDED: '已被取代',
+  ARCHIVED: '已归档',
+  EXPIRED: '已过期',
+};
+
+/** 从 layer + scope 推三分法归类（与目录约定一致）。 */
+export function categoryOf(entry: MemoryEntry): MemoryView['category'] {
+  if (entry.scope === 'SELF') return 'self';
+  if (entry.layer === 'RELATION' || entry.scope === 'PERSON' || entry.scope === 'PROJECT_USER') {
+    return 'preference';
+  }
+  return 'rule';
+}
+
+/**
+ * 把账本条目转成展示视图。
+ *
+ * 〔evidenceState 为什么默认 LIVE〕这里没有消息原文可查（那是会话层的知识）。
+ * 保守地标 LIVE，由调用方按需覆盖——**宁可显示"可核对"也不要误报"原文已清理"**，
+ * 后者会让人以为记忆不可信。
+ */
+export function toMemoryView(entry: MemoryEntry): MemoryView {
+  return {
+    key: entry.key,
+    category: categoryOf(entry),
+    layer: entry.layer,
+    scope: entry.scope,
+    scopeRef: entry.scopeRef,
+    text: entry.canonicalText,
+    status: entry.status,
+    statusLabel: STATUS_LABEL[entry.status],
+    confidence: entry.confidence,
+    importance: entry.importance,
+    strength: entry.strength,
+    evidence: entry.evidence,
+    evidenceState: entry.evidence.trim() === '' ? 'BROKEN' : 'LIVE',
+    inPrompt: entry.status === 'ACTIVE',
+    createdAt: entry.provenance.at,
+    expiresAt: entry.expiresAt,
+    supersedesId: entry.supersedesId,
+    provenance: entry.provenance,
+  };
+}
+
+/** 记忆总览：给人看"这个 agent 学到了什么"。 */
+export interface MemoryOverview {
+  agentId: string;
+  /** 按三分法分组。 */
+  groups: Array<{ category: MemoryView['category']; label: string; items: MemoryView[] }>;
+  counts: {
+    total: number;
+    active: number;
+    candidate: number;
+    archived: number;
+    expired: number;
+    superseded: number;
+  };
+  /** 资历（记忆 §1.5）。 */
+  level: { level: number; band: string };
+  /** 有没有异常证据（BROKEN 应该为零）。 */
+  brokenEvidence: number;
+}
+
+const CATEGORY_LABEL: Record<MemoryView['category'], string> = {
+  preference: '关于人的偏好',
+  rule: '关于项目的事实',
+  self: '关于我的认知',
+};
+
+/**
+ * 生成记忆总览。
+ *
+ * 〔为什么先分组再排序〕因为人看记忆时的第一个问题是"它知道什么类型的"，
+ * 第二个才是"具体哪条"。按三分法分组直接回答第一个问题。
+ */
+export function memoryOverview(
+  agentId: string,
+  ledger: MemoryLedger,
+  level: { level: number; band: string },
+): MemoryOverview {
+  const views = ledger.entries.map(toMemoryView);
+  const groups = (['preference', 'rule', 'self'] as const).map((category) => ({
+    category,
+    label: CATEGORY_LABEL[category],
+    items: views
+      .filter((v) => v.category === category)
+      // 已生效的排前面：它们是真正影响行为的那部分
+      .sort((a, b) => {
+        if (a.inPrompt !== b.inPrompt) return a.inPrompt ? -1 : 1;
+        if (b.importance !== a.importance) return b.importance - a.importance;
+        return b.strength - a.strength;
+      }),
+  }));
+
+  return {
+    agentId,
+    groups,
+    counts: {
+      total: views.length,
+      active: views.filter((v) => v.status === 'ACTIVE').length,
+      candidate: views.filter((v) => v.status === 'CANDIDATE').length,
+      archived: views.filter((v) => v.status === 'ARCHIVED').length,
+      expired: views.filter((v) => v.status === 'EXPIRED').length,
+      superseded: views.filter((v) => v.status === 'SUPERSEDED').length,
+    },
+    level,
+    brokenEvidence: views.filter((v) => v.evidenceState === 'BROKEN').length,
+  };
+}

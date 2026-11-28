@@ -31,6 +31,7 @@ import { requireSelf, type SelfIdentity } from './identity.js';
 import type { AgentWorker } from './worker.js';
 import { AuthError, type AuthService } from './auth.js';
 import { toActivityView, toWakeViews } from './agent-activity.js';
+import { loadLedger, memoryOverview, computeConsolidationLevel } from './memory-ledger.js';
 import type { Broadcaster } from './broadcast.js';
 import { PeerBus } from './peer-bus.js';
 import { readWakeTraces } from './agent-state.js';
@@ -417,6 +418,32 @@ async function handle(
       toActivityView(w.agentId, w.recentToolSteps(), w.snapshot()),
     );
     writeJson(res, 200, { agents: views });
+    return;
+  }
+
+  // GET /api/v1/agents/:id/memory —— 这个 agent 学到了什么（三分法分组）
+  //
+  // 〔为什么要这个端点〕在此之前记忆只存在于文件里，人看不到 agent 学到什么，
+  // 也就无法判断这些记忆对不对。**看不到的记忆是不可信的。**
+  const memoryMatch = /^\/api\/v1\/agents\/([^/]+)\/memory$/.exec(path);
+  if (method === 'GET' && memoryMatch) {
+    const agentId = decodeURIComponent(memoryMatch[1]!);
+    try {
+      const ledger = await loadLedger(root, agentId);
+      // 资历：activityDays 先给 0（首次活动时间还没有统计来源），
+      // 它只影响 band 的"老员工"判定，不影响这轮的展示。
+      const level = computeConsolidationLevel(ledger, { activeDays: 0 });
+      const overview = memoryOverview(agentId, ledger, {
+        level: level.level,
+        band: level.band,
+      });
+      writeJson(res, 200, overview);
+    } catch (e) {
+      writeJson(res, 500, {
+        code: 'MEMORY_READ_FAILED',
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
     return;
   }
 
