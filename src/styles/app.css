@@ -78,7 +78,34 @@
     .login-action svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .login-action:focus-visible { outline: 2px solid #3478e5; outline-offset: 2px; }
     .app-body { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; min-height: 0; }
-    .rail { position: relative; isolation: isolate; align-self: center; width: 68px; height: min(220px, calc(100% - 24px)); min-width: 0; min-height: 0; margin: 0 auto; overflow: hidden; border: 1px solid rgba(255,255,255,.9); border-radius: 28px; background-clip: padding-box; box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 10px 25px rgba(41,72,92,.12); }
+    .rail {
+  position: relative;
+  isolation: isolate;
+  /*
+   * ★ 顶部对齐，不是垂直居中。
+   *
+   * 〔为什么〕原来 align-self: center 让导航栏飘在第一列的**正中**——
+   * 会话列表从顶部开始排，而导航栏悬在半空，两者没有任何对齐关系。
+   * 截图里能直接看出"它不属于任何东西"。
+   *
+   * 导航栏通常贴顶（与列表首项对齐），这样它读起来像"这一列的头"，
+   * 而不是浮在中间的一块玻璃。
+   */
+  align-self: start;
+  width: 72px;
+  /* 〔为什么不再压到 220px〕两个图标 + 文字在 220px 里很挤，
+     而且高度太小会显得"胶囊里塞不满"。给到 300px 上限，留出呼吸。 */
+  height: min(300px, calc(100% - 20px));
+  min-width: 0;
+  min-height: 0;
+  /* 贴顶需要一点上边距，和列表顶部对齐 */
+  margin: 6px auto 0;
+  overflow: hidden;
+  border: 1px solid rgba(255,255,255,.9);
+  border-radius: 32px;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 10px 25px rgba(41,72,92,.12);
+}
     .rail-glass { position: absolute; inset: 0; z-index: 0; display: block; width: 100%; height: 100%; overflow: hidden; opacity: 0; pointer-events: auto; touch-action: none; transition: opacity 160ms ease-out; }
     html.glass-ready .rail-glass { opacity: 1; }
     .rail-items { position: absolute; z-index: 1; top: 50%; left: 0; width: 100%; height: min(192px, calc(100% - 24px)); display: flex; flex-direction: column; transform: translateY(-50%); pointer-events: none; }
@@ -179,20 +206,44 @@
    * 用户明确说过"还是有底色"。现在区域有了纸纹底纹，气泡的作用变了：
    * 它不再是装饰，而是让文字从纹路里"站出来"的一层薄膜。
    *
-   * 〔为什么是半透明而不是实白〕实白会把底纹整块盖住，纸感断在气泡边缘；
-   * 0.78 的白让底纹以极弱的方式透上来，气泡边缘不显得"贴上去的"。
-   *
    * 〔为什么阴影只有 2px 且几乎不可见〕气泡只需要"离纸面一点点"，
    * 不需要"飘起来"。重阴影会把它变回卡片。
    */
-  padding: 9px 13px;
-  border: 1px solid rgba(255, 255, 255, .85);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, .78);
+  /*
+   * ★ 内边距加大到 14/18。
+   *
+   * 〔为什么〕9×13 时文字几乎贴着气泡边缘，看起来像"文字刚好被框住"，
+   * 而不是"文字住在一个气泡里"。用户明确要"边框大一些、内边距大一些"。
+   */
+  padding: 14px 18px;
+  /*
+   * ★ 边框从白色改成极淡的冷灰。
+   *
+   * 〔为什么〕底色提到 .94 之后，气泡与页面底色（#fafbfc）几乎同色，
+   * 纯白边框等于没有边框——气泡"消失"了。截图验证过：
+   * 接收侧的白气泡看不出边界，只有发侧绿气泡可见。
+   *
+   * 冷灰边框给一条能看见的界线，但不至于变成"卡片"。
+   */
+  border: 1px solid rgba(214, 226, 234, .9);
+  border-radius: 14px;
+  /*
+   * ★ 底色从 .78 提到 .94。
+   *
+   * 〔为什么〕.78 太透了：截图里文字直接压在纸纹线条上，读起来要"穿过"
+   * 背景。气泡的作用是给文字一个稳的落点——它应该**接近实白，
+   * 但保留一点点透**（.94 让纹路只剩极淡的影子，不再是干扰）。
+   *
+   * 〔为什么不干脆给 1.0〕全实白会让气泡变成"纸上一块贴纸"，
+   * 边缘和纸张割裂。.94 仍有纸感，但不影响阅读。
+   */
+  background: rgba(255, 255, 255, .94);
   color: #2b3138;
   font-size: 14px;
   line-height: 1.65;
-  box-shadow: 0 1px 2px rgba(52, 76, 92, .05);
+  /* 〔为什么从 2px/.05 提到 3px/.08〕同色问题上，阴影是唯一还能
+     让气泡"离开纸面一毫米"的信号。仍然很轻——不要变回卡片。 */
+  box-shadow: 0 1px 3px rgba(52, 76, 92, .08);
   /* 让气泡在纹路上有一点点"存在感"，但不抢文字 */
   backdrop-filter: blur(.4px);
   /*
@@ -206,8 +257,8 @@
     .bubble.outgoing {
   align-self: flex-end;
   /* 发出的一侧给一点暖色，和接收侧区分开——不靠位置也认得出来 */
-  background: rgba(236, 247, 238, .82);
-  border-color: rgba(226, 240, 229, .9);
+  background: rgba(233, 245, 235, .95);
+  border-color: rgba(203, 224, 208, .9);
 }
     .message-item { display: flex; max-width: min(82%, 680px); flex-direction: column; align-self: flex-start; gap: 5px; }
     .message-item.outgoing { align-self: flex-end; align-items: flex-end; }
@@ -232,7 +283,7 @@
       .app-topbar { gap: clamp(8px,1vw,14px); padding-inline: clamp(9px,1vw,16px); border-radius: var(--panel-radius); }
       .brand-logo { height: clamp(26px,3.45vh,36px); }
       .app-body { grid-template-columns: var(--rail-width) minmax(0,1fr); gap: var(--shell-gap); }
-      .rail { width: calc(var(--rail-width) - 4px); height: min(clamp(210px,27vh,252px),calc(100% - 24px)); border-radius: calc(var(--rail-width) / 2); }
+      .rail { width: calc(var(--rail-width) - 4px); height: min(clamp(260px,34vh,320px),calc(100% - 20px)); border-radius: calc(var(--rail-width) / 2); }
       .view.active.chat-view { grid-template-columns: clamp(220px,25%,360px) minmax(0,1fr); border-radius: var(--panel-radius); }
       .chat-list { border-radius: calc(var(--panel-radius) - 1px) 0 0 calc(var(--panel-radius) - 1px); }
       .chat-main { grid-template-rows: clamp(46px,5.4vh,54px) minmax(0,1fr) auto; }

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 73,
+  "iteration": 74,
   "currentTask": null,
   "completed": [
     "patch",
@@ -65,7 +65,8 @@
     "memory-no-ui",
     "memory-share-impl",
     "chat-texture",
-    "bubble"
+    "bubble",
+    "bubble-padding-rail"
   ],
   "history": [
     {
@@ -1029,6 +1030,19 @@
       "accept": "vite build 1.08s + vue-tsc 0 + 渲染对照图 bubble-look.png",
       "acceptExit": 0,
       "approach": "半透明气泡而非实白；轻阴影；发侧淡绿；长串断行"
+    },
+    {
+      "n": 74,
+      "task": "bubble-padding-rail",
+      "title": "气泡加大内边距/调实；导航栏改为贴顶",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户看截图提三条：气泡内边距要大、内层不要太透、侧边导航位置不对。①padding 9x13→14x18（原来文字贴着边缘像被框住）②底色 .78→.94，但这引出新问题：气泡与页面底色 #fafbfc 几乎同色，纯白边框等于没有边框，接收侧白气泡直接消失只剩绿气泡可见——根因是 .78 时靠\"比背景更白\"区分，.94 后亮度差没了。修法不是退回透明度而是换边框色（白→rgba(214,226,234,.9)冷灰）并把阴影 2px/.05→3px/.08。为什么不能退回 .78：用户明确要\"不要太透\"是在解决文字压在纸纹上要穿过去的问题，退回等于撤销需求。③导航栏 align-self center→start，高度 220→300，圆角 28→32，原来飘在第一列正中与会话列表无对齐关系。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.06s + vue-tsc 0 + look3.png 验证三条都落实",
+      "acceptExit": 0,
+      "approach": "三条反馈逐个落实；透明度改动引出的同色问题用换边框色解决"
     }
   ],
   "blocked": [],
@@ -1036,7 +1050,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "share_memory 投递通道（第 71 轮遗留）或继续 UI 细节",
+  "next": "share_memory 投递通道（第 71 轮遗留）或继续 UI",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1228,6 +1242,12 @@
       "evidence": "background 为 rgba(255,255,255,.78) 与淡绿，未参数化。",
       "decision": "当前只有浅色主题。",
       "next": "做深色主题时把气泡底色改成 CSS 变量。"
+    },
+    {
+      "what": "导航栏依赖 liquid-glass 组件命中，pointer-events 为 none",
+      "evidence": ".rail-items 与 .rail-item 都是 pointer-events:none，点击由 liquid-glass 接管。",
+      "decision": "既有设计未动。但若玻璃组件在某浏览器没加载，导航会完全点不动。",
+      "next": "若出现兼容问题，应给 .rail-item 恢复 pointer-events 并让玻璃只负责视觉。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
