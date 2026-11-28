@@ -43,3 +43,4 @@ export * from './memory-ledger.js';
 export * from './memory-extract.js';
 export * from './memory-consolidate.js';
 export * from './memory-decay.js';
+export * from './memory-sleep.js';
