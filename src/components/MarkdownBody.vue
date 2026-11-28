@@ -27,6 +27,8 @@
 import { computed } from 'vue';
 
 import { parseMarkdown } from '../../local/src/markdown-parse.js';
+// 〔必须显式 import〕跨文件引用组件不会自动解析，漏了会导致运行时渲染成空。
+import MarkdownBlocks from './MarkdownBlocks.vue';
 
 const props = defineProps<{
   /** 原始 markdown 文本。 */

@@ -12,6 +12,15 @@
 import { computed } from 'vue';
 
 import type { MdNode } from '../../local/src/markdown-parse.js';
+/*
+ * 〔为什么必须显式 import〕Vue 的自引用（组件用同名标签引用自己）
+ * **只在同一个文件内有效**。跨文件的组件必须在源码里 import。
+ *
+ * 我第一次漏了这一行，结果构建还能成功（Vite 不报未解析组件），
+ * 但 `MarkdownInline` 没有打进产物 —— 运行时渲染成空。
+ * **这是一类"构建成功但界面空白"的隐形错误**，靠检查产物才发现。
+ */
+import MarkdownInline from './MarkdownInline.vue';
 
 const props = defineProps<{
   nodes: MdNode[];

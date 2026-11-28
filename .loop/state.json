@@ -1261,10 +1261,10 @@
       "title": "实现 R0+R1：markdown 解析器 + 行内码渲染",
       "outcome": "PASS",
       "strategy": "FIRST",
-      "note": "按 docs/render-design.md §14 落地 R0（解析器骨架+三级降级）+R1（段落/标题/粗斜删/行内码/列表/引用/链接/分隔线）。为什么先做这两个：§4.2.1 真实数据显示行内代码 112 条最高频、代码块 0 条，推翻了原本把代码块排前面的计划。产出：local/src/markdown-parse.ts 纯函数解析器 578 行零依赖产 AST、51 条测试、三个渲染组件 MarkdownInline/MarkdownBlocks/MarkdownBody、接线到 MessagesView 与 AgentMessage（含流式）。★关键决策：①解析器放 local/src 前端引用（沿用 squircle 先例，能对纯函数严格测试）②computed 就是缓存（纯函数天然只解析一次，实现 §9.3 不用额外写缓存）③★图片用专门 image 节点不复用 emphasis——第一版我用斜体包 alt 是错的，语义错误且渲染层分不清\"图片 alt\"与\"真斜体\"，R6 做占位卡时无法区分；这条是被测试逼出来的，测试断言 alt 可取却取不到才发现结构设计有问题。★安全三条线落地：解析器只产 text 节点+渲染层 {{ }} 转义（测试断言无 \"t\":\"html\"）、checkUrl 白名单 8 条测试、R1 不产 <img> 只显示 alt。三个 .vue 文件无一处 v-html。★降级八种全有测试。★「不猜」五条：:smile:、$x^2$、[^1]、snake_case、12:36 都原样。★破坏验证三处（白名单失效/去体积降级/图片改回 emphasis）10 条精确命中。",
+      "note": "按 docs/render-design.md §14 落地 R0（解析器骨架+三级降级）+R1（段落/标题/粗斜删/行内码/列表/引用/链接/分隔线）。为什么先做这两个：§4.2.1 真实数据显示行内代码 112 条最高频、代码块 0 条，推翻了原本把代码块排前面的计划。产出：local/src/markdown-parse.ts 纯函数解析器 578 行零依赖产 AST、51 条测试、三个渲染组件 MarkdownInline/MarkdownBlocks/MarkdownBody、接线到 MessagesView 与 AgentMessage（含流式）。★关键决策：①解析器放 local/src 前端引用（沿用 squircle 先例，能对纯函数严格测试）②computed 就是缓存（纯函数天然只解析一次，实现 §9.3 不用额外写缓存）③★图片用专门 image 节点不复用 emphasis——第一版我用斜体包 alt 是错的，语义错误且渲染层分不清\"图片 alt\"与\"真斜体\"，R6 做占位卡时无法区分；这条是被测试逼出来的，测试断言 alt 可取却取不到才发现结构设计有问题。★安全三条线落地：解析器只产 text 节点+渲染层 {{ }} 转义（测试断言无 \"t\":\"html\"）、checkUrl 白名单 8 条测试、R1 不产 <img> 只显示 alt。三个 .vue 文件无一处 v-html。★降级八种全有测试。★「不猜」五条：:smile:、$x^2$、[^1]、snake_case、12:36 都原样。★破坏验证三处（白名单失效/去体积降级/图片改回 emphasis）10 条精确命中。 ★提交后检查产物发现一个\"构建成功但界面空白\"的隐形 bug：MarkdownBlocks/MarkdownBody 用了 <MarkdownInline> 与 <MarkdownBlocks> 但没 import——Vue 的自引用只在同文件内有效，跨文件必须显式 import。vue-tsc 通过（模板组件名不参与类型检查）、vite build 通过（不报未解析组件）、单测通过（解析器与渲染无关），三者全过但运行时会渲染成空；唯一抓到它的是检查产物里有没有 md-inline-code 类名（0 处）。补 import 后 md-inline-code/md-link/md-quote/md-code 各出现 2 次。教训：Vue 组件的存在性必须在产物里验证，不能只看编译是否成功。",
       "testsBefore": 874,
       "testsAfter": 925,
-      "accept": "markdown 51/51 + 全量 925/924 + vue-tsc 0 + vite build 1.40s + 破坏验证 10 条命中",
+      "accept": "markdown 51/51 + 全量 925/924 + vue-tsc 0 + vite build + 产物含 md-inline-code/md-link/md-quote/md-code + 破坏验证 10 条命中",
       "acceptExit": 0,
       "approach": "纯函数解析器产 AST（不产 HTML 字符串）；渲染组件用 Vue 插值；安全判断集中在渲染层"
     }
@@ -1274,7 +1274,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "R2：代码块语言高亮 + 复制按钮；或 R3：表格 + 内部引用 file:line",
+  "next": "R2：代码块语言高亮 + 复制按钮；或给产物加\"预期类名\"检查",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1610,6 +1610,12 @@
       "evidence": "代码块无高亮（§10 二级降级，符合设计）、内部引用仍纯文本、表格当段落、附件断链、图片只显示 alt、性能预算未打点。",
       "decision": "按 §14 分批，本轮只做 R0+R1。",
       "next": "R2 代码块高亮与复制；R3 表格与内部引用。"
+    },
+    {
+      "what": "Vue 跨文件组件漏 import 不会被任何静态检查发现",
+      "evidence": "第 90 轮漏了 MarkdownInline 的 import：vue-tsc 通过、vite build 通过、单测通过，但产物里没有任何 md-* 类名，运行时渲染成空。",
+      "decision": "已补 import 并验证产物。但这类错误没有自动化防线。",
+      "next": "考虑加一条构建后检查：断言产物里出现预期的类名集合。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
