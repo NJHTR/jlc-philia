@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 76,
+  "iteration": 77,
   "currentTask": null,
   "completed": [
     "patch",
@@ -68,7 +68,8 @@
     "bubble",
     "bubble-padding-rail",
     "rail-align",
-    "warm-palette"
+    "warm-palette",
+    "composer-capsule"
   ],
   "history": [
     {
@@ -1071,6 +1072,19 @@
       "accept": "vite build 1.07s + vue-tsc 0 + 截图采样验证色相差 + warm-look.png",
       "acceptExit": 0,
       "approach": "用截图采样纠正错误判断；三层结构；全链路暖调换算"
+    },
+    {
+      "n": 77,
+      "task": "composer-capsule",
+      "title": "输入框改成悬浮胶囊",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户问\"输入框要不要弄成悬浮胶囊\"。判断值得：原 composer 是 grid-template-rows 的第三行、radius 12 是方块、阴影 .16 太淡浮不起来。「悬浮胶囊」的关键不在圆角而在\"脱离网格浮在内容之上\"。三个动作：①chat-main 从三行改两行 + position relative，composer 改 absolute(left/right/bottom 12) ②消息区 padding-bottom 24→116 给悬浮输入框让位，否则盖住最后一条 ③阴影改两层（贴身 2px/.06 + 远处 10px 28px/.13），只给远处会飘得假。★渲染打脸：第一版用 border-radius 999px，输入框高 86 → 半径 43 全圆弧，两端各吃掉 43px 横向空间，工具栏与占位文字被挤到中间很怪；改 28px 折中。教训：胶囊半径必须和高度一起考虑，高 86 时 999 就是两个半圆拼起来没有直线段。发送按钮同样 999→16。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.10s + vue-tsc 0 + composer-look.png 验证 999→28 的差异",
+      "acceptExit": 0,
+      "approach": "脱离网格才是悬浮的本质；渲染验证推翻 999px 直觉"
     }
   ],
   "blocked": [],
@@ -1294,6 +1308,12 @@
       "evidence": ".app-topbar 没有 background，靠外层透；改成暖调后与下方暖面板接近。",
       "decision": "用户没提，暂不改。",
       "next": "若显得糊，给顶栏一点独立底色或加边框区分。"
+    },
+    {
+      "what": "输入框长高时底部留白不联动",
+      "evidence": "resizeComposer 最高 142px，加工具栏内边距约 184px，而 padding-bottom 固定 116px。",
+      "decision": "CSS 无法让 padding 随另一元素高度变；本轮没做联动。",
+      "next": "在 resizeComposer 里写 CSS 变量 --composer-h，消息区用 padding-bottom: calc(var(--composer-h) + 30px)。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

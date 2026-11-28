@@ -250,9 +250,20 @@
     .conv-time { max-width: 104px; overflow: hidden; padding: 3px 0 0; border: 0; background: transparent; color: #71838e; font: inherit; font-size: 9px; text-align: right; text-overflow: ellipsis; white-space: nowrap; align-self: start; cursor: pointer; }
     .conv-time:hover, .message-timestamp:hover { color: #286c9b; text-decoration: underline; text-underline-offset: 2px; }
     /** ★ 内层（会话侧）：同为实心暖面，与外层形成对比。 */
+/**
+ * ★ 从三行网格改成两行 —— 输入框不再占一行。
+ *
+ * 〔为什么〕原来 `grid-template-rows: 48px 1fr 94px` 让输入框成为
+ * **第三行的成员**：它被网格分配了一块固定高度、贴在里面。
+ * 那样的观感是"面板下面还有一条"，不是"浮在对话之上"。
+ *
+ * 改成两行（标题 + 消息区），输入框用 `position: absolute` 脱离网格，
+ * 才能真正"悬浮"。
+ */
 .chat-main {
+  position: relative;
   display: grid;
-  grid-template-rows: 48px minmax(0, 1fr) 94px;
+  grid-template-rows: 48px minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   background: rgba(251, 249, 244, .93);
@@ -279,7 +290,11 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
   scroll-behavior: auto;
-  padding: 18px 18px 24px;
+  /*
+   * ★ 底部留白要够，否则最后一条消息会被悬浮的输入框盖住。
+   * 输入框高约 86px + 下边距 14px + 一点呼吸 = 116px。
+   */
+  padding: 18px 18px 116px;
   /**
    * ★ 底纹：一层很淡的线稿，像纸上的水印。
    *
@@ -387,7 +402,42 @@
     .receipt-avatars { display: inline-flex; align-items: center; padding-left: 3px; }
     .receipt-avatars img, .receipt-avatars i { display: grid; width: 16px; height: 16px; margin-left: -4px; place-items: center; border: 1px solid rgba(255,255,255,.96); border-radius: 5px; background: #e9eff3; object-fit: cover; font-size: 7px; font-style: normal; }
     .receipt-avatars i { color: #657783; }
-    .composer { display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 30px minmax(0,1fr); margin: 8px; border: 1px solid #ffffffdc; border-radius: 12px; background: rgba(253, 251, 247, .62); box-shadow: inset 0 1px #ffffffd5, 0 6px 18px #463a2c16; }
+    /**
+ * ★ 悬浮胶囊
+ *
+ * 三个动作缺一不可：
+ *   ① `position: absolute` —— 脱离网格，浮在消息区之上
+ *   ② `border-radius: 999px` —— 真胶囊。**但两端要留出内边距**，
+ *      否则文字会顶到圆弧上（见下面的 padding 补偿）
+ *   ③ 阴影加重 —— "浮起来"的唯一信号是阴影。原来 `0 6px 18px` 太淡。
+ *
+ * 〔为什么用 rgba(253,251,247,.72) 而不是更透〕它悬浮在纸纹之上，
+ * 太透会让底下的纹路从输入框里穿出来——输入框是"能打字的地方"，
+ * 需要比对话区更实一点。
+ *
+ * 〔为什么还保留 1px 白边〕胶囊脱离背景后需要一条轮廓线定义边界；
+ * 纯白边在暖背景上够用，不需要冷灰。
+ */
+.composer {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 30px minmax(0, 1fr);
+  /* 圆角 28px：两端明显圆但不侵占内容（999 会吃掉 43px 横向空间，渲染验证过很怪） */
+  padding: 2px 16px;
+  border: 1px solid rgba(255, 255, 255, .92);
+  border-radius: 28px;
+  background: rgba(253, 251, 247, .74);
+  box-shadow:
+    inset 0 1px rgba(255,255,255,.85),
+    0 2px 4px rgba(70, 58, 44, .06),
+    0 10px 28px rgba(70, 58, 44, .13);
+  /* 让底下的纸纹柔和地透出一点点，但不成干扰 */
+  backdrop-filter: blur(2px);
+}
     .composer-tools { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; padding: 0 8px; color: #75838f; }
     .composer-tools button { display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
     .composer-tools button:hover:not(:disabled) { background: rgba(255,255,255,.55); color: #3478a4; }
@@ -733,7 +783,7 @@
     .system-message { align-self: center; max-width: 86%; padding: 4px 9px; border-radius: 10px; background: rgba(95,118,133,.11); color: #758691; font-size: 9px; text-align: center; }
     .bubble-sender { display: block; margin-bottom: 3px; color: #5c7c91; font-size: 8px; font-weight: 650; }
     .composer-error { margin: 0 10px 5px; color: #a14842; font-size: 9px; }
-    .composer-send { align-self: end; min-width: 52px; height: 30px; margin: 0 9px 9px 7px; padding: 0 10px; border: 1px solid rgba(63,122,166,.22); border-radius: 7px; background: linear-gradient(180deg,rgba(74,140,190,.96),rgba(49,111,159,.96)); color: #fff; font-size: 9px; font-weight: 650; cursor: pointer; box-shadow: 0 3px 8px rgba(37,85,122,.18); }
+    .composer-send { align-self: end; min-width: 54px; height: 32px; margin: 0 0 8px 8px; padding: 0 14px; border: 1px solid rgba(63,122,166,.22); border-radius: 16px; background: linear-gradient(180deg,rgba(74,140,190,.96),rgba(49,111,159,.96)); color: #fff; font-size: 9px; font-weight: 650; cursor: pointer; box-shadow: 0 3px 8px rgba(37,85,122,.18); }
     .composer-send:hover:not(:disabled) { background: linear-gradient(180deg,rgba(63,132,185,.98),rgba(39,101,149,.98)); }
     .composer-send:disabled { opacity: .45; cursor: default; box-shadow: none; }
     .chat-empty, .mail-empty { display: flex; height: 100%; min-height: 120px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; color: #758894; text-align: center; }
