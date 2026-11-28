@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 72,
+  "iteration": 73,
   "currentTask": null,
   "completed": [
     "patch",
@@ -64,7 +64,8 @@
     "interrupt-self",
     "memory-no-ui",
     "memory-share-impl",
-    "chat-texture"
+    "chat-texture",
+    "bubble"
   ],
   "history": [
     {
@@ -1015,6 +1016,19 @@
       "accept": "vite build 1.05s + vue-tsc 0 错误 + 素材 HTTP 200 121KB + 渲染对照图确认可读性",
       "acceptExit": 0,
       "approach": "三次迭代；预处理素材而非调 CSS；按高度限制密度"
+    },
+    {
+      "n": 73,
+      "task": "bubble",
+      "title": "给消息加气泡",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第 40 多轮用户说过\"还是有底色\"时区域是纯色平面，气泡像浮在空白上的卡片所以去掉了。第 72 轮加了纸纹后气泡作用变了：不再是装饰，而是让文字从纹路里站出来的薄膜——同一视觉元素在不同底上意义不同。实现：padding 9x13、border-radius 12、background rgba(255,255,255,.78) 半透明（实白会盖住底纹让纸感断在边缘）、阴影仅 1px/2px/.05（气泡只需离纸面一点不需飘起来）、发侧淡绿 rgba(236,247,238,.82) 不靠位置也能认出。补了 overflow-wrap:anywhere + word-break（padding 后容器更紧，URL/错误码会撑破气泡；不用 overflow:hidden 因为会切掉内容看不出还有字）。gap 3→5px 因为气泡有了视觉边界。",
+      "testsBefore": 841,
+      "testsAfter": 841,
+      "accept": "vite build 1.08s + vue-tsc 0 + 渲染对照图 bubble-look.png",
+      "acceptExit": 0,
+      "approach": "半透明气泡而非实白；轻阴影；发侧淡绿；长串断行"
     }
   ],
   "blocked": [],
@@ -1022,7 +1036,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "share_memory 投递通道（上上轮遗留）或继续 UI",
+  "next": "share_memory 投递通道（第 71 轮遗留）或继续 UI 细节",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1202,6 +1216,18 @@
       "evidence": "public/chat-texture-light.jpg 是压平后的暖白底图。",
       "decision": "深色主题需要另做一张深色版；当前只有浅色。",
       "next": "若做深色主题，用同一算法反转基色生成一份。"
+    },
+    {
+      "what": "气泡没有尾巴，trace-block 也没跟着改",
+      "evidence": "气泡没有指向头像的小三角（消息里无头像）；.trace-block 仍是纯文字块。",
+      "decision": "尾巴要有头像才有意义；trace-block 含工具列表不适合圆角气泡。",
+      "next": "若加头像再加尾巴；trace-block 需单独设计。"
+    },
+    {
+      "what": "气泡底色写死，深色主题会突兀",
+      "evidence": "background 为 rgba(255,255,255,.78) 与淡绿，未参数化。",
+      "decision": "当前只有浅色主题。",
+      "next": "做深色主题时把气泡底色改成 CSS 变量。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -171,23 +171,45 @@
     .timestamp { margin-bottom: 5px; color: #667985; font-size: 10px; text-align: center; }
     .bubble {
   max-width: 74%;
-  /* ★ 去底色：消息不再是一个"卡片"，而是页面上的文字块。
-     用间距和抬头线分组，不用盒子。这也是用户要的方向。 */
-  padding: 2px 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
+  /**
+   * ★ 气泡：给文字一个"落点"。
+   *
+   * 〔为什么现在要气泡，而之前不要〕
+   * 之前区域是纯色平面，气泡会变成"浮在空白上的卡片"——那时候
+   * 用户明确说过"还是有底色"。现在区域有了纸纹底纹，气泡的作用变了：
+   * 它不再是装饰，而是让文字从纹路里"站出来"的一层薄膜。
+   *
+   * 〔为什么是半透明而不是实白〕实白会把底纹整块盖住，纸感断在气泡边缘；
+   * 0.78 的白让底纹以极弱的方式透上来，气泡边缘不显得"贴上去的"。
+   *
+   * 〔为什么阴影只有 2px 且几乎不可见〕气泡只需要"离纸面一点点"，
+   * 不需要"飘起来"。重阴影会把它变回卡片。
+   */
+  padding: 9px 13px;
+  border: 1px solid rgba(255, 255, 255, .85);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .78);
   color: #2b3138;
   font-size: 14px;
   line-height: 1.65;
-  box-shadow: none;
+  box-shadow: 0 1px 2px rgba(52, 76, 92, .05);
+  /* 让气泡在纹路上有一点点"存在感"，但不抢文字 */
+  backdrop-filter: blur(.4px);
+  /*
+   * ★ 换行：气泡有了 padding 之后，容器宽度比纯文字块更紧。
+   * 长串没空格的文本（URL、错误码、文件路径）会把气泡撑破，
+   * 所以必须允许在任意位置断行。
+   */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
     .bubble.outgoing {
   align-self: flex-end;
-  border: none;
-  background: transparent;
+  /* 发出的一侧给一点暖色，和接收侧区分开——不靠位置也认得出来 */
+  background: rgba(236, 247, 238, .82);
+  border-color: rgba(226, 240, 229, .9);
 }
-    .message-item { display: flex; max-width: min(80%, 680px); flex-direction: column; align-self: flex-start; gap: 3px; }
+    .message-item { display: flex; max-width: min(82%, 680px); flex-direction: column; align-self: flex-start; gap: 5px; }
     .message-item.outgoing { align-self: flex-end; align-items: flex-end; }
     .message-item .bubble { max-width: 100%; }
     .message-item .bubble.outgoing { align-self: auto; }
