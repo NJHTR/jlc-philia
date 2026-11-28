@@ -1,0 +1,128 @@
+<script setup lang="ts">
+/**
+ * 块级节点渲染（自递归）。
+ *
+ * 〔为什么单独一个组件〕引用块（`blockquote`）里面装的是**块节点**，
+ * 需要递归渲染。Vue 的 SFC 可以用文件名自引用，所以这里直接写
+ * `<MarkdownBlocks :nodes="…" />` 即可递归。
+ *
+ * 所有文本最终由 `MarkdownInline` 用 `{{ }}` 插值输出，
+ * 本文件同样**没有一处 `v-html`**。
+ */
+import { computed } from 'vue';
+
+import type { MdNode } from '../../local/src/markdown-parse.js';
+
+const props = defineProps<{
+  nodes: MdNode[];
+  /** 紧凑模式：标题层级压缩（消息气泡里不需要 4 级字号）。 */
+  compact?: boolean;
+}>();
+
+/** 标题的视觉层级：消息里最多 3–4 级（`§5.1`）。 */
+const maxLevel = computed(() => (props.compact === true ? 3 : 4));
+
+function level(raw: number): number {
+  return Math.min(Math.max(raw, 1), maxLevel.value);
+}
+</script>
+
+<template>
+  <template v-for="(node, i) in nodes" :key="i">
+    <div v-if="node.t === 'hr'" class="md-hr" />
+
+    <h1 v-else-if="node.t === 'heading' && level(node.level) === 1" class="md-h1">
+      <MarkdownInline :nodes="node.children" />
+    </h1>
+    <h2 v-else-if="node.t === 'heading' && level(node.level) === 2" class="md-h2">
+      <MarkdownInline :nodes="node.children" />
+    </h2>
+    <h3 v-else-if="node.t === 'heading'" class="md-h3">
+      <MarkdownInline :nodes="node.children" />
+    </h3>
+
+    <pre v-else-if="node.t === 'codeBlock'" class="md-code"><code>{{ node.v }}</code></pre>
+
+    <ul v-else-if="node.t === 'list' && !node.ordered" class="md-list">
+      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" /></li>
+    </ul>
+    <ol
+      v-else-if="node.t === 'list' && node.ordered"
+      class="md-list"
+      :start="node.start === 1 ? undefined : node.start"
+    >
+      <li v-for="(item, li) in node.items" :key="li"><MarkdownInline :nodes="item" /></li>
+    </ol>
+
+    <blockquote v-else-if="node.t === 'blockquote'" class="md-quote">
+      <MarkdownBlocks :nodes="node.children" :compact="compact" />
+    </blockquote>
+
+    <p v-else-if="node.t === 'paragraph'" class="md-p">
+      <MarkdownInline :nodes="node.children" />
+    </p>
+
+    <!--
+      §11.3 未知节点兜底：丢样式留文字。
+      〔为什么不是直接丢弃〕看不见内容比看见丑内容更糟（第 86 轮的教训）。
+    -->
+    <p v-else class="md-p"><MarkdownInline :nodes="[node]" /></p>
+  </template>
+</template>
+
+<style scoped>
+.md-p {
+  margin: 0 0 0.55em;
+  overflow-wrap: anywhere;
+}
+.md-p:last-child {
+  margin-bottom: 0;
+}
+.md-h1,
+.md-h2,
+.md-h3 {
+  margin: 0.7em 0 0.35em;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.md-h1 {
+  font-size: 1.26em;
+}
+.md-h2 {
+  font-size: 1.14em;
+}
+.md-h3 {
+  font-size: 1.04em;
+}
+.md-list {
+  margin: 0.15em 0 0.55em;
+  padding-left: 1.35em;
+}
+.md-list li {
+  margin: 0.1em 0;
+  overflow-wrap: anywhere;
+}
+.md-quote {
+  margin: 0.35em 0;
+  padding-left: 0.7em;
+  border-left: 2px solid rgba(60, 68, 80, 0.18);
+  color: #566070;
+}
+.md-hr {
+  margin: 0.7em 0;
+  height: 1px;
+  background: rgba(60, 68, 80, 0.14);
+}
+.md-code {
+  margin: 0.4em 0 0.6em;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(38, 46, 54, 0.055);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.92em;
+  line-height: 1.5;
+  /* 不换行：代码缩进语义比塞进宽度更重要（§6.2） */
+  white-space: pre;
+  overflow-x: auto;
+}
+</style>

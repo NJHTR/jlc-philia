@@ -11,6 +11,7 @@ import type { ChatMessage, Contact, ConversationDetail, ConversationSummary } fr
 import { avatarForId } from '../utils/avatar';
 import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
+import MarkdownBody from '../components/MarkdownBody.vue';
 import { subscribeStream, type StreamEvent } from '../api/stream';
 import { applySquircle, OUTER_RADIUS, INNER_RADIUS } from '../lib/squircle-apply';
 
@@ -635,7 +636,13 @@ watch(() => route.query.conversation, (value) => {
                   <span class="msg-sender">{{ message.senderName }}</span>
                   <hr class="msg-rule" />
                 </div>
-                <div class="msg-text">{{ message.content }}</div>
+                <!--
+                  ★ 消息正文走 markdown 渲染（第 90 轮，R1）。
+                  〔为什么不再直接插值〕真实数据里 112 条消息含行内代码，
+                  之前每一处反引号都原样显示（`docs/render-design.md §4.2.1`）。
+                  `MarkdownBody` 内部用 Vue 插值，**没有 v-html**（§7.3）。
+                -->
+                <div class="msg-text"><MarkdownBody :text="message.content" compact /></div>
               </div>
               <div class="message-meta">
                 <button type="button" class="message-timestamp" :title="exactTimeKeys.has(`message-${message.id}`) ? '切换为相对时间' : '点击查看精确时间'" @click.stop="toggleTime(`message-${message.id}`)">{{ timeLabel(`message-${message.id}`, message.createdAt) }}</button>

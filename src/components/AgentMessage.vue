@@ -26,6 +26,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import type { ChatMessage } from '../types/chat';
 import { avatarForId } from '../utils/avatar';
+import MarkdownBody from './MarkdownBody.vue';
 
 const emit = defineEmits<{ jump: [id: string] }>();
 
@@ -457,9 +458,19 @@ watch(
       </div>
     </div>
 
-    <!-- 正文：独立站在过程之外（照 DSH） -->
+    <!--
+      正文：独立站在过程之外（照 DSH）
+
+      ★ 走 markdown 渲染（第 90 轮，R1）。
+      真实数据里 agent 消息有 112 条含行内代码、24 条含粗体、65 条含
+      `docs/xxx.md:36` 这类内部引用 —— 之前全部原样显示反引号与星号。
+      见 `docs/render-design.md §4.2.1`。
+
+      〔为什么流式时也走 markdown〕否则打字过程中标记会"先出现后消失"。
+      `MarkdownBody` 的解析是 computed，文本不变不会重解析（§9.3）。
+    -->
     <div class="msg-text" :class="{ 'is-streaming': streaming }">
-      {{ streaming ? (liveContent ?? message.content) : message.content }}
+      <MarkdownBody :text="streaming ? (liveContent ?? message.content) : message.content" compact />
     </div>
 
     <p v-if="!streaming && message.content === '' && !reasoningText" class="msg-empty">（这一轮没有输出）</p>
