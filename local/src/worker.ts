@@ -832,6 +832,14 @@ export class AgentWorker {
           ...(step.skipped === 'DECISION_FAILED' && step.error !== null
             ? { error: step.error }
             : {}),
+          // ★ 失败时也要留下工具轨迹摘要。
+          //
+          // 〔为什么〕轨迹原本只随**消息**落盘，而失败不产生消息——
+          // 于是"为什么用尽步数"只能靠相邻成功轮推断，没有直接证据。
+          // 摘要很小（几个工具名），但它让失败**可诊断**。
+          ...(step.skipped === 'DECISION_FAILED' && this.toolSteps.length > 0
+            ? { toolTrail: summarizeToolSteps(this.toolSteps) }
+            : {}),
         }).catch(() => {
           // 痕迹写失败不该影响 agent 工作——它不是真相源
         });
@@ -1052,4 +1060,29 @@ export class AgentWorker {
 /** 一轮的唯一 id。同一轮里 decide 闭包与 turn_end 必须一致。 */
 function turnIdOf(agentId: string, seq: number): string {
   return `${agentId}-${seq}-${Date.now()}`;
+}
+
+/**
+ * 把工具步骤压成摘要（供失败痕迹使用）。
+ *
+ * 〔为什么截断参数〕痕迹是 ndjson，一行一条；完整参数可能上千字符。
+ * 诊断"在循环什么"只需要看前几十字符。
+ */
+export function summarizeToolSteps(
+  steps: readonly import('./tool-loop.js').ToolLoopStep[],
+): Array<{ name: string; ok: boolean; code?: string; args?: string }> {
+  const out: Array<{ name: string; ok: boolean; code?: string; args?: string }> = [];
+  for (const s of steps) {
+    for (const { call, result } of s.results ?? []) {
+      const raw = call.function.arguments;
+      out.push({
+        name: call.function.name,
+        ok: result.ok,
+        ...(result.code === null || result.code === undefined ? {} : { code: result.code }),
+        args: raw.length > 80 ? `${raw.slice(0, 79)}…` : raw,
+      });
+    }
+  }
+  // 只留最后 20 条：前面几步的细节用处不大，尾部才是"卡在哪"
+  return out.length > 20 ? out.slice(out.length - 20) : out;
 }

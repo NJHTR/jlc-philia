@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 67,
+  "iteration": 68,
   "currentTask": null,
   "completed": [
     "patch",
@@ -58,7 +58,8 @@
     "overlap-wire",
     "retest",
     "decision-failure-reason",
-    "tool-steps"
+    "tool-steps",
+    "failure-trail"
   ],
   "history": [
     {
@@ -944,6 +945,19 @@
       "accept": "全量 805/804 + 实测修复生效（同类失败消失、转为 JSON 解析失败）",
       "acceptExit": 0,
       "approach": "先看真实轨迹再定修法；提高上限有依据；用\"失败原因变化\"验证生效"
+    },
+    {
+      "n": 68,
+      "task": "failure-trail",
+      "title": "失败轮的工具轨迹写进唤醒痕迹 + C 结论归档",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "第 67 轮修步数用尽的方法不对：失败轮 trace 为空（轨迹只随消息落盘），只能靠相邻成功轮推断。加 WakeTraceLine.toolTrail（只留最后20条、参数截断80、成功时不写）。★第三次犯同一个错误：写完纯函数测试做破坏验证→0条挂，因为只测 summarizeToolSteps 没测 worker 是否调用。第42/50/62轮都记过这个教训又犯。补端到端测试（用 collectSegments 当钩子在轮内塞步骤）后 not ok 6 挂，抓到。同时把 C 的三次尝试与结构性原因写进 plan-freedom-memory.md 作为正式结论。",
+      "testsBefore": 805,
+      "testsAfter": 811,
+      "accept": "failure-tool-trail 6/6 + 全量 811/810 + 破坏验证（补端到端后生效）+ C 结论归档",
+      "acceptExit": 0,
+      "approach": "toolTrail 摘要；端到端测试补洞；把结论写进计划文档"
     }
   ],
   "blocked": [],
@@ -951,7 +965,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "查 JSON 解析失败（seq 297）；或把失败轮轨迹写进唤醒痕迹",
+  "next": "目标复核：六阶段中 C 未达成（已归档为结构性结论），其余达成",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1095,12 +1109,6 @@
       "evidence": "第 67 轮实测出现 seq=297 \"JSON 解析失败：Expected , or ] after array element in JSON at position 952\"。",
       "decision": "位置 952 提示输出被截断或模型没按格式回。需查明是 token 上限还是格式约束失效。",
       "next": "查那轮的原始模型输出长度与 finish_reason；若是截断则调 max_tokens，若是格式则加校验重试。"
-    },
-    {
-      "what": "失败轮的轨迹为空，无法直接诊断",
-      "evidence": "seq 280 的 trace steps=0，因为 setMessageExtra 只在收敛成动作时调用；失败时不落消息，轨迹丢失。",
-      "decision": "设计取舍：轨迹随消息落盘。代价是失败不可见，只能在成功轮推断。",
-      "next": "失败时也应把 toolSteps 写进唤醒痕迹（不是消息），这样诊断有直接证据。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
