@@ -291,10 +291,18 @@
   overscroll-behavior: contain;
   scroll-behavior: auto;
   /*
-   * ★ 底部留白要够，否则最后一条消息会被悬浮的输入框盖住。
-   * 输入框高约 86px + 下边距 14px + 一点呼吸 = 116px。
+   * ★ 底部留白跟随输入框的实际高度。
+   *
+   * 〔为什么用变量〕第 77 轮留了缺口：输入框长高（最高 142px）时留白
+   * 还是死的 116px，最后一条会被遮。CSS 不能让一个元素的 padding
+   * 随另一个元素的高度变——所以由 JS 写变量，这里只消费它。
+   *
+   * 默认 116 = 输入框约 76 + bottom 12 + 呼吸 28。
+   * .composer 的 z-index 已高于消息条目（第 78 轮修），
+   * 所以即使留白不足，输入框也在上面——但那会**盖住消息**，
+   * 仍不可接受，留白必须跟上。
    */
-  padding: 18px 18px 116px;
+  padding: 18px 18px var(--composer-reserve, 116px);
   /**
    * ★ 底纹：一层很淡的线稿，像纸上的水印。
    *
@@ -437,6 +445,26 @@
     0 10px 28px rgba(70, 58, 44, .13);
   /* 让底下的纸纹柔和地透出一点点，但不成干扰 */
   backdrop-filter: blur(2px);
+  /*
+   * ★ 层级：输入框必须高于消息气泡。
+   *
+   * 〔为什么之前会被遮挡〕第 73 轮为了让纸纹压在文字之下，加了
+   *   .messages > * { position: relative; z-index: 1 }
+   * 于是每条消息都是 z-index:1 的定位元素；而 .composer 只写了
+   * position:absolute、没写 z-index（等价 0）——
+   * **0 < 1，气泡就盖住了输入框。**
+   *
+   * 〔为什么不把 .messages > * 的 z-index 去掉〕那条规则是为了
+   * 让纸纹（在 .messages 背景层）不盖住文字。去掉会让纹理浮到文字上。
+   * 所以正确的修法不是削别人，而是**给输入框一个更高的层级**。
+   *
+   * 〔为什么用 3 而不是 9999〕层级要可读。当前只有三档：
+   *   0  纸纹 / 面板背景
+   *   1  消息条目（含气泡）
+   *   3  悬浮输入框
+   * 留 2 给将来"消息与输入框之间"的东西（比如未读分隔线）。
+   */
+  z-index: 3;
 }
     .composer-tools { display: flex; grid-column: 1 / -1; align-items: center; gap: 6px; padding: 0 8px; color: #75838f; }
     .composer-tools button { display: grid; width: 26px; height: 26px; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
@@ -782,7 +810,15 @@
     .conv-unread { display: grid; min-width: 17px; height: 17px; padding: 0 4px; place-items: center; border-radius: 9px; background: #d9534f; color: #fff; font-size: 8px; font-weight: 700; }
     .system-message { align-self: center; max-width: 86%; padding: 4px 9px; border-radius: 10px; background: rgba(95,118,133,.11); color: #758691; font-size: 9px; text-align: center; }
     .bubble-sender { display: block; margin-bottom: 3px; color: #5c7c91; font-size: 8px; font-weight: 650; }
-    .composer-error { margin: 0 10px 5px; color: #a14842; font-size: 9px; }
+    /* 〔为什么也要定位 + 层级〕它在 DOM 里排在 .composer 之前，
+   不加层级会被后面出现的消息条目盖住。 */
+.composer-error {
+  position: relative;
+  z-index: 3;
+  margin: 0 10px 5px;
+  color: #a14842;
+  font-size: 9px;
+}
     .composer-send { align-self: end; min-width: 54px; height: 32px; margin: 0 0 8px 8px; padding: 0 14px; border: 1px solid rgba(63,122,166,.22); border-radius: 16px; background: linear-gradient(180deg,rgba(74,140,190,.96),rgba(49,111,159,.96)); color: #fff; font-size: 9px; font-weight: 650; cursor: pointer; box-shadow: 0 3px 8px rgba(37,85,122,.18); }
     .composer-send:hover:not(:disabled) { background: linear-gradient(180deg,rgba(63,132,185,.98),rgba(39,101,149,.98)); }
     .composer-send:disabled { opacity: .45; cursor: default; box-shadow: none; }

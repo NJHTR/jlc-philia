@@ -220,6 +220,12 @@ async function scrollToBottom(force = false): Promise<void> {
   await nextTick();
   const el = messageList.value;
   if (el === null) return;
+  /*
+   * 〔为什么在这里同步留白〕nextTick 之后 DOM 已就位，能量到输入框真实高度。
+   * 切换会话、首屏加载都会走这里——比只在 resizeComposer 里调可靠得多
+   * （后者只在用户打字变高时才触发）。
+   */
+  syncComposerReserve();
   if (!force && !atBottom.value) return;
   el.scrollTop = el.scrollHeight;
 }
@@ -436,8 +442,28 @@ async function createNewConversation() {
 function resizeComposer(event: Event) {
   const field = event.target as HTMLTextAreaElement;
   field.style.height = '42px';
-  field.style.height = `${Math.min(Math.min(142, window.innerHeight * 0.2), Math.max(42, field.scrollHeight))}px`;
+  const next = Math.min(Math.min(142, window.innerHeight * 0.2), Math.max(42, field.scrollHeight));
+  field.style.height = `${next}px`;
   field.style.overflowY = field.scrollHeight > field.clientHeight ? 'auto' : 'hidden';
+  syncComposerReserve();
+}
+
+/**
+ * 把悬浮输入框的实际高度写进 CSS 变量，让消息区留出同样的底部空间。
+ *
+ * 〔为什么量 offsetHeight 而不是自己算〕输入框是 grid（工具栏 30 + 输入区 1fr），
+ * 真实高度受字号、行高、内边距影响，手算会和渲染结果漂移。
+ * 量一次比算一次可靠。
+ *
+ * 〔为什么 + 12 + 28〕
+ *   +12 = .composer 的 bottom: 12px（它离容器底还有 12px）
+ *   +28 = 呼吸空间；不留会让最后一条贴着输入框上沿
+ */
+function syncComposerReserve(): void {
+  const composer = document.querySelector<HTMLElement>('.chat-main .composer');
+  if (composer === null) return;
+  const reserve = composer.offsetHeight + 12 + 28;
+  document.documentElement.style.setProperty('--composer-reserve', `${reserve}px`);
 }
 
 function resizeInput(event: Event) {
@@ -494,6 +520,8 @@ async function refreshReadStates() {
 
 onMounted(() => {
   void loadConversations();
+  // 首屏也同步一次：scrollToBottom 不一定被调用（还没选中会话）
+  void nextTick().then(syncComposerReserve);
   relativeTimeTimer = window.setInterval(() => { relativeNow.value = Date.now(); }, 30000);
   readStateTimer = window.setInterval(() => { void refreshReadStates(); }, 15000);
 });
