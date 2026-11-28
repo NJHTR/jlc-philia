@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 87,
+  "iteration": 88,
   "currentTask": null,
   "completed": [
     "patch",
@@ -79,7 +79,8 @@
     "keep-text-button",
     "empty-process-block",
     "tool-visibility",
-    "why-still-missing"
+    "why-still-missing",
+    "render-design"
   ],
   "history": [
     {
@@ -1225,6 +1226,19 @@
       "accept": "重启服务 + 实测 seq440/443/444 的新消息都带正确 detail",
       "acceptExit": 0,
       "approach": "比对进程启动时间与构建时间定位；实测磁盘数据确认；说明旧数据不可补救"
+    },
+    {
+      "n": 88,
+      "task": "render-design",
+      "title": "渲染设计的完整方案（三轮核验）",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "用户要求先设计完整方案而不是最小实现，要考虑安全/性能/效果/全面/覆盖度/例外，并开 loop 反复核验。产出 docs/render-design.md（617 行 15 节）+ .loop/research-render.md（四家参考实现的源码级证据）+ 三个核验脚本共 90 条断言。★研究结论：codex 用 pulldown-cmark 0.10 + syntect 5，元素清单是逐 Tag:: 从 markdown_render.rs 数出来的（处理 21 种、刻意忽略 Footnote/Image/Metadata 4 种）；表格连 Alignment 都做了说明它不是可选；图片被忽略是终端限制不是设计选择，网页不能照搬；DSH 渲染打包在服务端 asar 只有壳层，如实标注没读到。★四个关键决策：①产出 VNode 不产出 HTML 字符串（没 sanitizer 依赖，自写转义意味着每加元素都要重审；AST→组件树里文本走 {{}} 结构上不可能注入）②外部图片默认不加载（自动加载=向第三方泄露\"用户何时看了什么\"，是隐私决策）③正文一律按 markdown 解析（纯文本是子集，代价是 a_b_c 可能误解析，给 rawText 开关且代码块内永不解析）④不引 shiki 自写正则高亮（几 MB 不可接受，只覆盖白名单 16 语言，明确标注正则无法处理嵌套）。★第三轮最有价值：扫 420 条真实消息得到频次，行内代码 112 条、内部引用 65 条、代码块 0 条 —— 推翻了原优先级（我本来把代码块排前面），据此加 §4.2.1 并调整 §14。还补出 11 条漏掉的例外（空消息/未闭合代码块/未闭合行内码/超深嵌套/超大表格/纯 HTML/javascript:/data:text/html 等）。★核验脚本自己错了三次（断言字符串与文档写法不一致、规范化漏半角冒号、用例名与文档用词不同），教训是核验脚本报错时先怀疑脚本再怀疑对象。",
+      "testsBefore": 874,
+      "testsAfter": 874,
+      "accept": "三轮核验 39+23+28=90 条断言全通过，exit 0；全量测试不变 874/873",
+      "acceptExit": 0,
+      "approach": "先研究四家源码，再写完整设计，再用三轮（覆盖度/一致性/盲区）核验"
     }
   ],
   "blocked": [],
@@ -1232,7 +1246,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "在浏览器里人工确认工具详情真的显示；或查一半轮次没有 reasoning",
+  "next": "按 R0→R8 实现渲染（R1 行内码与 R3 内部引用优先，因真实频次最高）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1526,6 +1540,24 @@
       "evidence": "本轮漏了重启，导致用户看到旧行为；现象与\"代码没生效\"完全相同。",
       "decision": "这是开发流程问题，不是产品问题。Node 不热更新后端模块。",
       "next": "记住流程：改 local/src → tsc → 重启 serve → 重新触发。或给 demo 脚本加 watch。"
+    },
+    {
+      "what": "渲染设计尚未实现",
+      "evidence": "docs/render-design.md 是设计契约，代码一行未写。",
+      "decision": "用户明确要求\"提前先设计好全部的\"，本轮只出设计。",
+      "next": "按 R0→R8 分批实现，每阶段单测+破坏验证+日志+提交。"
+    },
+    {
+      "what": "图片策略无真实样本验证",
+      "evidence": "420 条真实消息里图片频次为 0。",
+      "decision": "§6.3 的策略（占位卡/一键加载/尺寸/GIF）基于推理，未经实测。",
+      "next": "实现后构造含图片的消息验证。"
+    },
+    {
+      "what": "流式增量频率未实测",
+      "evidence": "§9.2 的分块策略基于\"20-50 次/秒\"的估计。",
+      "decision": "未测 SSE 实际频率，可能影响 TAIL_MAX 取值。",
+      "next": "实现流式时先打点测量。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
