@@ -131,6 +131,8 @@ export class AgentWorker {
   private stopped = false;
   private loopPromise: Promise<void> | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  /** 心跳轮转游标：避免每次都从同一个会话开始。 */
+  private heartbeatCursor = 0;
 
   /** 本轮 turn 的取消信号（由 runOne 设置）。 */
   private turnSignal = new AbortController().signal;
@@ -357,19 +359,56 @@ export class AgentWorker {
     })();
 
     if (this.options.heartbeatMs && this.options.heartbeatMs > 0) {
+      // ★ 心跳必须**按会话**排唤醒，不能用一个空的 conversationId。
+      //
+      // 〔为什么〕空会话 → collectSegments 直接返回 [] → 装配到空上下文
+      // → 它醒了一次却什么都没看到，等于白跑一次模型调用。
+      // 这个缺口在"被动应答"时代看不出来，主动巡视时是致命的。
       this.heartbeatTimer = setInterval(() => {
-        this.notifyWith({
-          agentId: this.agentId,
-          conversationId: '',
-          source: 'HEARTBEAT',
-          seq: null,
-          reason: '心跳：检查有没有积压的活',
-        });
+        void this.beatAllConversations();
       }, this.options.heartbeatMs);
       this.heartbeatTimer.unref?.();
     }
 
     return this.loopPromise;
+  }
+
+  /**
+   * 心跳：把"巡视一遍"拆成每个会话一次唤醒。
+   *
+   * 〔为什么每个会话单独一次〕因为唤醒携带 conversationId，装配靠它读消息。
+   * 一次唤醒只能服务一个会话。
+   *
+   * 〔为什么不带 seq〕心跳不是由某条消息触发的（运行时 §3.1：seq 为 null）。
+   * 装配时会用 `lastReadSeq` 作为可见截止——所以它看到的是"我还没读的"。
+   *
+   * 〔为什么有上限〕参与者可能同时属于几十个会话，一次全排会让队列瞬间变长。
+   * 每轮最多排 HEARTBEAT_MAX 个，按字母序轮转，下次接着来。
+   */
+  private async beatAllConversations(): Promise<void> {
+    let list: Array<{ conversationId: string }>;
+    try {
+      list = await this.options.conversations();
+    } catch {
+      return; // 读不到会话不算故障：下次心跳再来
+    }
+    if (list.length === 0) return;
+
+    const MAX = 3;
+    const sorted = [...list].sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+    this.heartbeatCursor %= sorted.length;
+    for (let i = 0; i < Math.min(MAX, sorted.length); i += 1) {
+      const item = sorted[(this.heartbeatCursor + i) % sorted.length];
+      if (item === undefined) continue;
+      this.notifyWith({
+        agentId: this.agentId,
+        conversationId: item.conversationId,
+        source: 'HEARTBEAT',
+        seq: null,
+        reason: '心跳：看看有没有积压的活',
+      });
+    }
+    this.heartbeatCursor = (this.heartbeatCursor + MAX) % sorted.length;
   }
 
   private async runOne(wake: WakeRequest): Promise<void> {

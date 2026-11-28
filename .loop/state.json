@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 40,
+  "iteration": 41,
   "currentTask": null,
   "completed": [
     "patch",
@@ -31,7 +31,8 @@
     "retention",
     "replyto",
     "pending-set",
-    "presence"
+    "presence",
+    "proactive-skeleton"
   ],
   "history": [
     {
@@ -566,6 +567,19 @@
       "accept": "presence 9/9 + 全量 507/505（1 挂为已知 fsx-race flake）+ 破坏验证 3 条",
       "acceptExit": 0,
       "approach": "alsoWoken 出口统一补；presence 独立 kind；修 trigger/presence 标签错误；不写规则"
+    },
+    {
+      "n": 41,
+      "task": "proactive",
+      "title": "PROACTIVE 骨架（心跳）—— 为阶段 C 补上等待时机",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "调整顺序：先做 F 骨架再验证 C。读代码发现心跳骨架一直在但从未真正工作，三个致命缺口叠加：① 心跳 conversationId 是空串 → collectSegments 返回 [] → 醒了等于没醒 ② conversations() 恒为 [] → 不知道自己参与哪些会话 ③ 装配 watermark 用 wake.seq ?? 0，心跳 seq 是 null → visible 为空 → 所有消息落在\"未来\"。三个缺口在被动应答时代看不出来。修法：新增 listConversationsFor 扫目录；conversations() 真扫；心跳按会话排唤醒（每次最多3个轮转）；心跳 watermark 用消息流末尾；runtime 装配同步。心跳不伪造 seq 以免污染留痕。★关键行为结果：要求 defer 后观察心跳序列 WAIT → WAIT → WAIT → BURST——它自己睡了三次才开口，且说\"心跳醒了，看了任务板\"。等待时机出现了。踩坑：注释里写 mirror/*/meta.json 含 */，提前关闭块注释导致 TS1160 报在文件末尾。",
+      "testsBefore": 507,
+      "testsAfter": 514,
+      "accept": "heartbeat 7/7 + 全量 514/513 + 真实心跳 end-to-end（conversationId=c1, decision=WAIT）",
+      "acceptExit": 0,
+      "approach": "listConversationsFor 扫目录；心跳按会话轮转；watermark 用消息流末尾"
     }
   ],
   "blocked": [],
@@ -573,7 +587,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "阶段 D 之前先评估：抢答根因是缺少\"等待时机\"，可能需要先做 F 的骨架（心跳唤醒）再回来验证 C 是否生效",
+  "next": "阶段 C 复测（有了等待时机，看 presence 是否开始生效）；或补齐 skippedReason 留痕",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -609,6 +623,18 @@
       "evidence": "5 条无 @ 群聊消息全部 5/5 全员回；修标签前后一致。但明确说\"这条不用回\"时它真的沉默了。",
       "decision": "不是 bug 也不是提示缺失，是弱信号不足（\"别人在场\"弱于\"有人跟我说话\"）。未写规则——§17 #1 否决中央调度器。",
       "next": "从\"等待时机\"入手：PROACTIVE 心跳 + pendingSet 组合，让\"现在不说、等下再看\"成为可行选项。"
+    },
+    {
+      "what": "WAIT 的 skippedReason 仍为空",
+      "evidence": "心跳决策序列里 WAIT 三次，但 wakes.ndjson 的 skippedReason 字段是空。",
+      "decision": "文档 §3.2 说这是唯一能回答\"它刚才为什么不出声\"的方式，属于必须补的留痕。",
+      "next": "让 decide 输出 reason 后由 worker 写入 skippedReason；或在 WATCH/WAIT 时记录装配里的关键事实。"
+    },
+    {
+      "what": "心跳里会主动发起话题，可能变成噪音",
+      "evidence": "观察到一个 BURST 发生在心跳唤醒中，内容是对任务板的播报。",
+      "decision": "现阶段可接受——这是\"主动\"的真实表现。但需观察是否会频繁播报同样的内容。",
+      "next": "若出现重复播报，考虑在装配里给出\"上次播报时间\""
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

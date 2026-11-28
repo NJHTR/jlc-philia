@@ -19,7 +19,7 @@ import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type Wor
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
 import { appendToMirror, collectSegments, lastSeqOf } from './agent-chat.js';
-import { defer, settle } from './conversation.js';
+import { defer, settle, listConversationsFor, loadCursor } from './conversation.js';
 import { boardPathOf } from './agent-taskboard.js';
 import type { TurnDrivers } from './turn.js';
 
@@ -127,7 +127,23 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
 
   return new AgentWorker({
     agentId: options.agentId,
-    conversations: async () => [],
+    // ★ PROACTIVE 的前提：知道自己参与了哪些会话。
+    //
+    // 〔为什么之前是 `[]`〕早期只需要"被唤醒才动"，不需要主动巡视。
+    // 但心跳唤醒的 conversationId 是空串 → 装配返回空 → 醒了等于没醒。
+    // 被动应答时代这个缺口不显眼，主动巡视时它是致命的。
+    conversations: async () => {
+      const res = await listConversationsFor(root, options.agentId);
+      return res.map(({ conversationId, meta }) => ({
+        conversationId,
+        conv: {
+          conversationId,
+          memberIds: meta.participants.map((x) => x.actorId),
+          agentIds: meta.participants.filter((x) => x.kind === 'agent').map((x) => x.actorId),
+          isDirect: meta.participants.length === 2,
+        },
+      }));
+    },
     collectSegments: (conversationId, wake) =>
       collectSegments(root, conversationId, wake, options.agentId),
     drivers,

@@ -335,7 +335,23 @@ export async function collectSegments(
   agentId: string,
 ): Promise<Segment[]> {
   const { messages } = await readMessages(root, conversationId);
-  const watermark = wake.seq ?? 0;
+
+  /**
+   * 可见截止（watermark）。
+   *
+   * 〔为什么心跳不能用 0〕心跳的 `seq` 是 null（运行时 §3.1）。如果直接
+   * `wake.seq ?? 0`，`visible` 就是空数组——**主动巡视的 agent 什么都看不到**，
+   * 醒一次白跑一次模型调用。
+   *
+   * 心跳的正确截止是**消息流末尾**：它要"看看有没有积压的活"，
+   * 那就得能看到最新的那些。而"我读到哪了"由 `lastReadSeq` 单独表达，
+   * 装配里会把未读的标出来。
+   *
+   * 〔为什么不给心跳也塞一个真实 seq〕那会污染唤醒留痕——
+   * 心跳不是被某条消息触发的，写个假的 seq 会让人误读因果。
+   */
+  const watermark =
+    wake.seq ?? (messages.length > 0 ? (messages[messages.length - 1]?.seq ?? 0) : 0);
   const visible = messages.filter((m) => m.seq <= watermark);
 
   const recent = visible.slice(-10);

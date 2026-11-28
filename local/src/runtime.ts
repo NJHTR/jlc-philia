@@ -109,10 +109,20 @@ export class AgentRuntime {
     try {
       // ③ 装配：watermark 用唤醒那条的 seq
       const segments = await this.deps.collectSegments(wake);
+      /**
+       * 装配的 watermark 必须与 collectSegments 内部用的是同一个截止，
+       * 否则会出现"段被收集了、又被 watermark 过滤掉"的空上下文。
+       *
+       * 〔具体错误〕心跳的 wake.seq 是 null，这里原本 `?? 0` 会让所有
+       * seq > 0 的段（也就是全部）在装配里被当成"还没发生的未来"滤掉。
+       * collectSegments 那边已经改成用消息流末尾，这里必须跟上。
+       */
       const context = assemble({
         segments,
         windowTokens: this.deps.windowTokens,
-        contextWatermark: wake.seq ?? 0,
+        contextWatermark:
+          wake.seq ??
+          segments.reduce((max, s) => (s.seq !== undefined && s.seq > max ? s.seq : max), 0),
       });
 
       // ④ 装配失败 → 不跑 turn。信息不全的 agent 比不动的 agent 更危险。

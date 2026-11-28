@@ -12,7 +12,7 @@
 
 import { join } from 'node:path';
 import { readTextFile, writeFileAtomic, withLock } from './fsx.js';
-import { assertSafeId, conversationDir } from './paths.js';
+import { assertSafeId, conversationDir, layout } from './paths.js';
 
 export const CONVERSATION_META_VERSION = 1;
 
@@ -305,4 +305,42 @@ export async function settle(
  */
 export function unreadCount(cursor: Cursor, currentLastSeq: number): number {
   return Math.max(0, currentLastSeq - cursor.lastReadSeq);
+}
+
+/**
+ * 列出某个 actor 参与的所有会话。
+ *
+ * 〔为什么需要〕PROACTIVE（阶段 F）要求 agent 能**自己醒来**去找事做——
+ * 那就得知道"我在哪些会话里"。之前 `worker` 的 `conversations()` 恒为 `[]`，
+ * 于是心跳唤醒的 conversationId 是空串，装配直接返回空上下文，
+ * 醒了等于没醒。
+ *
+ * 〔为什么扫目录而不是维护一张索引〕会话量级是几十到几百，扫一遍
+ * mirror 下每个会话的 meta.json 是毫秒级；而维护索引会引入"索引与实际不一致"
+ * 这类只有出问题时才发现的缺陷。文件系统本身就是权威。
+ */
+export async function listConversationsFor(
+  root: string,
+  actorId: string,
+): Promise<Array<{ conversationId: string; meta: ConversationMeta }>> {
+  const { readdir } = await import('node:fs/promises');
+  const base = layout(root).mirrorDir;
+  let names: string[];
+  try {
+    names = await readdir(base);
+  } catch {
+    return [];
+  }
+
+  const out: Array<{ conversationId: string; meta: ConversationMeta }> = [];
+  for (const name of names) {
+    // 只在 meta.json 存在时才算会话（cursors/ 之类的目录不算）
+    const meta = await loadMeta(root, name).catch(() => null);
+    if (meta === null) continue;
+    if (!meta.participants.some((p) => p.actorId === actorId)) continue;
+    out.push({ conversationId: name, meta });
+  }
+  // 稳定顺序：心跳按字母序前进，避免每次从同一个会话开始
+  out.sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+  return out;
 }
