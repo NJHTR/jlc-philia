@@ -37,6 +37,11 @@
  */
 
 import { spawn } from 'node:child_process';
+import {
+  DEFAULT_ENV_POLICY,
+  buildEnv,
+  type EnvPolicy,
+} from './env-policy.js';
 
 import type { ConfinedCommand } from './sandbox-seam.js';
 
@@ -86,6 +91,18 @@ export interface ExecOptions {
   signal?: AbortSignal;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
+  /**
+   * 环境变量策略（§11）。默认 `DEFAULT_ENV_POLICY`（core + 默认排除）。
+   *
+   * 〔为什么默认是裁剪而不是全继承〕
+   * 实测（probe-env-gap.cjs）：注入 ANT_API_TOKEN 后，沙箱内命令**直接读到**
+   * "sk-probe-1234567890abcdef"。而本机 ~/.claude/settings.json 里就有真 token ——
+   * 任何命令跑一次 `env` 就能拿到。
+   *
+   * 〔为什么不给"全继承"选项〕
+   * 需要某个变量时用 `set` 显式给 —— 那是**有意为之**，不是"顺手继承"。
+   */
+  envPolicy?: EnvPolicy;
 }
 
 // ── 截断 ────────────────────────────────────────────
@@ -145,6 +162,21 @@ export function execConfined(
 
   return new Promise((resolve) => {
     const startedAt = Date.now();
+    /*
+     * ★ 第 18 步：裁剪环境变量（§11）。
+     *
+     * 〔为什么在这里而不是调用方〕
+     * execConfined 是所有命令的**唯一出口** —— 放这里不会漏。
+     * 调用方（工具层/编排层）不需要知道凭证规则。
+     *
+     * 〔实测（probe-env-gap.cjs）〕
+     * 接 env-policy 之前：注入 ANT_API_TOKEN 后，沙箱内命令读到明文。
+     * 接之后：应该只剩 core 白名单里的变量。
+     */
+    const policy = opts.envPolicy ?? DEFAULT_ENV_POLICY;
+    const envResult = buildEnv(cmd.env, policy);
+    const sanitizedEnv = envResult.env;
+
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let outBytes = 0;
@@ -159,7 +191,7 @@ export function execConfined(
      */
     const child = spawn(cmd.program, [...cmd.args], {
       cwd: cmd.cwd,
-      env: { ...cmd.env },
+      env: sanitizedEnv,
       /*
        * 〔为什么 stdio 用 pipe〕需要边读边截断。
        * 但只接管标准三句柄 —— 不额外开任何管道（避免 zshrc 之类的注入面）。

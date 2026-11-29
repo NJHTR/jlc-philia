@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 125,
+  "iteration": 126,
   "currentTask": null,
   "completed": [
     "patch",
@@ -117,7 +117,8 @@
     "impl-step14-pidtree",
     "impl-step15-session-temp",
     "impl-step16-tools-audit",
-    "impl-step17-fence-wire"
+    "impl-step17-fence-wire",
+    "impl-step18-env-wire"
   ],
   "history": [
     {
@@ -1757,6 +1758,19 @@
       "accept": "新增 10 条测试全过；全量 1453/1452/0；破坏验证 5/5 抓到且还原干净；六脚本全绿；实测证明 .git/config 与 .env 现在被拒且内容不变",
       "acceptExit": 0,
       "approach": "先探针证明缺口真实存在再修；该拒的拒与该放的放双向覆盖；不可观测的破坏删掉"
+    },
+    {
+      "n": 126,
+      "task": "impl-step18-env-wire",
+      "title": "第二段第 18 步：env-policy 接进 execConfined —— 凭证不再泄漏；系统注入 12 个无害变量是约束",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出：sandbox-exec.ts 341→373 行（加 env 裁剪）+ 10 条测试 + 1 条既有测试改断言 + 破坏验证 4 条；docs 升 v1.13 新增 §31。 ★★实测确认的缺口：接 env-policy 之前注入 ANT_API_TOKEN=sk-probe-1234567890abcdef → 沙箱内命令读到明文；注入 DB_PASSWORD 也能看到变量名。env-policy.ts（第 5 步，27 条测试）已写好但 execConfined 用 { ...cmd.env } 原样传。本机 ~/.claude/settings.json 里就有真 ANTHROPIC_AUTH_TOKEN，任何命令跑一次 env 就能拿到。 ★修复后实测：[③] 注入假凭证后沙箱内看到 []（之前两个变量名）[④] 能读到值吗 NOT-VISIBLE（之前明文）。 ★接法三个理由：①execConfined 是所有命令的唯一出口放这里不会漏②调用方不需要知道凭证规则③与 FileFence 同一思路\"在执行点做不在调用点做\"。默认就是裁剪不是全继承——\"忘了传 policy 就裸奔\"是最糟的默认，破坏②抓到5条。 ★★一个必须如实记录的约束：两条测试挂了查下来不是 bug——inherit=none 但子进程仍看到 12 个变量（HOMEDRIVE HOMEPATH LOGONSERVER ONLY PATH SYSTEMDRIVE SYSTEMROOT TEMP USERDOMAIN USERNAME USERPROFILE WINDIR），exclude ^TEMP$ 后 TEMP 仍在。原因：Windows 在进程创建时由系统填充（CSRSS/登录会话），不由我们传的 env 决定。这是设计约束不是缺陷——我们能控制传什么不能控制系统补什么。好消息：这12个都是无害的路径/身份变量不含凭证；凭证不是系统注入的所以 exclude 拦得住（三条 ★★★ 测试证明）。处理方式：改成断言真实行为而不是让它们通过。把约束写成可执行的断言比留一句模糊注释可靠。 ★破坏验证 4/4：①用原始 env 不裁剪抓 8 条 ②默认策略改全继承抓 5 条 ③buildEnv 结果不用抓 8 条 ④把 set 也丢掉抓 3 条（证明\"显式注入仍有效\"也被覆盖）。 ★一条既有测试被正确行为变化打破：sandbox-exec.test.ts 里断言 JLC_TEST_VAR 出现，裁剪生效后必然挂。这是正确的行为变化不是回归——JLC_TEST_VAR 不在 CORE_ENV_KEEP 里。改法：断言它被排除，并新增一条证明 envPolicy.set 仍有效。教训：行为变化时改断言要说明\"这是正确的变化\"，而不是悄悄改掉。 ★★三次\"模块存在但不生效\"的完整谱系：第16步 approval.ts/violation.ts（27条测试）→审批与审计完全没生效；第17步 file-fence.ts（22条测试）→apply_patch 能改 .git/config 与 .env；第18步 env-policy.ts（27条测试）→凭证明文泄漏。三次都是\"写了模块+测试全绿但没接进真实路径\"。这是本项目最危险的一类问题：看起来做完了实际上一次都没生效。现在的做法：每写完一个安全模块，下一步必须问\"它被谁调用？如果答案是没人，那就是没做完\"。 全量 1464/1463/0；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1453,
+      "testsAfter": 1464,
+      "accept": "新增 11 条测试（10 新建 + 1 既有改断言）全过；全量 1464/1463/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "在执行点做裁剪而非调用点；系统注入的变量是约束要断言真实行为；每个安全模块必须问\"它被谁调用\""
     }
   ],
   "blocked": [],
@@ -1764,7 +1778,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 18 步：把 env-policy 接进 execConfined 的实际执行路径（第三次\"模块存在但不生效\"）",
+  "next": "第二段第 19 步：exit-classify 接进 execConfined 的返回值（第四次\"模块存在但不生效\"）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2358,6 +2372,12 @@
       "evidence": "KILL_ON_JOB_CLOSE 实测无效；ACTIVE_PROCESS / PROCESS_MEMORY 未测。当前 main.rs 里没有 CreateJobObject 配额设置。",
       "decision": "记录在 §16 例外清单；不因 Job 不可靠就跳过。",
       "next": "要做就另找机制（PID 树枚举 + 主动杀 / 定期采样）。"
+    },
+    {
+      "what": "Windows 在进程创建时由系统注入 12 个环境变量，env-policy 无法排除",
+      "evidence": "inherit=none 后子进程仍看到 HOMEDRIVE/HOMEPATH/LOGONSERVER/PATH/SYSTEMDRIVE/SYSTEMROOT/TEMP/USERDOMAIN/USERNAME/USERPROFILE/WINDIR；exclude ^TEMP$ 无效。",
+      "decision": "断言真实行为；这 12 个都不含凭证，凭证变量不是系统注入所以拦得住。",
+      "next": "若将来需要严格控制这 12 个，需要建受限令牌时的 CreateEnvironmentBlock 控制，或改用 job/ACL 层隔离。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

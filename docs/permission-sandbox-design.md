@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.12
+# 工作区 · 权限 · 沙箱：完整设计 v1.13
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.12**（终态设计 + 十轮实测） |
+| 版本 | **v1.13**（终态设计 + 十一轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -35,6 +35,7 @@
 | **v1.10** | **PID 树清理落地；验收 39/40/41 全过，后台进程不再残留** | 第八轮探针（见 §28） |
 | **v1.11** | **私有临时目录会话生命周期落地；路径注入防护 + 三个环境变量** | 第九轮（见 §29） |
 | **v1.12** | **apply_patch 能绕开禁写规则（改 .git/config / .env）—— 已修复** | 第十轮探针（见 §30） |
+| **v1.13** | **凭证环境变量泄漏到沙箱内命令 —— 已修复；系统仍注入 12 个无害变量（约束）** | 第十一轮探针（见 §31） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3905,4 +3906,131 @@ tools-write-fence 测试   10/10
 全量测试                 1,453 tests / 1,452 pass / 0 fail
 破坏验证                 5/5 抓到且还原干净
 六脚本                   全绿
+```
+---
+
+## 31. 第十一轮实测：凭证环境变量泄漏到沙箱内命令 —— 已修复
+
+> 探针：`.loop/probe-env-gap.cjs`
+> 破坏验证：`.loop/destroy-env-wire.cjs`
+
+### 31.1 ★★ 实测确认的缺口
+
+**接 env-policy 之前：**
+
+```text
+注入 ANT_API_TOKEN = sk-probe-1234567890abcdef
+→ 沙箱内 console.log(process.env.ANT_API_TOKEN)
+→ 输出 "sk-probe-1234567890abcdef"      ★ 明文泄漏
+
+注入 DB_PASSWORD = hunter2
+→ 沙箱内看到 ["ANT_API_TOKEN","DB_PASSWORD"]
+```
+
+**`env-policy.ts`（第 5 步，27 条测试）已写好，但 `execConfined` 用 `{ ...cmd.env }` 原样传。**
+
+**本机 `~/.claude/settings.json` 里就有真 `ANTHROPIC_AUTH_TOKEN`** ——
+只要它进了 `process.env`，任何命令跑一次 `env` 就能拿到。
+
+### 31.2 修复后实测
+
+```text
+[③] 注入假凭证后，沙箱内看到: []        （之前 ["ANT_API_TOKEN","DB_PASSWORD"]）
+[④] 能读到值吗: NOT-VISIBLE             （之前明文）
+```
+
+### 31.3 接法
+
+```ts
+const policy = opts.envPolicy ?? DEFAULT_ENV_POLICY;
+const envResult = buildEnv(cmd.env, policy);
+// spawn 时用 envResult.env
+```
+
+**三个理由：**
+
+| # | 理由 |
+|---|---|
+| 1 | `execConfined` 是所有命令的**唯一出口** —— 放这里不会漏 |
+| 2 | 调用方（工具层/编排层）不需要知道凭证规则 |
+| 3 | 与「FileFence 在 tools-write 里」同一思路：**在执行点做，不在调用点做** |
+
+**默认就是裁剪**（不是全继承）—— 因为"忘了传 policy 就裸奔"是最糟的默认。
+**破坏 ② 抓到 5 条**，正是这个默认的安全价值。
+
+### 31.4 ★★ 一个必须如实记录的约束：系统会注入变量
+
+**测试里我发现两条断言挂了，查下来不是 bug：**
+
+```text
+inherit=none 但子进程仍看到 12 个变量：
+  HOMEDRIVE HOMEPATH LOGONSERVER ONLY PATH SYSTEMDRIVE
+  SYSTEMROOT TEMP USERDOMAIN USERNAME USERPROFILE WINDIR
+
+exclude ^TEMP$ 后 TEMP 仍在
+```
+
+**原因：Windows 在进程创建时由系统填充这些变量**，不由我们传的 `env` 决定：
+
+| 变量 | 谁填 |
+|---|---|
+| `SYSTEMROOT` / `WINDIR` / `SYSTEMDRIVE` / `TEMP` / `PATH` | CSRSS / 登录会话 |
+| `HOMEDRIVE` / `HOMEPATH` / `LOGONSERVER` / `USERNAME` / `USERDOMAIN` / `USERPROFILE` | 登录令牌的会话信息 |
+
+**这是设计约束，不是缺陷。** 我们能控制**传什么**，不能控制**系统补什么**。
+
+**好消息：这 12 个都是无害的路径/身份变量，不含凭证。**
+凭证变量不是系统注入的，所以 `exclude` 拦得住 ——
+**三条 ★★★ 测试证明这一点。**
+
+**〔处理方式〕**
+两条测试改成**断言真实行为**（而不是让它们通过）：
+
+```text
+· inherit=none：断言 ONLY 在，且**没有任何凭证形态的变量名**
+· exclude TEMP：断言 TEMP **仍然存在**（已知约束），而不是假装它能被排除
+```
+
+> **把约束写成可执行的断言，比留一句模糊的注释可靠。**
+
+### 31.5 破坏验证：4 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 用原始 env 不裁剪（缺口回归） | **8 条** |
+| ② | 默认策略改成「全继承」 | **5 条** |
+| ③ | `buildEnv` 结果不用（算了但扔掉） | **8 条** |
+| ④ | 把 `set` 也丢掉（显式注入被误杀） | 3 条 |
+
+**①③ 抓到 8 条** —— 说明凭证拦截被充分覆盖。
+**④ 抓到 3 条** —— 说明「显式注入仍然有效」也被覆盖。
+
+### 31.6 ★ 一条既有测试被正确行为变化打破
+
+`sandbox-exec.test.ts` 里原来有：
+
+```ts
+env: { JLC_TEST_VAR: 'v1' }
+assert.match(r.stdout, /JLC_TEST_VAR/);   // ← 裁剪生效后必然挂
+```
+
+**这是正确的行为变化，不是回归** —— `JLC_TEST_VAR` 不在 `CORE_ENV_KEEP` 里，应被排除。
+
+**改法**：
+
+```ts
+assert.ok(!r.stdout.includes('JLC_TEST_VAR'), 'core 白名单外的变量应被排除');
+```
+
+**并新增一条**证明「被裁剪 ≠ 注入不了」：`envPolicy.set` 仍然有效。
+
+> **行为变化时，改断言要说明"这是正确的变化"，而不是悄悄改掉。**
+
+### 31.7 验证
+
+```text
+sandbox-exec-env 测试   10/10
+全量测试                1,464 tests / 1,463 pass / 0 fail
+破坏验证                4/4 抓到且还原干净
+六脚本                  全绿
 ```

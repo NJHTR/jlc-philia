@@ -301,20 +301,48 @@ test('★ 命令不存在 → exitCode=null，不抛错', { timeout: TEST_TIMEOU
   assert.equal(r.exitCode, null);
 });
 
-test('★ 命令能看到传入的环境变量（且只有传入的）', { timeout: TEST_TIMEOUT }, async () => {
+test('★★ 环境变量被裁剪（第 18 步后的正确行为）', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * 〔这条断言为什么改了〕
+   * 第 18 步把 env-policy 接进 execConfined 之后，**core 白名单外的变量被排除**。
+   * 原来这里断言 JLC_TEST_VAR 出现 —— 那在裁剪生效后必然挂。
+   *
+   * 〔这是正确的行为变化，不是回归〕
+   * JLC_TEST_VAR 不在 CORE_ENV_KEEP 里，所以应被排除。
+   * 想给命令注入变量要用 envPolicy.set（显式 > 隐式）。
+   */
   const r = await execConfined({
     program: process.execPath,
     args: ['-e', 'console.log(JSON.stringify(Object.keys(process.env).sort()))'],
     cwd: process.cwd(),
-    // 只给一个变量（Node 会自己加一些，所以只断言"我给的这个在"）
-    env: { JLC_TEST_VAR: 'v1' },
+    env: { JLC_TEST_VAR: 'v1', PATH: process.env['PATH'] ?? '' },
     backend: 'none',
     enforcement: 'partial',
     pidTreeCleanup: 'none',
   });
-  assert.match(r.stdout, /JLC_TEST_VAR/);
+  assert.ok(!r.stdout.includes('JLC_TEST_VAR'), 'core 白名单外的变量应被排除');
   // 关键：不该泄漏调用方的敏感变量
   assert.ok(!r.stdout.includes('ANTHROPIC_AUTH_TOKEN'), '不得泄漏调用方环境');
+});
+
+test('★ 用 envPolicy.set 可以显式注入变量', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * 〔为什么要有这条〕说明"被裁剪"不等于"注入不了" ——
+   * 显式 set 仍然有效，只是不能"顺手继承"。
+   */
+  const r = await execConfined(
+    {
+      program: process.execPath,
+      args: ['-e', 'console.log(String(process.env.JLC_SET_VAR ?? "MISSING"))'],
+      cwd: process.cwd(),
+      env: { PATH: process.env['PATH'] ?? '' },
+      backend: 'none',
+      enforcement: 'partial',
+      pidTreeCleanup: 'none',
+    },
+    { envPolicy: { inherit: 'core', set: { JLC_SET_VAR: 'injected' }, exclude: [] } },
+  );
+  assert.equal(r.stdout.trim(), 'injected');
 });
 
 // ══════════════════════════════════════════════════
