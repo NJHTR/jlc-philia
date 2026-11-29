@@ -32,6 +32,7 @@ import {
   newSessionId,
   withPrivateTemp,
   cleanupSessionTemp,
+  sweepStaleTemps,
 } from './session-temp.js';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -57,12 +58,19 @@ export interface BuildWorkerOptions {
   broadcaster?: import('./broadcast.js').Broadcaster;
 }
 
-/**
- * 造一个真调模型的常驻 worker。
- *
- * 配置来源优先级：显式参数 > agent 自己的 config.json > 全局默认。
- * **模型与窗口是 per-agent 的**——不同 agent 可以用不同模型。
+/*
+ * 〔注〕以下这段原本是 buildWorkerForCli 的说明，
+ * 抽出 buildRunCommand 时被误留在上方 —— 保留在这里作为参考，
+ * 真正的 buildWorkerForCli 定义在下面（有它自己的注释）。
  */
+/**
+ * 已做过兜底回收的 home 集合（每个 root 只回收一次）。
+ *
+ * 〔为什么用模块级 Set 而不是实例字段〕
+ * 回收是"进程级"的行为，不该随 worker 实例走。
+ */
+const sweptRoots = new Set<string>();
+
 /**
  * ★ 第 24 步：造这个 agent 的 run_command 工具（含沙箱链）。
  *
@@ -167,6 +175,37 @@ export function buildRunCommand(
 
 export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<AgentWorker> {
   const root = options.root ?? resolveHome();
+
+  /*
+   * ★ 第 27 步：兜底回收残留临时目录。
+   *
+   * 〔为什么需要〕第 26 步的清理只在 worker.stop() 跑 ——
+   * 进程被 kill -9 或崩溃时不会跑，临时目录就残留了。
+   * 这里在"第一次用到某个 home"时按年龄回收一次。
+   *
+   * 〔为什么是惰性而不是进程启动时〕当前没有统一的启动点；
+   * 惰性回收在语义上等价（都在会话开始前），且不需要改架构。
+   *
+   * 〔为什么每个 root 只跑一次〕回收是幂等的，但重复跑浪费 IO。
+   */
+  if (!sweptRoots.has(root)) {
+    sweptRoots.add(root);
+    try {
+      const swept = sweepStaleTemps(root);
+      if (swept.removed.length > 0) {
+        process.stderr.write(`jlc: 回收了 ${swept.removed.length} 个残留临时目录\n`);
+      }
+      for (const f of swept.failed) {
+        process.stderr.write(`jlc: 回收残留临时目录失败: ${f.path} — ${f.error}\n`);
+      }
+    } catch (e) {
+      /*
+       * 〔为什么不抛〕兜底回收失败不该阻止 agent 启动 ——
+       * 它是**清理**，不是**功能**。但要如实报到 stderr。
+       */
+      process.stderr.write('jlc: 兜底回收失败: ' + (e instanceof Error ? e.message : String(e)) + '\n');
+    }
+  }
 
   // 读这个 agent 自己的配置（不存在则用默认值）
   const agentConfig = await loadAgentConfig(root, options.agentId);

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 134,
+  "iteration": 135,
   "currentTask": null,
   "completed": [
     "patch",
@@ -126,7 +126,8 @@
     "impl-step23-provider",
     "impl-step24-worker-factory",
     "impl-step25-passthrough",
-    "impl-step26-cleanup"
+    "impl-step26-cleanup",
+    "impl-step27-sweep"
   ],
   "history": [
     {
@@ -1883,6 +1884,19 @@
       "accept": "新增 5 条测试全过；全量 1552/1551/0；破坏验证 3/3 抓到且还原干净；六脚本全绿；实测多次构建-停止不累积",
       "acceptExit": 0,
       "approach": "清理放在唯一汇聚点 stop()；用回调分离关注点；如实标注崩溃时不清理"
+    },
+    {
+      "n": 135,
+      "task": "impl-step27-sweep",
+      "title": "第二段第 27 步：启动时兜底回收残留临时目录（按 ctime 清旧目录）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 session-temp.ts 加 sweepStaleTemps + worker-factory.ts 惰性调用 + 7 条测试 + 破坏验证 4 条；docs 升 v1.22 新增 §40。 ★★语义必须区分：「兜底回收」不是「保证清理」。崩溃时我们无法执行代码 → 只能等下次启动，所以语义是\"最终会回收\"不是\"一定会回收\"，文档里不能含糊。 ★为什么用 ctime 而不是 mtime：会话内的命令会不断更新 mtime，用 mtime 会把\"正在用的目录\"误判成旧的然后删掉正在运行的会话的临时目录。ctime（inode 变更时间）在创建后基本不变。 ★为什么只看年龄不看名字：若靠名字匹配（如 startsWith(a-code-)），那别人手工建的目录、或改了命名的历史目录永远不被回收。只看 ctime 才是\"兜底\"的正确语义。破坏⑤（只看名字前缀）抓到 5 条。 ★默认 24 小时的取舍：太短（<1天）可能误删\"重启后立刻又用到\"的目录；太长（>1周）让崩溃残留堆积太久。 ★惰性触发而不是进程启动时：用模块级 Set 记已回收过的 root，每个 root 只回收一次。为什么惰性——当前没有统一的进程启动点，惰性回收在语义上等价（都在会话开始前）且不需改架构。诚实措辞：这不是\"进程启动时\"而是\"第一次用到某个 home 时\"。 ★测试手法：注入 now 而不是等 24 小时。为什么需要——不用真等 24 小时，而且 JS 改不了文件 ctime（没法把目录\"变旧\"）。这是可测性设计：把\"当前时间\"变成参数而不是读 Date.now()。 ★一次探针设计错误：先写探针想测\"新旧混合\"，结果 a-code-stale 没被回收——它是我刚 mkdir 的 ctime 是\"现在\"。JS 无法改 ctime，所以这条只能用注入 now 来测（sweepStaleTemps(home, 0, Date.now()+10000)）。 破坏验证 4/4：①阈值判断反了抓 2 条 ②不按年龄删所有抓 2 条 ③tempRoot 不存在时抛错抓 1 条 ⑤只看名字前缀抓 5 条。 ★★两条删掉的破坏（其中一条是测试窟窿）：④删失败时不记 failed（rmSync recursive force 几乎不会失败，不可靠构造）；⑥worker-factory 不做惰性回收——session-sweep.test.ts 只测 sweepStaleTemps 不经过 buildWorkerForCli，改调用点时现有测试抓不到。⑥是测试覆盖的窟窿不是\"不可观测\"，如实记录不伪造\"抓到\"。 全量 1559/1558/0；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1552,
+      "testsAfter": 1559,
+      "accept": "新增 7 条测试全过；全量 1559/1558/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "ctime 而非 mtime；只看年龄不看名字；注入 now 保证可测；如实区分\"最终回收\"与\"保证回收\""
     }
   ],
   "blocked": [],
@@ -1890,7 +1904,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 27 步：启动时兜底回收残留临时目录（按创建时间清理超过 N 小时的）",
+  "next": "第二段第 28 步：给 run_command 接入审批（现在 preExecute 由调用方给，工具自身不要求审批）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2528,10 +2542,10 @@
       "next": "注入桩模型的完整 runToolLoop 测试。"
     },
     {
-      "what": "进程崩溃时临时目录仍会残留（onStop 只在优雅停止时跑）",
-      "evidence": "onStop 由 worker.stop() 触发；kill -9 或崩溃时不触发。",
-      "decision": "如实标注；未实现兜底回收。",
-      "next": "启动时按创建时间清理超过 N 小时的残留目录。"
+      "what": "worker-factory 的惰性回收没有自动化测试覆盖",
+      "evidence": "session-sweep.test.ts 只测 sweepStaleTemps，不经过 buildWorkerForCli；破坏验证删掉了对应那条。",
+      "decision": "如实记录为测试窟窿。",
+      "next": "补一条经过 buildWorkerForCli 的回收测试。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

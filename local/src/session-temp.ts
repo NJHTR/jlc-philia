@@ -48,7 +48,7 @@
  *    但"删不掉"必须报出来 —— 静默吞掉会让临时目录无限增长。
  */
 
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 
 import { randomBytes } from 'node:crypto';
@@ -284,4 +284,85 @@ export function listTemps(jlcHome: string): readonly string[] {
   const root = tempRoot(jlcHome);
   if (!existsSync(root)) return [];
   return readdirSync(root).map((n) => join(root, n));
+}
+
+// ── ★ 兜底回收（第 27 步） ───────────────────────────
+
+/**
+ * 一次回收的结果。
+ */
+export interface SweepResult {
+  /** 删掉的目录。 */
+  removed: readonly string[];
+  /** 保留的目录（还太新）。 */
+  kept: readonly string[];
+  /** 删失败的（含原因）。 */
+  failed: ReadonlyArray<{ path: string; error: string }>;
+}
+
+/**
+ * 回收超过 `maxAgeMs` 的残留临时目录。
+ *
+ * 〔用途〕**启动时**调一次。崩溃残留的目录会在下次启动被回收。
+ *
+ * 〔为什么是"兜底"不是"保证"〕
+ * 崩溃/被 kill 时我们无法执行代码 —— 只能等下次启动。
+ * 所以语义是"最终会回收"，不是"一定会回收"。
+ * **文档里必须这么写，不能含糊。**
+ *
+ * 〔为什么用 ctime 而不是 mtime〕
+ * 会话内的命令会不断更新 mtime —— 用 mtime 会把"正在用的目录"
+ * 误判成旧的。ctime（inode 变更时间）在创建后基本不变。
+ *
+ * 〔为什么默认 24 小时〕
+ * 短于一天可能误删"重启后立刻又用到"的目录；
+ * 长于一周会让崩溃残留堆积太久。24 小时是折中。
+ */
+export function sweepStaleTemps(
+  jlcHome: string,
+  maxAgeMs: number = 24 * 60 * 60 * 1000,
+  now: number = Date.now(),
+): SweepResult {
+  const root = tempRoot(jlcHome);
+  if (!existsSync(root)) {
+    return { removed: [], kept: [], failed: [] };
+  }
+
+  const removed: string[] = [];
+  const kept: string[] = [];
+  const failed: Array<{ path: string; error: string }> = [];
+
+  for (const name of readdirSync(root)) {
+    const dir = join(root, name);
+    let ctimeMs: number;
+    try {
+      ctimeMs = statSync(dir).ctimeMs;
+    } catch (e) {
+      /* 读不到 stat（权限/竞态）→ 记失败，不静默跳过 */
+      failed.push({
+        path: dir,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      continue;
+    }
+
+    if (now - ctimeMs < maxAgeMs) {
+      kept.push(dir);
+      continue;
+    }
+
+    const r = cleanupSessionTemp(dir);
+    if (r.removed) {
+      removed.push(dir);
+    } else if (r.error !== undefined) {
+      failed.push({ path: dir, error: r.error });
+    }
+    /*
+     * 〔为什么 removed=false 且无 error 不算失败〕
+     * 那是"目录在我们判断与删除之间被别人删了" ——
+     * 竞态下的正常结果，不是错误。
+     */
+  }
+
+  return { removed, kept, failed };
 }
