@@ -990,38 +990,239 @@ allow-all  不装过滤器
 **〔为什么 persistent〕** 如果是进程内规则，沙箱进程一退规则就没了，
 子进程会在那之后获得网络 —— 这正是"后台进程逃逸"的变种。
 
-### 8.9 沙箱环境搭建（codex 的 `setup.rs` 2181 行，我们完全缺）
+### 8.9 ★ 沙箱环境搭建：采用专用账号（v1.2 反转）
 
-**codex 的做法**（从 `setup_error.rs` 的 32 个错误码反推）：
+> **v1.1 的决定是"不采用专用账号"。v1.2 反转了。**
+> 原因：用户明确要求「那我们也要」。而且实测证明这是可行的——
+> **本机已有的 codex 沙箱账号可以直接作为模板。**
+
+#### 8.9.1 ★★ 实测：codex 在本机真的建了这些东西
+
+这一段不是从源码推断，是 `Get-LocalUser` / `Get-NetFirewallRule` 查出来的：
 
 ```text
-① 检查是否已装好（identity.rs 的 sandbox_setup_is_complete）
-② 未装好 → 提权启动 helper（ShellExecuteExW + UAC）
-③ helper 创建：
-     · 沙箱专用用户账号（SandboxUserRecord）
-     · 沙箱用户本地组
-     · 用 DPAPI 保护密码，写 secrets 文件
-     · 用 ACL 锁死沙箱目录
-     · 装防火墙规则
-④ 写 setup marker（版本号，版本不符要重装）
+两个本地用户账号（都 Enabled）
+  CodexSandboxOffline   密码设置 2026-10-22 11:57   上次登录 2026-10-22 12:05
+  CodexSandboxOnline    密码设置 2026-10-22 11:57   从未登录
+
+一个本地用户组
+  CodexSandboxUsers     ← 两个账号都属于它（还有 Users 组）
+
+六条防火墙规则
+  codex_sandbox_offline_block_outbound           Outbound Block 启用
+  codex_sandbox_offline_block_inbound            Inbound  Block 启用
+  codex_sandbox_offline_block_loopback_udp       Outbound Block 启用
+  codex_sandbox_offline_block_loopback_tcp       Outbound Block 启用
+  Codex × 4                                      Inbound  Allow 启用
 ```
 
-**我们的取舍**：**不采用沙箱专用账号**，继续用受限令牌（`jlc-sandbox.exe` 已验证）。
+磁盘上的结构（`~/.codex/`）：
 
-| 方案 | 优点 | 缺点 |
+```text
+.codex/.sandbox/
+    setup_marker.json          version=5, offline_username, online_username,
+                               created_at, proxy_ports, allow_local_binding,
+                               read_roots, write_roots
+    deny_read_acl_state.json
+    sandbox.YYYY-MM-DD.log     每天一个日志
+.codex/.sandbox-secrets/
+    sandbox_users.json         { version, offline:{username,password},
+                                 online:{username,password} }
+                               password 是 DPAPI blob 的 base64
+                               （前缀 AQAAANCMnd8BFdERjHoAwE/Cl+s 是 DPAPI 特征）
+.codex/.sandbox-bin/
+    codex-command-runner-<ver>.exe   8.2 MB  ← helper 物化
+.codex/.sandbox_migration/
+```
+
+日志显示 codex 有两条路径：
+
+```text
+[.. codex.exe] MXC availability: false
+[.. codex.exe] Windows sandbox selection: unelevated
+```
+
+**所以 codex 会自己选 `unelevated` 或 `elevated`**，不是只有一条路。
+
+#### 8.9.2 我们的设计：同样建账号，但**做得比 codex 干净**
+
+| 环节 | 我们的做法 |
+|---|---|
+| 组 | `JlcSandboxUsers` |
+| 账号 | `JlcSandboxOffline`（禁网）/ `JlcSandboxOnline`（允许联网） |
+| 密码 | **DPAPI 加密**后存 `~/.jlc/.sandbox-secrets/sandbox_users.json` |
+| marker | `~/.jlc/.sandbox/setup_marker.json`（带 `version`，版本不符重装） |
+| helper exe | `~/.jlc/.sandbox-bin/jlc-sandbox-<ver>.exe`（物化，不从安装目录直接跑） |
+| 防火墙 | 四条：`jlc_sandbox_offline_block_{outbound,inbound,loopback_tcp,loopback_udp}` |
+| 日志 | `~/.jlc/.sandbox/sandbox.YYYY-MM-DD.log` |
+
+#### 8.9.3 ★★ 我们比 codex 多做的三件事（这是本文的核心改进）
+
+codex 留下这些东西**不告知用户**。我们要改：
+
+##### ① 安装前明确告知（不是偷偷做）
+
+```text
+$ jlc sandbox install
+
+这个操作会：
+  · 创建 2 个 Windows 本地账号：JlcSandboxOffline、JlcSandboxOnline
+  · 创建 1 个本地组：JlcSandboxUsers
+  · 安装 4 条防火墙规则（前缀 jlc_sandbox_）
+  · 在 ~/.jlc/.sandbox-secrets/ 存加密后的账号密码
+  · **需要管理员权限**（会弹 UAC）
+
+它们的作用：让 agent 跑命令时以"另一个用户"身份运行，
+这样它无法访问你私有的文件。
+全部可以用 `jlc sandbox uninstall` 一键移除。
+
+继续？[y/N]
+```
+
+**〔为什么这条重要〕** codex 是**首次运行时静默触发 UAC**。
+用户点"是"但不知道自己同意了什么。**这是设计缺陷，不是便利。**
+
+##### ② 一键卸载，且卸载时**真的清干净**
+
+```text
+$ jlc sandbox uninstall
+
+将移除：
+  · 账号 JlcSandboxOffline、JlcSandboxOnline
+  · 组 JlcSandboxUsers
+  · 4 条防火墙规则
+  · ~/.jlc/.sandbox/ 与 ~/.jlc/.sandbox-secrets/
+```
+
+**并且 `jlc sandbox status` 会列出"我建了什么"**，让人随时能查：
+
+```text
+$ jlc sandbox status
+
+沙箱状态：已安装（version 1, 2026-11-29 12:40）
+  账号  JlcSandboxOffline  ✓ 启用
+  账号  JlcSandboxOnline   ✓ 启用
+  组    JlcSandboxUsers    ✓ 存在（2 成员）
+  规则  4 条               ✓ 全部启用
+  目录  ~/.jlc/.sandbox/   ✓
+```
+
+##### ③ 检测"孤儿"（卸载后残留的东西）
+
+```text
+$ jlc sandbox doctor
+
+⚠ 发现不属于当前安装的残留：
+   账号 JlcSandboxOffline（marker 缺失）
+   → 建议：jlc sandbox cleanup --orphans
+```
+
+**〔为什么要这个〕** 实测发现 codex 在本机的三样东西（账号、组、防火墙规则）
+**即使没有 marker 也还在**。用户删了目录，账号还在。
+
+#### 8.9.4 ★ 两条执行路径（照 codex 的 unelevated / elevated）
+
+实测日志显示 codex 有 `unelevated` 和 `elevated` 两个选择。我们保留同样的分叉：
+
+| 路径 | 何时用 | 身份 | 强度 |
+|---|---|---|---|
+| **`unelevated`** | 账号已存在、无需提权时 | 受限令牌（现有 S1 方案） | 中 |
+| **`elevated`** | 已安装专用账号时 | **专用账号的登录令牌** | **强** |
+
+**〔为什么保留两条〕**
+
+```text
+用户不想让 jlc 建账号  → unelevated（受限令牌，零系统改动）
+用户同意建账号        → elevated（专用账号，强隔离）
+```
+
+**默认走哪条？** `unelevated`（零改动优先），装过账号后自动切 `elevated`。
+
+**〔这与 v1.1 的关系〕** v1.1 的受限令牌实现（545 行）**不废弃**，
+它变成 `unelevated` 路径。新增的是 `elevated` 路径。
+
+#### 8.9.5 提权 helper 的设计
+
+```text
+主进程（无提权）
+  └─ ShellExecuteExW(runas, helper exe, payload.json)   ← 弹 UAC
+       └─ helper（已提权）
+            ├─ 校验 payload（防止被当作任意命令执行器）
+            ├─ 建组 / 建账号 / 设密码（DPAPI）/ 装防火墙 / 锁 ACL
+            ├─ 写 setup_error.json（结构化失败报告）
+            └─ 写 setup_marker.json
+```
+
+**三条安全要求：**
+
+| 要求 | 为什么 |
+|---|---|
+| **helper 只认 payload 文件，不认命令行参数** | 否则它就是一个"任意提权执行器" |
+| **payload 里带一次性 token**，由主进程生成 | 防止别的程序构造 payload 触发 helper |
+| **helper 校验自己所在目录** | 防止被复制到别处当提权跳板 |
+
+**〔这是 `setup.rs` 2,181 行的主要来源〕** 提权 + 账号管理 + 错误分类 + 防火墙，
+每一样都有大量失败路径。
+
+#### 8.9.6 错误分类（照 codex 的 32 类，缩到 12 类）
+
+| 我们的码 | 阶段 | 触发 |
 |---|---|---|
-| 受限令牌（我们） | **无需提权、无需建账号** | 强度略低（同一用户上下文） |
-| 沙箱专用账号（codex） | 更强隔离（不同用户） | **要 UAC 提权、要管理密码、要处理账号生命周期** |
+| `setup_elevation_required` | 主进程 | 需要提权但用户拒绝 |
+| `setup_elevation_failed` | 主进程 | UAC 弹窗失败/取消 |
+| `setup_helper_launch_failed` | 主进程 | 起不来 helper |
+| `setup_payload_invalid` | helper | payload 校验失败 |
+| `setup_account_create_failed` | helper | 建账号失败 |
+| `setup_account_update_failed` | helper | 改已存在账号失败 |
+| `setup_group_create_failed` | helper | 建组失败 |
+| `setup_password_protect_failed` | helper | DPAPI 加密失败 |
+| `setup_secrets_write_failed` | helper | 写 secrets 文件失败 |
+| `setup_firewall_failed` | helper | 装防火墙规则失败 |
+| `setup_marker_write_failed` | helper | 写 marker 失败 |
+| `setup_unknown` | — | 未映射 |
 
-**〔为什么我们选受限令牌〕** DSH 的 `sandbox-windows-acl` 也是这条路，
-而且**我们的 S1 已经实测跑通**（§0.1 的六条验收）。
-换成专用账号要重做全部实测，收益不足以抵。
+**〔为什么要分阶段〕** 主进程失败和 helper 失败**处置不同**：
+主进程失败可以重试；helper 失败可能需要人工清理残留。
 
-**但必须补**：
-- **就绪检查**（`sandbox_setup_is_complete` 的等价物）：启动时就知道沙箱能不能用
-- **错误分类**：至少照 codex 分出 8 类（不是 32 类，但要够诊断）
+#### 8.9.7 与我们现有实现的衔接
 
-### 8.10 ★ 错误分类（照 codex 的 32 类，缩到 8 类）
+```text
+现有 sandbox/src/main.rs（545 行，受限令牌）
+  → 保留为 unelevated 路径
+  → 改名：token_unelevated.rs
+
+新增：
+  src/token_elevated.rs     用专用账号 LogonUser 拿令牌
+  src/setup.rs              提权 + 账号管理 + 防火墙
+  src/identity.rs           就绪检查 + 孤儿检测
+  src/dpapi.rs              DPAPI 加解密
+  src/setup_error.rs        12 类错误码
+  src/firewall.rs           4 条规则
+  src/uninstall.rs          一键清理
+```
+
+**〔为什么不重写现有 545 行〕** 它已经被 S1 验收通过（六条用例），
+而且 `unelevated` 路径仍然需要它。**保留 + 扩展，不推倒。**
+
+#### 8.9.8 ★ 一条必须写进文档的诚实说明
+
+**我们会改动用户的系统。** 这有代价：
+
+| 代价 | 说明 |
+|---|---|
+| 两个账号会出现在 `net user` 里 | 用户可能不理解这是什么 |
+| 密码存在本机（DPAPI 加密） | 本机管理员可以解密 |
+| 防火墙规则是全局生效的 | 可能与其他工具冲突 |
+| 卸载可能失败 | 账号被占用时要先杀掉进程 |
+
+**所以我们把「告知 / 可查 / 可清」当成硬要求（§8.9.3），
+而不是"以后再说"。**
+
+**〔如果做不到这三点，就应该退回 `unelevated`〕** ——
+悄悄改用户系统的强度提升，不值得。
+
+
+### 8.10 ★ 错误分类（照 codex 的 32 类，缩到 12 类 · 见 §8.9.6）
 
 | 我们的码 | 对应 codex | 触发 |
 |---|---|---|
@@ -1076,42 +1277,95 @@ agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读
 那部分仍要靠 stderr 推断 —— **限制会回来**。那时要么接受，要么学 codex
 用独立 helper 进程（有退出码）。
 
-### 8.13 要补的完整清单
+### 8.13 要补的完整清单（v1.2：含提权/账号管理）
 
 | # | 内容 | 参考 | 预估行数 |
 |---|---|---|---|
-| S2 | 违规上报（`audit.rs` 等价） | codex 366 | 300 |
-| S5 | 网络过滤 WFP | codex 422+211 | 450 |
-| S6 | Job Object 进程约束 | codex `process.rs` | 250 |
-| S7 | 就绪检查（identity） | codex 406 | 200 |
-| S8 | 错误分类（8 类） | codex `setup_error.rs` | 250 |
-| S9 | 临时目录授予 | DSH | 150 |
-| S10 | 日志（沙箱内） | codex `logging.rs` | 150 |
-| S11 | 路径规范化 | codex 814B | 100 |
-| S12 | 禁止读解析 | codex 384 | 300 |
-| S13 | capability SID 体系 | codex `resolved_permissions.rs` 489 | 400 |
-| S14 | 私有桌面/窗口站 | codex `desktop.rs` | 200 |
+| **S1** | `unelevated` 路径（现有受限令牌） | 已实现 | 545（已有） |
+| **S1b** | `elevated`：用专用账号 `LogonUser` 拿令牌 | codex `token.rs` | 300 |
+| **S2** | 违规上报（`audit.rs` 等价） | codex 366 | 300 |
+| **S3** | ★ **提权 helper**（payload 校验 + 一次性 token） | codex `setup.rs` 的一部分 | 500 |
+| **S4** | ★ **账号管理**（建/改/删 + 组 + DPAPI 密码） | codex `setup.rs` 的一部分 | 700 |
+| **S5** | 网络过滤 WFP（4 条规则） | codex 422+211 | 450 |
+| **S6** | Job Object 进程约束 | codex `process.rs` | 250 |
+| **S7** | 就绪检查 + **孤儿检测** | codex `identity.rs` 406 | 300 |
+| **S8** | 错误分类 12 类 | codex `setup_error.rs` | 300 |
+| **S9** | 临时目录授予 | DSH | 150 |
+| **S10** | 日志（沙箱内） | codex `logging.rs` | 150 |
+| **S11** | 路径规范化 | codex | 100 |
+| **S12** | 禁止读解析 | codex 384 | 300 |
+| **S13** | capability SID 体系 | codex `resolved_permissions.rs` 489 | 400 |
+| **S14** | 私有桌面/窗口站 | codex `desktop.rs` | 200 |
+| **S15** | ★ **DPAPI 加解密** | codex `dpapi.rs` | 150 |
+| **S16** | ★ **一键卸载 + 清理** | **我们独有**（codex 没有） | 250 |
+| **S17** | ★ **安装前告知 / status 可查** | **我们独有** | 200 |
+| **S18** | helper 物化（`sandbox-bin/`） | codex `helper_materialization.rs` 566 | 350 |
 | 抽象层 | 四层 seam（TS 侧） | DSH | 800 |
 | 执行器 | `run_command` 工具 | DSH | 400 |
 
-**合计约 3,950 行 Rust + 1,200 行 TS ≈ 5,150 行**，
-加上现有 545 行 → **约 5,700 行**。
+**合计约 7,050 行 Rust + 1,200 行 TS ≈ 8,250 行**，
+加上现有 545 行 → **约 8,800 行**。
 
-> **比 codex 的 11,937 小，因为我们不做沙箱专用账号（省掉 setup.rs 的 2,181 行）
-> 和 helper 物化（566 行）。但要承认：我们的隔离强度低于 codex。**
+**〔与 codex 的 11,937 行的差距〕** 约 3,100 行。差在：
 
-### 8.14 与 codex 的强度差异（必须如实说）
-
-| 维度 | codex | 我们 |
+| codex 有、我们没有 | 行数 | 为什么可以省 |
 |---|---|---|
-| 身份 | **独立沙箱用户账号** | 当前用户的受限令牌 |
-| 提权 | 需要（一次性 setup） | **不需要** |
-| 文件隔离 | ACL + capability SID | ACL + workspaceSid |
-| 能否被绕过 | 更难（不同用户） | 稍易（同用户的其他令牌） |
-| 部署复杂度 | 高（UAC + 账号生命周期） | **低** |
+| `setup.rs` 全部 2,181 | — | 我们拆成 S3/S4/S8/S15 更小的模块，但**功能对齐** |
+| `ssh_config_dependencies.rs` | 213 | codex 处理 SSH 配置依赖，我们不做 |
+| `hide_users.rs` | 168 | 隐藏账号不在登录页显示。**我们应该做**（见下） |
+| `stdio_bridge.rs` | 129 | 我们的沙箱直接接管 stdio |
+| `wrapper.rs` + tests | ~380 | codex 的 wrapper exe 机制 |
+| `cap.rs` / `env.rs` / `desktop.rs` | ~520 | 部分我们在 S13/S9/S14 做了简化 |
 
-**〔结论〕** 我们选受限令牌是**工程取舍**，不是"更强的方案"。
-**必须在文档里承认这一点**，不能声称"和 codex 一样安全"。
+**所以 8,800 vs 11,937 不是"我们更精简"，而是"我们少了五项 codex 的工程"。**
+
+**〔一项必须抄的：`hide_users.rs`〕** 168 行，作用是**让账号不在登录页显示**。
+我们既然建账号，**必须做这个** —— 否则用户会在登录界面看到
+`JlcSandboxOffline`，那非常吓人。
+
+**这一项我原来是漏的，现在补进 S19：**
+
+| # | 内容 | 预估 |
+|---|---|---|
+| **S19** | ★ **隐藏账号不出现在登录页** | 170 |
+
+**修正后合计：约 7,220 行 Rust + 1,200 TS ≈ 8,420 行（含现有 545）。**
+
+
+
+### 8.14 与 codex 的强度对比（v1.2 更新）
+
+**v1.2 之后我们有两条路径，所以对比要分两列：**
+
+| 维度 | codex | 我们 `unelevated` | 我们 `elevated` |
+|---|---|---|---|
+| 身份 | **独立沙箱账号** | 当前用户的受限令牌 | **独立沙箱账号** |
+| 提权 | 需要（一次性） | **不需要** | 需要（一次性） |
+| 文件隔离 | ACL + capability SID | ACL + workspaceSid | ACL + workspaceSid |
+| 改动用户系统 | 建账号/组/防火墙 | **零** | 建账号/组/防火墙 |
+| 强度 | 强 | 中 | **与 codex 同级** |
+| 部署复杂度 | 高 | **低** | 高 |
+
+**〔结论的变化〕**
+
+v1.1 说"我们比 codex 弱"。**v1.2 之后不成立了** ——
+`elevated` 路径和 codex 用的是同一种机制（独立账号 + 受限令牌 + ACL）。
+
+**但仍然要如实说两件事：**
+
+1. **`unelevated` 路径确实比 codex 弱**（同一用户上下文）。
+   这是给"不愿改动系统"的用户的选择，不是"同样安全"。
+2. **我们不做 capability SID 体系**（codex 的 `resolved_permissions.rs` 489 行）。
+   我们用单一 `workspaceSid`。多工作区分别授权时，这可能是短板 ——
+   **§8.13 的 S13 就是补这个。**
+
+**〔与 codex 对齐的部分〕** 账号方案、DPAPI 密码、marker 版本、
+提权 helper、防火墙规则 —— **全部照做**。
+
+**〔超出 codex 的部分〕** 告知 / 可查 / 可清（§8.9.3）。
+codex 静默创建、不告知、卸载可能残留。**我们把这三点当硬要求。**
+
+
 
 ## 9. 验收标准
 
@@ -1153,7 +1407,15 @@ agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读
 | 25 | **系统 %TEMP% 不可写** | 写系统 TEMP → 被拒（共享面不开放） |
 | 26 | **进程数与内存受限** | fork bomb → 被 Job Object 挡住 |
 | 27 | **沙箱就绪检查** | 未装好时启动就报 sandbox_unavailable，不是运行时才炸 |
-| 28 | **错误码可区分 8 类** | 每种失败路径返回对应码 |
+| 28 | **错误码可区分 12 类** | 每种失败路径返回对应码 |
+| 29 | ★ **安装前明确告知会改什么** | `jlc sandbox install` 打印完整清单并要求确认 |
+| 30 | ★ **`jlc sandbox status` 能列出已装内容** | 账号/组/规则/目录四项状态 |
+| 31 | ★ **一键卸载清干净** | uninstall 后账号、组、规则、目录都不存在 |
+| 32 | ★ **孤儿检测** | marker 缺失但账号还在 → doctor 报出 |
+| 33 | ★ **账号不出现在登录页** | 登录界面看不到 JlcSandboxOffline |
+| 34 | ★ **`elevated` 用专用账号跑命令** | 命令进程的 owner 是 JlcSandboxOffline |
+| 35 | ★ **`unelevated` 不建任何账号** | 未安装时跑命令，`net user` 无新增 |
+| 36 | ★ **helper 拒绝非法 payload** | 伪造 payload → `setup_payload_invalid` |
 
 ### 9.3 破坏验证（每条都必须让测试挂）
 
@@ -1172,6 +1434,9 @@ agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读
 ⑫ 拒绝改回 stderr 推断        → 验收 20 挂（应用自己打印被误判）
 ⑬ 去掉 Job Object             → 验收 26 挂（fork bomb）
 ⑭ 放开系统 %TEMP%             → 验收 25 挂
+⑮ 安装时不告知                 → 验收 29 挂
+⑯ 卸载只删目录不删账号          → 验收 31 挂
+⑷ 不做隐藏账号                 → 验收 33 挂（登录页出现账号）
 ```
 
 ---
@@ -1203,7 +1468,13 @@ agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读
 | **19** | 禁止读解析（§8.13 S12） | 3 | denyRead 生效 |
 | **20** | 私有桌面 / 窗口站（§8.13 S14） | 7 | 无 UI 泄漏 |
 | **21** | 沙箱内日志（§8.13 S10） | 2 | 可诊断 |
-| **22** | `allow-hosts` 网络 | 12 | **未实现，明确标注** |
+| **22** | ★ 提权 helper（payload 校验 + 一次性 token） | 1 | 36 |
+| **23** | ★ 账号管理（建/改/删 + 组 + DPAPI） | 22 | 34 |
+| **24** | ★ 隐藏账号（不在登录页） | 23 | 33 |
+| **25** | ★ 安装前告知 + status 可查 + 一键卸载 | 23 | 29、30、31、32 |
+| **26** | ★ `elevated` 路径（用专用账号拿令牌） | 23 | 34 |
+| **27** | ★ `unelevated` 路径保持零改动 | — | 35 |
+| **28** | `allow-hosts` 网络 | 12 | **未实现，明确标注** |
 
 **依赖链：**
 

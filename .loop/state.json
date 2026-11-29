@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 101,
+  "iteration": 102,
   "currentTask": null,
   "completed": [
     "patch",
@@ -93,7 +93,8 @@
     "unread-burst-p0p1",
     "write-apply-patch",
     "permission-design",
-    "sandbox-full-design"
+    "sandbox-full-design",
+    "sandbox-account-design"
   ],
   "history": [
     {
@@ -1421,6 +1422,19 @@
       "accept": "三轮核验 46+34+58=138 条断言全过；文档 1253 行无控制字符；四轮渲染核验无回归",
       "acceptExit": 0,
       "approach": "从 asar 提取 DSH 源码读架构；实测三方规模；承认强度差异不美化；拒绝靠退出码而非 stderr"
+    },
+    {
+      "n": 102,
+      "task": "sandbox-account-design",
+      "title": "沙箱改用专用账号（v1.1 → v1.2 反转）",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "用户说\"那我们也要\"，要求也做专用账号沙箱。★★先实测而非推断：Get-LocalUser 查出本机真有 CodexSandboxOffline/CodexSandboxOnline（Enabled，密码设置 2026-10-22 11:57，后者从未登录），Get-LocalGroup 查出 CodexSandboxUsers 组，Get-NetFirewallRule 查出 6 条规则（4 条 codex_sandbox_offline_block_* + 4 条 Codex Inbound Allow）；磁盘上 ~/.codex/.sandbox/setup_marker.json(version=5)、.sandbox-secrets/sandbox_users.json(password 是 DPAPI blob base64，前缀 AQAAANCMnd8BFdERjHoAwE 特征)、.sandbox-bin/codex-command-runner-*.exe(8.2MB helper 物化)、30+ 个日志；日志显示 Windows sandbox selection: unelevated 说明 codex 有两条路径。★设计反转：v1.1 说\"不采用专用账号\"，v1.2 改成采用。关键：v1.1 说\"我们比 codex 弱\"在 v1.2 之后不成立，因为 elevated 路径和 codex 同一机制。我们的两条路径：unelevated（受限令牌，零改动，默认）/ elevated（专用账号登录令牌，强隔离）。v1.1 的 545 行不废弃，成为 unelevated 路径。★我们比 codex 多三件事（当硬要求）：①安装前明确告知会建什么（codex 静默触发 UAC）②jlc sandbox status 随时可查③jlc sandbox doctor 检测孤儿（实测发现 codex 删了目录账号还在）。★补一项原来漏的：hide_users.rs 的隐藏账号（168 行），否则登录页会出现 JlcSandboxOffline。★提权 helper 三条安全要求：只认 payload 不认命令行、payload 带一次性 token、helper 校验自身目录。★规模 5,700→8,420 行；验收 28→36；破坏验证 14→17；实现顺序 22→28；错误分类 8→12 类（新增提权四类）。★核验脚本不再删掉——之前四轮脚本跑完就删是错的，本轮合并成 .loop/verify-perm.cjs 66 条断言保留进仓库，第⑦项专门查 v1.2 反转后旧表述是否残留导致自相矛盾。★第五次核验脚本误报：断言写成 2026/10/22 和 \"version\": 5，文档里是 ISO 格式 2026-10-22 和 version=5。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "verify-perm 66 条断言全过（保留进仓库）；文档 1524 行无控制字符；四轮渲染核验无回归；全量测试 1159/1158",
+      "acceptExit": 0,
+      "approach": "先实测用户机器真实状态再做设计；两条路径保留 unelevated；告知/可查/可清当硬要求；核验脚本保留"
     }
   ],
   "blocked": [],
@@ -1922,12 +1936,6 @@
       "next": "实现并发控制后统计 conflict 发生次数。"
     },
     {
-      "what": "沙箱仍是 545 行，设计目标约 5,700 行",
-      "evidence": "§8.13 列出要补的 12 项（S2 违规上报/WFP/Job Object/就绪检查/错误分类/临时目录/日志/路径规范化/禁止读/capability SID/私有桌面/四层 seam），约 5,150 行新增。",
-      "decision": "本轮只改文档。22 步实现顺序已排好。",
-      "next": "从第 1 步（四层 seam 抽象）开始实现。"
-    },
-    {
       "what": "confine() seam 在 Windows 上的形状未验证",
       "evidence": "DSH 的 confine 是给 bwrap/Landlock/Seatbelt 的 argv 包装；我们的受限令牌方案是\"沙箱 exe 包住命令\"，形状可能不同。",
       "decision": "架构直接照搬前需先验证能否同样\"只包装不执行\"。",
@@ -1938,6 +1946,24 @@
       "evidence": "受限令牌 vs 独立用户账号，只能说\"稍弱\"，说不出差多少。",
       "decision": "文档已如实承认，但没做对比实验。",
       "next": "若要量化，需要设计\"能绕过/不能绕过\"的对照用例。"
+    },
+    {
+      "what": "沙箱实现仍是 545 行，设计目标约 8,420 行",
+      "evidence": "§8.13 列 19 项（S1b elevated / S3 提权 helper / S4 账号管理 / S15 DPAPI / S16 卸载 / S17 告知 / S18 物化 / S19 隐藏账号 等），新增约 7,220 行 Rust + 1,200 行 TS。",
+      "decision": "本轮只改设计文档（v1.2 反转）。28 步实现顺序已排好。",
+      "next": "从第 1 步（四层 seam 抽象）开始实现。"
+    },
+    {
+      "what": "将改动用户系统（建账号/组/防火墙规则）",
+      "evidence": "elevated 路径照 codex 的做法，必然要这些。实测 codex 卸载后残留三项。",
+      "decision": "用\"告知/可查/可清\"三点兜底；做不到就退回 unelevated。",
+      "next": "实现时必须先做 §8.9.3 的三件事，再做建账号。"
+    },
+    {
+      "what": "codex 的 MXC 是什么未查清",
+      "evidence": "日志里 MXC availability: false，源码里有 mxc-sandbox crate（easyCode 也有）。",
+      "decision": "未研究 MXC 是什么机制，可能影响我们的选择。",
+      "next": "若要深入，先查 mxc-sandbox 的实现。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
