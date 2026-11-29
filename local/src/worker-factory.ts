@@ -31,6 +31,7 @@ import {
   createSessionTemp,
   newSessionId,
   withPrivateTemp,
+  cleanupSessionTemp,
 } from './session-temp.js';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -381,6 +382,29 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     audit: {
       agentId: options.agentId,
       jlcHome: root,
+    },
+
+    /*
+     * ★ 第 26 步：会话结束时清理临时目录。
+     *
+     * 〔为什么必须有这一步〕buildRunCommand 每次都会建一个新的
+     * 会话临时目录 —— 若没人清理，sandbox-tmp 会无限增长。
+     * 实测：同一个 root 下跑两次就有两个目录。
+     *
+     * 〔为什么要判 null〕writeScope 不是 workspace 时没建目录，
+     * 也就不需要清理。
+     */
+    onStop: () => {
+      if (runCommandWiring === null) return;
+      const result = cleanupSessionTemp(runCommandWiring.tempDir);
+      /*
+       * 〔为什么只在有 error 时打 stderr〕
+       * removed=false 且无 error 表示"目录本来就不存在" ——
+       * 那不是失败，是幂等。
+       */
+      if (result.error !== undefined) {
+        process.stderr.write('jlc: 清理临时目录失败: ' + result.error + '\n');
+      }
     },
   });
 }

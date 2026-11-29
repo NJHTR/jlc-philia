@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.20
+# 工作区 · 权限 · 沙箱：完整设计 v1.21
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.20**（终态设计 + 十八轮实测） |
+| 版本 | **v1.21**（终态设计 + 十九轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -43,6 +43,7 @@
 | **v1.18** | **SandboxProvider 实现 + policy.json 生成；整条链第一次真正闭合（端到端实测）** | 第十六轮（见 §36） |
 | **v1.19** | **沙箱链接进 worker-factory 产品入口；修了装配竞态；发现"断言太宽"导致破坏抓不到** | 第十七轮（见 §37） |
 | **v1.20** | **模式闸门与审计三层透传进 executeTool；发现临时目录永不清理** | 第十八轮（见 §38） |
+| **v1.21** | **临时目录泄漏已修（worker.stop 触发清理）；优雅停止才跑，崩溃时仍残留** | 第十九轮（见 §39） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -5039,3 +5040,113 @@ tool-loop-passthrough 测试   6/6
 | `tool-loop` 侧的透传无自动化测试 | **待改进（需桩模型）** |
 | `run_command` 无审批接入（`preExecute` 由调用方给） | **待做** |
 | 「被拒」映射成 126 | 架构限制 |
+---
+
+## 39. 第十九轮：修临时目录泄漏（会话结束时清理）
+
+> 产出：`worker.ts` 加 `onStop` 钩子 + `worker-factory.ts` 加清理 + 5 条测试 + 破坏验证 3 条
+
+### 39.1 修的是第 38.8 节发现的问题
+
+```text
+buildWorkerForCli 每次都 newSessionId() → 建新临时目录
+但**没人清理**。
+实测：同一个 root 下跑两次，sandbox-tmp 里就有两个目录。
+```
+
+**这是资源泄漏。**
+
+### 39.2 为什么 `worker.stop()` 是正确的位置
+
+`stop()` 已经做了「关掉心跳、等循环退出」—— 那是会话结束的**唯一**汇聚点。
+**清理放这里不会漏。**
+
+### 39.3 ★ 为什么用回调而不是让 worker 直接清理
+
+```ts
+onStop?: () => void | Promise<void>;
+```
+
+**worker.ts 不该知道「临时目录在哪」** —— 那是装配层（worker-factory）的事。
+**用回调让关注点分开。**
+
+### 39.4 ★ 为什么清理失败不影响 `stop`
+
+```ts
+try { await hook(); }
+catch (e) { process.stderr.write('jlc: 会话清理失败: ...'); }
+```
+
+**清理是收尾工作，失败不该让「停止」失败。**
+**但要如实打到 stderr** —— 静默吞掉会让泄漏无人知晓。
+
+### 39.5 ★ 一个幂等细节
+
+```ts
+if (result.error !== undefined) { /* 只在有 error 时打 stderr */ }
+```
+
+**`removed=false` 且无 `error` 表示「目录本来就不存在」** ——
+那不是失败，是幂等（`cleanupSessionTemp` 对不存在返回 `removed:false` 不报错）。
+
+### 39.6 ★★★ 实测：泄漏真的修好了
+
+```text
+第一次构建后 sandbox-tmp: [ 'a-code-fa8a82f4...' ]
+第一次 stop 后: （空 —— 清理成功）      ✅
+第二次构建后: 1                          （只有一个，没累积）
+第二次 stop 后: （空 —— 清理成功）      ✅
+```
+
+### 39.7 破坏验证：3 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | `worker.stop` 不调 `onStop` | **4 条** |
+| ② | `onStop` 是空函数（不清理） | **4 条** |
+| ③ | `onStop` 清理错的目录 | **4 条** |
+
+**每条都抓到 4 条** —— 说明清理这条链被充分覆盖。
+
+### 39.8 ★★ 两次"编译失败"其实是好消息
+
+| 破坏 | 编译错误 | 含义 |
+|---|---|---|
+| 加 `__unused` 字段 | **TS2353** | `AgentWorkerOptions` 不允许未知字段 |
+| 返回 `{removed:false}` | **TS2339** | `CleanupResult` 必须有 `error?` 字段 |
+
+**类型把两处错误都拦在编译期。**
+
+**改法**：
+- ② 改成「`onStop` 函数体清空」（类型合法，运行时什么都不做）
+- ③ 与 ④「清理错的目录」重复，**删掉**
+
+### 39.9 ★ 一条删掉的破坏（重复）
+
+`③ onStop 不调 cleanupSessionTemp` 与 `④ 清理错的目录` 在行为上等价 ——
+都让"该清的不清"。**保留一条就够。**
+
+### 39.10 验证
+
+```text
+session-cleanup 测试   5/5
+全量测试               1,552 tests / 1,551 pass / 0 fail
+破坏验证               3/3 抓到且还原干净
+六脚本                 全绿
+```
+
+### 39.11 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 临时目录泄漏 | **✅ 已修** |
+| 进程崩溃时的清理（`stop` 没被调用） | **未做** —— 若进程被 kill，`onStop` 不会跑 |
+| `tool-loop` 侧透传无自动化测试 | 待改进 |
+| `run_command` 无审批接入（`preExecute` 由调用方给） | 待做 |
+| 「被拒」→126 | 架构限制 |
+
+**§39.11 的第一行**值得强调：`onStop` 只在**优雅停止**时跑。
+进程被 `kill -9` 或崩溃时不会跑 —— 那时临时目录会残留。
+
+**缓解手段**（未实现）：`sandbox-tmp` 下的目录带创建时间，
+启动时清理超过 N 小时的残留。这是"兜底回收"，不是"保证清理"。

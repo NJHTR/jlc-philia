@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 133,
+  "iteration": 134,
   "currentTask": null,
   "completed": [
     "patch",
@@ -125,7 +125,8 @@
     "impl-step22-run-command",
     "impl-step23-provider",
     "impl-step24-worker-factory",
-    "impl-step25-passthrough"
+    "impl-step25-passthrough",
+    "impl-step26-cleanup"
   ],
   "history": [
     {
@@ -1869,6 +1870,19 @@
       "accept": "新增 6 条测试全过；全量 1547/1546/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；实测 sandbox-tmp 与 sandbox-run 真的建出来",
       "acceptExit": 0,
       "approach": "三层条件展开透传；审计用文件不用内存；如实标注测试覆盖不到的层"
+    },
+    {
+      "n": 134,
+      "task": "impl-step26-cleanup",
+      "title": "第二段第 26 步：修临时目录泄漏（worker.stop 触发清理）；如实标注崩溃时仍残留",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出：worker.ts 加 onStop 钩子 + worker-factory.ts 加清理 + 5 条测试 + 破坏验证 3 条；docs 升 v1.21 新增 §39。 ★修的是第38.8节发现的问题：buildWorkerForCli 每次都 newSessionId() 建新临时目录但没人清理，实测同一个 root 跑两次 sandbox-tmp 里就有两个目录，这是资源泄漏。 ★为什么 worker.stop() 是正确位置：它已经做了\"关掉心跳、等循环退出\"，是会话结束的唯一汇聚点，清理放这里不会漏。★为什么用回调而不是让 worker 直接清理：worker.ts 不该知道\"临时目录在哪\"，那是装配层的事，用回调让关注点分开。 ★为什么清理失败不影响 stop：清理是收尾工作失败不该让\"停止\"失败，但要如实打到 stderr——静默吞掉会让泄漏无人知晓。★一个幂等细节：removed=false 且无 error 表示\"目录本来就不存在\"，那不是失败是幂等。 ★★★实测泄漏真的修好：第一次构建后 sandbox-tmp 有 a-code-fa8a...，第一次 stop 后空；第二次构建后只有 1 个（没累积），第二次 stop 后又空。 破坏验证 3/3，每条都抓到 4 条：①worker.stop 不调 onStop ②onStop 是空函数 ③onStop 清理错的目录。 ★★两次\"编译失败\"其实是好消息：加 __unused 字段报 TS2353（AgentWorkerOptions 不允许未知字段）、返回 {removed:false} 报 TS2339（CleanupResult 必须有 error? 字段）——类型把两处错误都拦在编译期。改法：②改成\"onStop 函数体清空\"（类型合法运行时什么都不做）③与④\"清理错的目录\"行为等价，删掉。 ★★仍未完成且值得强调：onStop 只在**优雅停止**时跑。进程被 kill -9 或崩溃时不会跑——那时临时目录会残留。缓解手段（未实现）：sandbox-tmp 下的目录带创建时间，启动时清理超过 N 小时的残留。这是\"兜底回收\"不是\"保证清理\"。 全量 1552/1551/0；破坏验证 3/3 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1547,
+      "testsAfter": 1552,
+      "accept": "新增 5 条测试全过；全量 1552/1551/0；破坏验证 3/3 抓到且还原干净；六脚本全绿；实测多次构建-停止不累积",
+      "acceptExit": 0,
+      "approach": "清理放在唯一汇聚点 stop()；用回调分离关注点；如实标注崩溃时不清理"
     }
   ],
   "blocked": [],
@@ -1876,7 +1890,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 26 步：修临时目录永不清理（会话结束时调 cleanupSessionTemp）",
+  "next": "第二段第 27 步：启动时兜底回收残留临时目录（按创建时间清理超过 N 小时的）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2508,16 +2522,16 @@
       "next": "把 run_command 的 confine 改成 async，或加 preConfined 参数。"
     },
     {
-      "what": "临时目录永不清理（每次 buildWorkerForCli 建新会话目录）",
-      "evidence": "同一个 root 下跑两次，sandbox-tmp 里有两个 a-code-* 目录。",
-      "decision": "本轮发现，未修。",
-      "next": "需要在会话结束时调 cleanupSessionTemp（session-temp.ts 已有该函数）。"
-    },
-    {
       "what": "tool-loop 侧的透传没有自动化测试覆盖",
       "evidence": "passthrough 测试直接调 executeTool，不经过 runToolLoop；破坏验证都打在 tools.ts 侧。",
       "decision": "靠类型检查 + 三层条件展开形状一致保证；如实标注局限。",
       "next": "注入桩模型的完整 runToolLoop 测试。"
+    },
+    {
+      "what": "进程崩溃时临时目录仍会残留（onStop 只在优雅停止时跑）",
+      "evidence": "onStop 由 worker.stop() 触发；kill -9 或崩溃时不触发。",
+      "decision": "如实标注；未实现兜底回收。",
+      "next": "启动时按创建时间清理超过 N 小时的残留目录。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

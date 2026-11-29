@@ -107,6 +107,20 @@ export interface AgentWorkerOptions {
   approvalAvailable?: boolean;
 
   /*
+   * ★ 第 26 步：会话结束时的清理钩子。
+   *
+   * 〔为什么需要〕buildWorkerForCli 会为每个 worker 建私有临时目录。
+   * 若没人清理，sandbox-tmp 会无限增长（实测：跑两次就有两个目录）。
+   *
+   * 〔为什么用回调〕worker 不该知道"临时目录在哪" ——
+   * 那是装配层的事。
+   *
+   * 〔为什么清理失败不影响 stop〕清理是收尾工作，
+   * 失败不该让"停止"这件事失败。但要如实打 stderr。
+   */
+  onStop?: () => void | Promise<void>;
+
+  /*
    * ★ 第 25 步：沙箱模式与审计的输入。
    *
    * 〔为什么放在 AgentWorkerOptions 而不是 runToolLoop 直接读〕
@@ -1136,6 +1150,23 @@ export class AgentWorker {
     this.notify();
     if (this.loopPromise) await this.loopPromise;
     this.loopPromise = null;
+
+    /*
+     * ★ 第 26 步：会话结束清理。
+     *
+     * 〔为什么放在最后〕循环已经停了，此时清理不会和工具调用แข่ง资源。
+     *
+     * 〔为什么 catch〕清理是收尾工作，失败不该让 stop 抛错。
+     * 但要如实报到 stderr —— 静默吞掉会让泄漏无人知晓。
+     */
+    const hook = this.options.onStop;
+    if (hook !== undefined) {
+      try {
+        await hook();
+      } catch (e) {
+        process.stderr.write('jlc: 会话清理失败: ' + (e instanceof Error ? e.message : String(e)) + '\n');
+      }
+    }
   }
 
   /** 只读统计，供 `/api/v1/agents` 之类展示。 */
