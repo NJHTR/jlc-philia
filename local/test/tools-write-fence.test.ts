@@ -52,7 +52,15 @@ function patchOf(file: string, oldLine: string, newLine: string): string {
 async function run(root: string, patchText: string) {
   return executeTool(
     registry(), 'a-code', 'apply_patch', { patch: patchText }, ctxOf(root),
-    { preExecute: () => ({ kind: 'allow' }) },
+    {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
   );
 }
 

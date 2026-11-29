@@ -204,8 +204,10 @@ test('★★★ 同一条命令第二次升权被拒（ledger 生效）', async 
 
 test('★★ 不给 currentMode → 不做模式闸门（保持原行为）', async () => {
   const r = await run({
-    preExecute: () => ({ kind: 'allow' }),
-  });
+  preExecute: () => ({ kind: 'allow' }),
+  approvalAvailable: true,
+  askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+});
   assert.equal(r.ok, true);
   assert.equal(r.content.includes('升权'), false, '不该有升权提示');
 });

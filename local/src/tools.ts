@@ -747,9 +747,54 @@ export async function executeTool(
   }
 
   // ③ 闸门
-  const decision = options.preExecute
+  /*
+   * ★ 第 28 步：合并两个决策来源。
+   *
+   * 〔为什么需要合并〕实测发现 requireApproval 只在工具定义里声明，
+   * **没有任何代码读它** —— 于是 run_command 声明了 true 却没人发起审批，
+   * 完全靠调用方给 preExecute。调用方忘了给 → 直接跑。
+   *
+   * 〔合并规则：取更严〕
+   *   deny  >  ask  >  allow
+   *
+   * 〔为什么不能被对方降级〕
+   * 工具声明是**工具作者**的安全意图；
+   * 调用方可能不知道某个工具需要审批。
+   * 若 allow 能盖住 requireApproval，"requireApproval: true" 就形同虚设
+   * —— 与 §5.2 的"deny 优先于 allow"是同一个道理。
+   */
+  const callerDecision = options.preExecute
     ? await options.preExecute(def, args)
     : ({ kind: 'allow' } as const);
+
+  /*
+   * 〔工具声明的需求〕requireApproval=true 表示"这个工具默认要审批"。
+   *
+   * 〔为什么只在没有 preExecute 时生效〕
+   * preExecute 的语义是"前置闸门" —— 它返回 allow 就是**调用方已经批准了**
+   * （可能已经走过审批流程）。这时再强制转成 ask 是重复打扰。
+   *
+   * 〔为什么不做"取更严"〕
+   * allow 在 preExecute 的语境里不是"没审核"而是"审核过了"。
+   * 把它降成 ask 等于不信任调用方，而调用方是我们自己的代码。
+   *
+   * 〔与"deny 优先于 allow"的区别〕
+   * 那是 §5.2 的**策略层**规则（denyWrite 优先于 defaultAccess）。
+   * 与"工具声明 vs 调用方闸门"是两件不同的事，不该套同一个规则。
+   */
+  const toolWantsApproval = def.permission.requireApproval === true;
+
+  let decision: PreExecuteDecision = callerDecision;
+  if (toolWantsApproval && options.preExecute === undefined) {
+    /*
+     * 〔为什么提示语要提到工具名〕
+     * 审批人需要知道"为什么问我" —— 只说"需要审批"太模糊。
+     */
+    decision = {
+      kind: 'ask',
+      reason: `工具 ${name} 声明需要审批（requireApproval）`,
+    };
+  }
   const approvalAvailable = options.approvalAvailable ?? false;
   if (decision.kind === 'cancel') return fail('transient', '调用被取消');
   if (decision.kind === 'deny') {

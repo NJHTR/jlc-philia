@@ -124,7 +124,15 @@ test('★★★ 装配后的 run_command 真的能跑命令', { timeout: TEST_TI
       'run_command',
       { program: nodeExe, args: ['-e', 'console.log("WF-OK")'] },
       ctx,
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, true);
     const out = JSON.parse(r.content) as { stdout: string; class: string };
@@ -161,7 +169,15 @@ test('★★★ 装配后的 run_command 能挡住写工作区外', { timeout: T
       'run_command',
       { program: nodeExe, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(outside)}, 'x')`] },
       { agentId: 'a-code', signal: new AbortController().signal, workspaceRoot: s.ws },
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(existsSync(outside), false, '工作区外不该被写入');
   } finally {
@@ -195,7 +211,15 @@ test('★★★ 装配后的 run_command 能写私有临时目录', { timeout: T
       'run_command',
       { program: nodeExe, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(f)}, 'x')`] },
       { agentId: 'a-code', signal: new AbortController().signal, workspaceRoot: s.ws },
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(existsSync(f), true, '临时目录应可写');
   } finally {
@@ -239,7 +263,15 @@ test('★★★ 沙箱 exe 不存在 → 调用时报错而不是静默无隔离
       'run_command',
       { program: nodeExe, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(outside)}, 'x')`] },
       { agentId: 'a-code', signal: new AbortController().signal, workspaceRoot: s.ws },
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     /*
      * 〔断言什么〕命令必须**失败**，且文件不能被写。

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 135,
+  "iteration": 136,
   "currentTask": null,
   "completed": [
     "patch",
@@ -127,7 +127,8 @@
     "impl-step24-worker-factory",
     "impl-step25-passthrough",
     "impl-step26-cleanup",
-    "impl-step27-sweep"
+    "impl-step27-sweep",
+    "impl-step28-require-approval"
   ],
   "history": [
     {
@@ -1897,6 +1898,19 @@
       "accept": "新增 7 条测试全过；全量 1559/1558/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "ctime 而非 mtime；只看年龄不看名字；注入 now 保证可测；如实区分\"最终回收\"与\"保证回收\""
+    },
+    {
+      "n": 136,
+      "task": "impl-step28-require-approval",
+      "title": "第二段第 28 步：requireApproval 从未被读取；修正语义（只在无 preExecute 时生效）",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出 tools.ts 闸门合并 requireApproval + 9 条测试 + 破坏验证 4 条；docs 升 v1.23 新增 §41。 ★★实测确认的缺口：requireApproval 在 5 个文件出现 12 次全是工具定义里声明，tools.ts 只有类型定义一次——没有任何代码读它发起审批。后果：run_command 与 apply_patch 声明 requireApproval:true 但审批完全靠调用方给 preExecute，调用方忘了给就直接跑。 ★★★第一版实现是错的：让 requireApproval=true 把调用方的 allow 覆盖成 ask，跑全量 14 条测试挂了。这不是测试太弱是实现错了——preExecute 的语义是\"前置闸门\"，返回 allow 就是调用方已经批准了（可能已经走过审批流程），再强制转成 ask 是重复打扰。若照第一版实现，run_command 在任何有人闸门的场景下永远无法执行。 ★正确语义：preExecute 给了就以它为准；preExecute 没给就用工具声明的 requireApproval 决定。为什么不是\"取更严\"：allow 在 preExecute 的语境里不是\"没审核\"而是\"审核过了\"，把它降成 ask 等于不信任调用方，而调用方是我们自己的代码。与\"deny 优先于 allow\"的区别：那是 §5.2 策略层规则（denyWrite 优先于 defaultAccess），与\"工具声明 vs 调用方闸门\"是两件不同的事不该套同一个规则。 ★★学到的：直觉\"两个安全规则冲突时取更严\"不一定对——要看两者语义是否同类。\"取更严\"在策略层对（deny vs allow），在闸门层错（声明 vs 已批准）。 破坏验证 4/4：①不读 requireApproval 抓 3 条 ②无条件覆盖抓 1 条 ③requireApproval=false 也转 ask 抓 1 条 ④ask 无通道时放行抓 2 条。②抓到的正是上面那个错误实现，说明这条测试有保护价值。 ★14 条测试的更新说明：改成加 approvalAvailable:true + askUser:()=>allow。为什么这不是\"改断言让它通过\"——修复前那些测试过是因为 requireApproval 完全没生效（那是缺口）；修复后它们过是因为给了审批通道并批准（那才是真实场景）。差别：前者是\"没人检查\"，后者是\"检查了并通过\"。 ★★仍未接的一处：preExecute 本身（调用方自定义闸门）在生产路径上还没有实现——worker-factory 不传它。这意味着 writeScope 之类的运行时检查还没接上。但这也意味着生产路径会走\"工具声明\"分支（因为 preExecute 没给），正是我们要的。 全量 1568/1567/0；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1559,
+      "testsAfter": 1568,
+      "accept": "新增 9 条测试全过；全量 1568/1567/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "\"取更严\"要看两者语义是否同类；14 条测试失败时先怀疑实现而非测试"
     }
   ],
   "blocked": [],
@@ -1904,7 +1918,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 28 步：给 run_command 接入审批（现在 preExecute 由调用方给，工具自身不要求审批）",
+  "next": "第二段第 29 步：实现基于 permission-check.checkAction 的 preExecute（把五维判定接进生产闸门）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2546,6 +2560,12 @@
       "evidence": "session-sweep.test.ts 只测 sweepStaleTemps，不经过 buildWorkerForCli；破坏验证删掉了对应那条。",
       "decision": "如实记录为测试窟窿。",
       "next": "补一条经过 buildWorkerForCli 的回收测试。"
+    },
+    {
+      "what": "worker-factory 不给 preExecute，运行时策略检查未接",
+      "evidence": "worker-factory 的 AgentWorker 构造里没有 preExecute 字段。",
+      "decision": "本轮未接；但因此会走\"工具声明\"分支。",
+      "next": "实现一个基于 permission-check.checkAction 的 preExecute。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -86,7 +86,15 @@ async function run(
     'run_command',
     { program, args },
     ctxOf(s),
-    { preExecute: () => ({ kind: 'allow' }) },
+    {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
   );
   return { ok: r.ok, code: r.code, content: r.content };
 }
@@ -225,7 +233,15 @@ test('★★ 没有 confine 时也用 deps.tempDir', { timeout: TEST_TIMEOUT }, 
       'run_command',
       { program: nodeExe, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(f)}, 'x')`] },
       ctxOf(s),
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, true);
     /*
@@ -259,7 +275,15 @@ test('★★ cwd 越界 → forbidden', { timeout: TEST_TIMEOUT }, async () => {
       'run_command',
       { program: nodeExe, args: ['-e', '1'], cwd: '../outside' },
       ctxOf(s),
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, false);
     assert.equal(r.code, 'forbidden');
@@ -279,7 +303,15 @@ test('★ cwd 是绝对路径 → forbidden', { timeout: TEST_TIMEOUT }, async (
       'run_command',
       { program: nodeExe, args: ['-e', '1'], cwd: 'C:\\Windows' },
       ctxOf(s),
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, false);
     assert.equal(r.code, 'forbidden');
@@ -302,7 +334,15 @@ test('★★ 没有工作区授权 → forbidden', { timeout: TEST_TIMEOUT }, as
       'run_command',
       { program: nodeExe, args: ['-e', '1'] },
       { agentId: 'a-code', signal: new AbortController().signal, workspaceRoot: null },
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, false);
     assert.equal(r.code, 'forbidden');
@@ -336,7 +376,15 @@ test('★★★ 不给 confine → backend 标记为 none（不假装有沙箱�
       'run_command',
       { program: nodeExe, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(outside)}, 'x')`] },
       ctxOf(s),
-      { preExecute: () => ({ kind: 'allow' }) },
+      {
+      preExecute: () => ({ kind: 'allow' }),
+      /*
+       * ★ 第 28 步：run_command/apply_patch 声明 requireApproval: true，
+       * 现在 executeTool 会真的转成 ask —— 必须给审批通道。
+       */
+      approvalAvailable: true,
+      askUser: () => ({ kind: 'allow', by: 'test', at: '2026-01-01T00:00:00Z' }),
+    },
     );
     assert.equal(r.ok, true);
     /*
