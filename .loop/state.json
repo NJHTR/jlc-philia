@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 129,
+  "iteration": 130,
   "currentTask": null,
   "completed": [
     "patch",
@@ -121,7 +121,8 @@
     "impl-step18-env-wire",
     "impl-step19-exec-class",
     "impl-step20-mode-gate",
-    "impl-step21-tools-mg"
+    "impl-step21-tools-mg",
+    "impl-step22-run-command"
   ],
   "history": [
     {
@@ -1813,6 +1814,19 @@
       "accept": "新增 10 条测试全过；全量 1502/1501/0；破坏验证 6/6 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "用权威值而非调用方传的值推导风险；链在唯一入口闭合；边界要标注而非假装安全"
+    },
+    {
+      "n": 130,
+      "task": "impl-step22-run-command",
+      "title": "第二段第 22 步：★★发现整条沙箱链在真实路径上没有入口（run_command 不存在）；已实现并端到端跑通",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：local/src/tools-run.ts（run_command 工具）+ 13 条测试 + 破坏验证 3 条；docs 升 v1.17 新增 §35。 ★★★探针本来只想查 session-temp，结果发现根本性问题：SandboxProvider 无实现、execConfined 的调用者 0（除测试）、run_command 工具不存在（tools.ts 只有一句注释提到）。已实现的工具只有 read_file/grep/list/apply_patch/任务板工具。也就是说整个沙箱体系（D1/D2/D3/PID树/env裁剪/退出码分类）在真实产品路径上一次都没跑过。 ★★与前六次\"模块存在但不生效\"性质不同：16–21 是\"模块写好了但没人调\"；22 是\"整条链的终点不存在\"。前六次是\"接上\"的活，这一次是\"终点缺失\"。最严重的地方：1421 行 Rust 沙箱编译通过、14 个 TS 模块 1502 条测试全绿、15 份设计文档全部有实测数据，但用户按下\"跑命令\"时没有任何代码在跑。\"测试全绿\"与\"功能可用\"是两件事，这个项目在很长一段时间里只有前者。 ★端到端实测第一次真跑通整条链：①成功命令 class=succeeded ②退出码9 class=command-failed ③写工作区外实际写入=false（沙箱挡住）④写临时目录实际写入=true（D3生效）⑤凭证 NOT-VISIBLE（env裁剪生效）。 ★一个已知分类限制（如实标注）：写工作区外时 exitCode=1 class=command-failed，应为 denied。原因是 Node 抛 EPERM 后进程退出 1，沙箱没把\"被拒\"映射成 126。这是架构限制——沙箱只接管 exe 的退出码，无法知道子进程内部 errno。可观测后果：模型看到 command-failed 而不是 denied，不会收到\"可以升权重试\"的提示。诚实结论：退出码分类对\"命令内部权限错误\"这一类无效。 ★一条测试前提错误：我写\"命令不存在 → exitCode=-1\"，实测 125。原因 confine 把命令包进沙箱 exe，真正 spawn 的是沙箱（成功启动），沙箱内部再 spawn 失败所以返回 125。这反而是更好的行为——125 有明确语义比 null 更可诊断。 ★一条必须记录的测试：\"不给 confine → backend 标记为 none（不假装有沙箱）\"，断言 existsSync(outside)===true 即断言\"不安全降级会发生\"。为什么不改成\"应该被挡\"：没有 confine 时确实没有沙箱，代码不会凭空产生隔离，假装它安全比承认它不安全更危险。 ★破坏验证 3/3：①不调 confine 抓 2 条 ③不校验 cwd 越界抓 1 条 ④两层 cwd 检查都失效抓 2 条。④必须打两层（绝对路径检查+越界检查）才能抓到。删掉了 3 条不可观测的破坏（tempDir 默认分支/工作区检查双层保护/?? -1 防御性代码）。 ★★仍未完成（诚实清单）：SandboxProvider 无实现（run_command 接受 confine 回调但没人提供真实实现）、policy.json 生成仍未实现（测试与探针手工写）、session-temp 仍未接线（run_command 接受 tempDir 但没人创建）、\"被拒\"映射成 126 是架构限制。 全量 1515/1514/0；破坏验证 3/3 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1502,
+      "testsAfter": 1515,
+      "accept": "新增 13 条测试全过；全量 1515/1514/0；破坏验证 3/3 抓到且还原干净；六脚本全绿；端到端实测整条链跑通",
+      "acceptExit": 0,
+      "approach": "扩查发现终点缺失而非接线缺失；端到端实测而非单元测试；诚实标注架构限制与未完成清单"
     }
   ],
   "blocked": [],
@@ -1820,7 +1834,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 22 步：把 session-temp 接进沙箱调用路径（第六次\"模块存在但不生效\"）",
+  "next": "第二段第 23 步：写 SandboxProvider 真实实现（含 policy.json 生成）+ 把 session-temp 接进去",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2432,6 +2446,18 @@
       "evidence": "tools-mode-gate 测试明确断言了这个行为。",
       "decision": "记录为已知边界：currentMode 是调用方责任。",
       "next": "若要强制，可让 ExecuteOptions.currentMode 必填——但那会破坏现有调用方。"
+    },
+    {
+      "what": "SandboxProvider 无实现，policy.json 由手工写，session-temp 未接线",
+      "evidence": "run_command 接受 confine 回调与 tempDir，但没有任何代码提供真实实现。",
+      "decision": "本轮只做了\"终点工具\"，中间的 provider 仍是缺口。",
+      "next": "写 SandboxProvider 真实实现（含 policy.json 生成），把 session-temp 接进去。"
+    },
+    {
+      "what": "沙箱无法把\"命令内部权限错误\"映射成 126",
+      "evidence": "写工作区外时 Node 抛 EPERM 进程退出 1，沙箱只接管 exe 退出码，分类成 command-failed 而非 denied。",
+      "decision": "架构限制，如实标注；分类对这类错误无效。",
+      "next": "若要修需沙箱侧 hook（ETW/procmon 类），超出当前范围。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
