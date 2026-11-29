@@ -8,6 +8,14 @@ description = "JLC 受限令牌沙箱：创建受限令牌 + 授予工作区写�
 name = "jlc-sandbox"
 path = "src/main.rs"
 
+# ── 可行性探针 ──────────────────────────────────────
+# 这些是**诊断工具**，不是分发物的一部分。
+# 用途：用真实实验回答设计文档 §18 的不确定项。
+# 用 `cargo run --release --bin probe_job` 运行。
+[[bin]]
+name = "probe_job"
+path = "src/bin/probe_job.rs"
+
 [dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",

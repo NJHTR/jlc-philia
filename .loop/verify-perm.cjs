@@ -134,7 +134,7 @@ const acStart = doc.indexOf('### 15.2 逐条验收');
 const acEnd = doc.indexOf('### 15.3');
 const acSection = doc.slice(acStart, acEnd);
 const ac = acSection.split('\n').filter((l) => /^\| \d+ \|/.test(l));
-check('验收 38 条', ac.length === 38, String(ac.length));
+check('验收 42 条', ac.length === 42, String(ac.length));
 check('★ 验收方法论（有/无沙箱不同结果）', has('有/无沙箱会得到不同结果'));
 check('★ 反例假阳性被写明', has('假阳性'));
 check('验收含 D1', has('父目录删除拒绝生效（D1）'));
@@ -181,7 +181,8 @@ console.log('\n=== ⑪ 诚实性 ===');
 // ══════════════════════════════════════════════════
 check('有不确定处章节', has('## 18. 本文的不确定处'));
 check('★ 承认 confine 形状未验证', has('未见能同样')); 
-check('★ 承认未做 PoC', has('没有构造过真实 PoC'));
+check('★ 硬链接改为实测结论（不再说没有 PoC）',
+  has('实测被拒') && !has('没有构造过真实 PoC'));
 check('★ 承认强度差距未量化', has('没有量化对比'));
 check('★ 承认性能是推理值', has('是**推理值**'));
 check('★ 承认 mac/Linux 未测', has('不在本机测'));

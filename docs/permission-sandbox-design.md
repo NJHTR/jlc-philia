@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.3
+# 工作区 · 权限 · 沙箱：完整设计 v1.4
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.3**（终态设计，不是最小实现） |
+| 版本 | **v1.4**（终态设计 + 实测修正） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -26,6 +26,7 @@
 | v1.1 | 沙箱按完整规模重写（四层 seam、三种模式） | 实测 545 行远不够 |
 | v1.2 | **改用专用账号**（反转 v1.1 的"不采用"） | 用户要求；实测证明可行 |
 | **v1.3** | **补三处安全缺陷 + 多后端抽象 + 违规模型 + 诊断自修复 + 性能/例外章节** | DSH 源码暴露我们缺父目录删除拒绝、Low 完整性、双 SID；codex 暴露我们缺违规事件模型与多后端抽象 |
+| **v1.4** | **用真实实验修正三处设计**：Job Object 降级、硬链接改为实测被拒、性能实测 | 探针实测推翻 v1.3 的假设（见 §21） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -442,13 +443,43 @@ read-only       : [登录 SID, Everyone]            ← 故意不含写 SID
 > 该保证仍为**部分强制**：
 > **硬链接是文件对象别名**，而被其他 AppContainer 工具 ACL 过的文件不可读。
 
-**硬链接逃逸路径：**
+#### ★★ 硬链接逃逸：DSH 说挡不住，**我们实测挡住了**
+
+DSH 的说法（原文）："硬链接是文件对象别名" → 所以挡不住。
+
+**理论上的攻击链**：
 
 ```text
 agent 在工作区内创建 hardlink → 指向工作区外的文件
 → ACL 允许写工作区（hardlink 所在目录在工作区内）
 → 通过 hardlink 写到工作区外
 ```
+
+**我们的实测（2026-11-29，三轮探针）**：
+
+| 实验 | 无沙箱 | 沙箱内 |
+|---|---|---|
+| ① 工作区内 → 工作区内 建链接 | OK | **LINK OK** |
+| ② 工作区内 → **工作区外** 建链接 | OK | **LINK FAIL EPERM** |
+| ③ 工作区外 → 工作区内 建链接 | OK | **LINK FAIL EPERM** |
+
+**结论：跨边界的硬链接在 `WRITE_RESTRICTED` 下被拒。**
+
+**机制**：`WRITE_RESTRICTED` 的 pass-2 检查要求**硬链接的源文件**
+也在可写集合内。受害者在工作区外 → 被拒。
+
+**〔为什么和 DSH 的结论不同〕** 不能确定 —— DSH 的令牌列表与我们的略有差异
+（他们用 capability SID）。**这正是不照抄别人结论的理由。**
+
+**〔诚实边界〕**
+
+| 模式 | 硬链接逃逸 | 证据 |
+|---|---|---|
+| `unelevated`（受限令牌） | **被拒** | 三轮实测 |
+| `elevated`（专用账号） | **未测** | —— |
+| 工作区内 → 工作区内 | 允许 | 正常能力，不是漏洞 |
+
+**所以 E1 从「挡不住」改为「在 `unelevated` 下被拒，`elevated` 未测」。**
 
 #### ★★ 诊断技能 `diagnose-windows-sandbox-acl`
 
@@ -625,7 +656,7 @@ agent 在工作区内创建 hardlink → 指向工作区外的文件
 
 | # | 决定 | 来源 | 理由 |
 |---|---|---|---|
-| 78 | 硬链接逃逸（E1）**不做** | **D** 承认 | "硬链接是文件对象别名"；唯一解法禁 `CreateHardLink`，影响面大 |
+| 78 | 硬链接逃逸（E1）**已实测被拒**（原以为挡不住） | **D** 的假设 + **我方实测修正** | DSH 说"硬链接是文件对象别名"故挡不住；我们三轮实测发现 `WRITE_RESTRICTED` 的 pass-2 检查要求源文件也在可写集合 → **跨边界被拒 EPERM** |
 | 79 | `allow-hosts` 网络（E2）**不做** | **自** | 见 #67 |
 | 80 | 沙箱服务化（E3）**不做** | **E** 有 | easyCode 用 6,165 行做服务 + 机器策略；单用户桌面不需要 |
 | 81 | 私有窗口站（E4）**暂不做** | **C** 有 | codex `desktop.rs`；默认桌面 + logonSid 已够跑 pwsh/node |
@@ -912,7 +943,7 @@ const DEFAULT_DENY_WRITE = [
 | 工作区 A 在工作区 B 内 | **拒绝注册**（权限二义：外层授予 vs 内层授予） |
 | 跨工作区相对路径 `../other/x` | **直接拒绝**；要访问就显式授权那个工作区 |
 | 符号链接逃逸 | `realpath` 解析（已有）+ 沙箱 ACL 兜底 |
-| **硬链接逃逸** | **挡不住**（§16 例外 E1） |
+| **硬链接逃逸** | **实测被拒**（跨边界建链接返回 `EPERM`）；`elevated` 未测（§16 E1） |
 
 ### 4.5 目录状态
 
@@ -1523,19 +1554,25 @@ FileFence 与沙箱必须共享同一个 writableRoots() 与同一个 denyWrite 
 
 ## 8. 其他约束
 
-### 8.1 Job Object（进程约束）
+### 8.1 ★ 进程约束（实测推翻了 Job Object 的假设）
+
+> **v1.3 → v1.4 的重大修正。**
+> v1.3 写的是「`KILL_ON_JOB_CLOSE` 保证沙箱退出时杀掉整棵进程树」。
+> **实测证明这个保证在常见宿主下不成立。**
+
+#### 8.1.1 原设计（v1.3）
 
 ```text
 CreateJobObject(NULL, NULL)
-SetInformationJobObject(JobObjectExtendedLimitInformation, ...)
+SetInformationJobObject(JobObjectExtendedLimitInformation,
   JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-  JOB_OBJECT_LIMIT_ACTIVE_PROCESS      = 32
-  JOB_OBJECT_LIMIT_PROCESS_MEMORY      = 2 GB
-  JOB_OBJECT_LIMIT_JOB_MEMORY          = 4 GB
+  | JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 32
+  | JOB_OBJECT_LIMIT_PROCESS_MEMORY = 2 GB
+  | JOB_OBJECT_LIMIT_JOB_MEMORY     = 4 GB)
 AssignProcessToJobObject(job, 子进程)
 ```
 
-**解决什么**：
+**要解决的场景**：
 
 ```text
 agent 跑 `node server.js &`
@@ -1543,7 +1580,104 @@ agent 跑 `node server.js &`
   → server.js 还在跑，继承了受限令牌但**不再受管控**
 ```
 
-**KILL_ON_JOB_CLOSE** 保证沙箱退出时杀掉整棵进程树。
+#### 8.1.2 ★★ 实测结果（三组对照，全部 FAIL）
+
+**探针 1（`probe_job` v1）**：
+
+```text
+[1] CreateJobObjectW                 ok
+[2] SetInformationJobObject          ok
+[3] CreateProcessW（suspended）      ok
+[4] AssignProcessToJobObject         ok
+[5] CloseHandle(job)
+[6] CHILD_STILL_ALIVE                ← 关句柄后子进程还活着
+```
+
+**探针 2（分项验证）**：
+
+```text
+[0] 当前进程是否在某个 Job 里 = true        ← ★ 根因
+[1] Assign 生效（IsProcessInJob = true）
+[2] TerminateJobObject 返回成功，但进程仍活着  ← ★ 比 KILL_ON_CLOSE 更严重
+[3] KILL_ON_JOB_CLOSE 关句柄后仍活着
+```
+
+**探针 3（环境确认）**：
+
+```text
+[A] 直接 spawn 探针        → 探针自身在 Job 内 = true
+[B] 经 cmd start 启动      → 仍在 Job 内 = true
+[C] 父进程链：
+    powershell.exe → node.exe → powershell.exe
+      → DeepSeek Harness.exe → DeepSeek Harness.exe   ← 宿主
+```
+
+#### 8.1.3 ★ 根因
+
+**宿主进程（Electron 应用、IDE、终端、Windows 服务）通常已经把整个进程树
+放进一个 Job。** Windows 嵌套 Job 的规则是：
+
+> **内层 Job 不拥有生命周期，外层才是所有者。**
+
+因此内层 Job 的这两件事**都无效**：
+
+| 操作 | 预期 | 实测（嵌套 Job 下） |
+|---|---|---|
+| `TerminateJobObject(内层)` | 杀掉成员 | **返回成功，但杀不掉** |
+| `KILL_ON_JOB_CLOSE`（关内层句柄） | 杀掉成员 | **无效** |
+
+**〔这是一个"看起来会成功"的失败〕** API 全部返回成功，
+只有实际观察进程是否还活着才能发现。**这是最危险的一类错误。**
+
+#### 8.1.4 ★ 改法：三层策略（诚实版）
+
+```text
+① 启动时探测
+   IsProcessInJob(self, nullptr) → 在外部 Job 内？
+   若在 → 不假装有 Job 保护，直接降级到 ②
+
+② PID 树兜底（不依赖 Job）
+   沙箱进程启动时记录：sandboxPid、commandPid
+   命令结束后：taskkill /T /F /PID <commandPid>（或枚举子孙 PID 逐个杀）
+   沙箱进程自行在退出前做这件事，Node 侧再兜一次
+
+③ 声明限制
+   即使 ①② 都做，**仍不能保证**杀掉所有逃逸进程：
+     · 进程主动 breakaway（JOB_OBJECT_LIMIT_BREAKAWAY_OK）
+     · 宿主 Job 覆盖
+     · 进程把子进程转到另一个 Job
+   这是**已知限制**，写进 §16 例外清单。
+```
+
+#### 8.1.5 为什么还要保留 Job Object
+
+**在 ③ 不可靠的前提下，Job 仍有价值：**
+
+| 能力 | 依赖 Job？ | 嵌套下是否有效 |
+|---|---|---|
+| 进程数上限 `ACTIVE_PROCESS` | 是 | **未测**（可能同样无效） |
+| 内存上限 `PROCESS_MEMORY` | 是 | 未测 |
+| `KILL_ON_JOB_CLOSE` | 是 | **实测无效** |
+
+**→ 配额若依赖 Job，也必须走 PID 树/其他机制。**
+
+**〔诚实结论〕** Job Object 在本设计里从「硬保证」降级为「**尽力而为**」，
+且**启动时必须探测并如实报告降级**。
+
+#### 8.1.6 新增验收
+
+| # | 标准 | 怎么验 |
+|---|---|---|
+| **39** | 宿主在 Job 内时，启动**探测到并降级**，不假装有保护 | `IsProcessInJob` 为 true → 输出 `job-degraded` |
+| **40** | 命令结束后，记录的 PID 树里**所有进程都不存在** | 起后台进程 → 命令结束 → 枚举 PID 检查 |
+| **41** | 探测结果进入违规/诊断日志 | `violations.ndjson` 里有 `job-nested` 记录 |
+
+#### 8.1.7 破坏验证
+
+```text
+⑱ 去掉 IsProcessInJob 探测 → 验收 39 挂（会假装有保护）
+⑲ 去掉 PID 树兜底          → 验收 40 挂（后台进程残留）
+```
 
 ### 8.2 网络：WFP（Windows）/ profile（macOS）/ namespace（Linux）
 
@@ -1703,7 +1837,7 @@ realpath（解析符号链接）
 | **创建目录** | 同"写文件" | 同上 | 父目录必须在可写根内 |
 | **列目录** | 读权限即可 | 包含检查 | `missing-dir` 与空目录要区分 |
 | **创建符号链接** | 普通文件系统操作，受写权限约束 | 目标路径规范化 | **链接指向外部是允许的**（读的时候 ACL 会挡） |
-| **创建硬链接** | **不受限制**（DSH 也承认挡不住） | 无法检测（它是文件对象别名） | **§16 E1 例外** |
+| **创建硬链接** | **跨边界被拒**（实测 `EPERM`）；同区内允许 | 无法检测（它是文件对象别名） | 实测修正，见 §16 E1 |
 | **改权限（chmod/icacls）** | 需要 `WRITE_DAC`；受限令牌通常没有 | 命中 `denyWrite`（`*.acl` 之类） | **不专门拦**，靠 ACL 自然拒绝 |
 | **改所有者** | 需要 `WRITE_OWNER`；受限令牌通常没有 | 同上 | 同上 |
 | **执行命令** | 受限令牌 + Job Object | 命令白名单 | §5.5 |
@@ -1720,7 +1854,9 @@ realpath（解析符号链接）
 **但如果实现只检查"源在工作区内"就放过，这会是漏洞。**
 **所以 FileFence 对 rename 必须检查两个路径。**
 
-**〔硬链接为什么挡不住（E1 的完整解释）〕**
+**〔硬链接：理论上挡不住，但实测被拒（E1 的完整解释）〕**
+
+**理论上的攻击链**：
 
 ```text
 CreateHardLink(工作区内/x, 工作区外/secret.txt)
@@ -1729,8 +1865,25 @@ CreateHardLink(工作区内/x, 工作区外/secret.txt)
   → 写 工作区内/x 就是写 工作区外/secret.txt
 ```
 
-**ACL 检查的是"目录的写权限"，不是"文件对象是谁"。**
-唯一的解法是禁止 `CreateHardLink`（影响面大，且 NTFS 上没有细粒度控制）。
+**ACL 检查的是"目录的写权限"，不是"文件对象是谁"** —— 理论上确实挡不住。
+
+**但我们的实测（三轮探针）显示跨边界建链接返回 `EPERM`**：
+
+```text
+沙箱内：
+  ① 区内→区内  LINK OK
+  ② 区内→区外  LINK FAIL EPERM
+  ③ 区外→区内  LINK FAIL EPERM
+```
+
+**原因**：`WRITE_RESTRICTED` 的 pass-2 检查要求**硬链接的源文件**
+也在可写集合内。受害者在工作区外 → 被拒。
+
+**〔这条实测比 DSH 的结论更细〕** DSH 只说"挡不住"，
+可能是因为他们的令牌列表/check 路径与我们的不同。**不照抄，实测为准。**
+
+**〔仍然存在的风险〕** 若将来把源文件也授予写权限（例如放开到整个盘），
+这个保护会消失。所以**"跨边界硬链接必须被拒"要写成验收项**，不能只是"目前没事"。
 
 ---
 
@@ -2318,6 +2471,10 @@ machine_policy：管理员下发策略
 | 36 | helper 拒绝非法 payload | 伪造 payload → setup_payload_invalid | 安全 |
 | 37 | ★ **父目录删除拒绝生效（D1）** | 在工作区内创建 hardlink 指向外部文件 → **删除被拒** | 安全 |
 | 38 | ★ **Low 完整性生效（D2）** | 令牌是 Low；写未标 Low 的目录 → 被拒（即使 ACL 允许） | 安全 |
+| 39 | ★ **宿主在 Job 内时探测并降级** | 启动打印 `job-degraded`，不假装有 Job 保护 | 正确性 |
+| 40 | ★ **命令结束后 PID 树全清** | 起后台进程 → 命令结束 → 枚举 PID 检查 | 安全 |
+| 41 | **Job 嵌套事实进日志** | `violations.ndjson` 里有 `job-nested` | 审计 |
+| 42 | ★ **跨边界硬链接被拒** | 工作区内建 link 指向工作区外 → `EPERM` | 安全 |
 
 ### 15.3 ★ 破坏验证（17 条，每条都必须让测试挂）
 
@@ -2339,6 +2496,9 @@ machine_policy：管理员下发策略
 ⑮ 安装时不告知               → 验收 29 挂
 ⑯ 卸载只删目录不删账号        → 验收 31 挂
 ⑰ 不做隐藏账号               → 验收 33 挂
+⑱ 去掉 IsProcessInJob 探测    → 验收 39 挂（假装有保护）
+⑲ 去掉 PID 树兜底             → 验收 40 挂（后台进程残留）
+⑳ 放开跨边界硬链接             → 验收 42 挂
 ```
 
 ### 15.4 ★ 性能验收（必须实测，不能估）
@@ -2361,7 +2521,7 @@ machine_policy：管理员下发策略
 
 | # | 例外 | 状态 | 为什么 | 什么时候需要 |
 |---|---|---|---|---|
-| **E1** | **硬链接逃逸** | **挡不住**（DSH 也挡不住） | 硬链接是文件对象别名；创建 hardlink 时 ACL 只看**所在目录**的工作区权限 | 若需要，只能在 NTFS 上禁用硬链接创建（影响面大） |
+| **E1** | **硬链接逃逸** | **实测被拒**（`unelevated`）/ **未测**（`elevated`） | 三轮探针：跨边界建链接返回 `EPERM`（`WRITE_RESTRICTED` pass-2 要求源文件也在可写集合）；DSH 的"挡不住"结论与我们的实测不同，原因未查清 | 若 `elevated` 路径放开，需要重新测；必要时禁 `CreateHardLink` |
 | **E2** | `allow-hosts` 网络白名单 | **未实现** | DNS 解析位置、IP 漂移、WFP 提权三个问题未解决；做出来会让人误以为安全 | 需要"只许访问特定 API"时 |
 | **E3** | 沙箱服务化 | **不做** | 单用户桌面，首次 UAC 一次后不再弹；服务化要 IPC + 包管理 + 机器策略，复杂度高 | 多用户 / 企业部署 / 管理员统一下发 |
 | **E4** | 私有窗口站/桌面 | **只用默认 + logonSid** | 默认桌面 + logonSid 已够跑 pwsh/node；私有桌面要额外建窗口站对象 | 发现 UI/剪贴板泄漏时 |
@@ -2407,8 +2567,8 @@ machine_policy：管理员下发策略
 | **11** | **Windows D1**：父目录 `FILE_DELETE_CHILD` world deny | 6 | 37 |
 | **12** | **Windows D2**：Low 完整性标签 | 11 | 38 |
 | **13** | **Windows D3**：双 SID + 常驻/可回收授权 | 12 | P2、P3 |
-| **14** | Job Object（§8.1） | 2 | 26 |
-| **15** | WFP 网络两档（§8.2） | 2 | 10 |
+| **14** | ★ Job 嵌套探测 + 降级（§8.1.4） | 2 | 39、41 |
+| **15** | ★ PID 树兜底清理（§8.1.4） | 14 | 40 |
 | **16** | 私有临时目录（§8.3） | 13 | 24、25 |
 | **17** | 沙箱就绪检查（§15.2 #27） | 2 | 27 |
 | **18** | 错误分类 12 类 | 17 | 28 |
@@ -2424,7 +2584,7 @@ machine_policy：管理员下发策略
 | **28** | macOS Seatbelt 后端（设计，不测） | 1 | —— |
 | **29** | Linux bwrap/Landlock 后端（设计，不测） | 1 | —— |
 | **30** | 性能实测四门槛（§15.4） | 13 | P1–P4 |
-| **31** | `allow-hosts`（§16 E2） | 15 | **未实现** |
+| **32** | `allow-hosts`（§16 E2） | 15 | **未实现** |
 
 **依赖链：**
 
@@ -2451,7 +2611,7 @@ machine_policy：管理员下发策略
 | **私有桌面是否必需** | codex 用了；不用的风险（UI 泄漏/剪贴板）**未评估**（§16 E4） |
 | **Job Object 建在哪一层** | 沙箱进程是父，命令是子。Job 建在沙箱里还是 Node 里，**未验证** |
 | **我们与 codex 的强度差距** | 受限令牌 vs 独立账号，**没有量化对比**，只能说"稍弱" |
-| **硬链接逃逸的实际可利用性** | DSH 说挡不住，但我们**没有构造过真实 PoC** |
+| **硬链接逃逸在 `elevated` 路径下是否可利用** | `unelevated` 已实测被拒（三轮探针）；`elevated` 用专用账号令牌，**未测** |
 | **WFP 是否需要管理员** | codex 的 `install_wfp_filters_for_account` 命名暗示需要，**未核实** |
 | **`allow-hosts` 的实现** | 三个问题都未解决（§16 E2） |
 | **pwd/`0xC0000142` 的精确触发条件** | DSH 说缺 logonSid 会崩，我们的实测是"外部 exe 无法执行"——**两种说法未对齐** |
@@ -2493,3 +2653,90 @@ machine_policy：管理员下发策略
 | 破坏验证 | 17 条 | **17 条（含新增 D1/D2）** |
 | 实现顺序 | 28 步 | **31 步** |
 | 不确定处 | 13 项 | **13 项（更新为更具体的问题）** |
+
+---
+
+## 21. ★★ 实测数据（v1.4 新增）
+
+> 本节记录**真实实验**的结果。凡与前面章节的设想不一致的，
+> **以本节为准**，并在对应章节已标注修正。
+> 完整原始记录见 `.loop/probe-log.md`，可重复运行的探针见 `sandbox/src/bin/probe_job.rs`
+> 与 `.loop/probe-p1.cjs` / `probe-p1b.cjs` / `probe-p1c.cjs`。
+
+### 21.1 实验环境
+
+```text
+OS        Windows（Windows PowerShell 5.1，无 pwsh）
+Rust      已装，可编译
+沙箱产物  sandbox/target/release/jlc-sandbox.exe（545 行实现）
+宿主      DeepSeek Harness.exe（★ 关键：它把整个进程树放进了一个 Job）
+```
+
+**〔宿主这条为什么单独列〕** 它是 U3/U4 失败的根因，也是任何
+"进程树"实验必须先确认的环境事实。
+
+### 21.2 逐项结论
+
+| 编号 | 项目 | 结论 | 实测数据 |
+|---|---|---|---|
+| **U1** | `confine()` 形态 | **PASS** | 返回值结构完整，原 argv 保留在 `--` 之后，未 spawn 前无进程创建 |
+| **U2** | 硬链接逃逸 | **PASS（推翻原设计）** | 区内→区内 `LINK OK`；区内→区外 `EPERM`；区外→区内 `EPERM` |
+| **U3** | Job Object 建在哪层 | **FAIL（原设计）** | 内层 Job 的角色无效，见 21.3 |
+| **U4** | `KILL_ON_JOB_CLOSE` | **FAIL** | 关句柄后子进程仍存活 |
+| **U6-P1** | 冷启动 < 300 ms | **PASS** | **46.2 ms** |
+| **U6-P2** | 热路径 < 100 ms | **PASS** | **46.4 ms**（min 38.5 / max 52.0，11 次中位数） |
+| **U6-P3** | ACL 缓存命中 < 5 ms | **INCONCLUSIVE** | 现有实现无缓存，无"命中"状态可测 |
+| **U6-P4** | 1 MB 输出额外开销 < 20 ms | **PASS** | 43.5 − 46.4 = **−2.9 ms**（负值 = 噪声） |
+
+### 21.3 ★★ U3/U4 的完整证据链
+
+```text
+[探针 1] 关 Job 句柄后子进程仍活着
+[探针 2]
+   [0] 当前进程在某个 Job 内 = true          ← 根因
+   [1] Assign 生效（IsProcessInJob = true）
+   [2] TerminateJobObject 返回成功，但进程仍活着
+   [3] KILL_ON_JOB_CLOSE 关句柄后仍活着
+[探针 3]
+   直接 spawn        → 探针在 Job 内 = true
+   经 cmd start 启动 → 仍在 Job 内 = true
+   父进程链：powershell.exe → node.exe → powershell.exe
+             → DeepSeek Harness.exe → DeepSeek Harness.exe
+```
+
+**根因**：宿主用 Job 包住了整棵树。Windows 嵌套 Job 规则 ——
+**内层 Job 不拥有生命周期**，所以它的 `TerminateJobObject` 与
+`KILL_ON_JOB_CLOSE` 都无效，**且 API 返回成功**。
+
+**这是"看起来会成功"的失败**，只有实际检查进程是否存活才能发现。
+
+### 21.4 对设计的三处修正（已写入正文）
+
+| # | 原设计 | 修正后 | 位置 |
+|---|---|---|---|
+| 1 | Job Object 保证杀整棵进程树 | **降级为尽力而为**；启动探测 `IsProcessInJob` 并如实报告 `job-degraded`；用 PID 树兜底 | §8.1 |
+| 2 | 硬链接逃逸挡不住 | **跨边界被拒（EPERM）**；`elevated` 未测 | §7.1.5、§7.8、§16 E1 |
+| 3 | 性能门槛是推理值 | P1/P2/P4 **实测可达**；P3 **未可测** | §13、本节 |
+
+### 21.5 本轮无法下结论的（诚实标注）
+
+| 项 | 为什么 |
+|---|---|
+| ACL 缓存命中耗时 | 未实现缓存。**不能用热路径耗时冒充。** |
+| `elevated` 路径下的硬链接行为 | 需要先有专用账号才能测 |
+| WFP 是否需管理员 | 未开始 |
+| capability SID 是否必需 | 未开始 |
+| 私有桌面是否必需 | 未开始 |
+| `0xC0000142` 精确触发条件 | 未开始 |
+| 验收 39/40/41/42 | 设计已写，**实现未做，所以没有实测** |
+
+### 21.6 两条方法论教训
+
+**① 进程树实验必须先打印 `IsProcessInJob(self, null)`。**
+
+前两轮 Job 实验都被误判成"API 用法错误"，实际是宿主环境。
+
+**② PowerShell 不可用/易错时立刻换 Rust。**
+
+本机无 `pwsh`；PowerShell 的 here-string + 引号在本次会话里失败 ≥6 次。
+Win32 语义验证一律用 Rust 探针：有类型检查、错误信息精确、可重复运行。

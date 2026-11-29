@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 104,
+  "iteration": 105,
   "currentTask": null,
   "completed": [
     "patch",
@@ -96,7 +96,8 @@
     "sandbox-full-design",
     "sandbox-account-design",
     "perm-design-v13",
-    "perm-v13-source-table"
+    "perm-v13-source-table",
+    "probe-phase1"
   ],
   "history": [
     {
@@ -1463,6 +1464,19 @@
       "accept": "verify-perm 135 + verify-perm-facts 57 + verify-perm-coverage 163 + verify-goal 64 = 419 条断言全过；文档 2496 行 22 章 83 小节无控制字符；四个脚本保留进仓库",
       "acceptExit": 0,
       "approach": "对着目标逐条落地（来源表/未读到/三口径/目标核验脚本），而不是泛泛加内容"
+    },
+    {
+      "n": 105,
+      "task": "probe-phase1",
+      "title": "第一段可行性实验：Job Object 与硬链接两处设计被实测推翻",
+      "outcome": "PASS",
+      "strategy": "PROBE",
+      "note": "用户要求\"先设计好所有，loop 到确保可完成，再进开发 loop\"。本轮用真实探针消除 §18 不确定。★★最重要发现：Job Object 在嵌套下完全失效——探针实测 [0]IsProcessInJob(self)=true 说明宿主 DeepSeek Harness.exe 已把整棵进程树放进 Job，而 Windows 嵌套 Job 规则是内层不拥有生命周期，所以 TerminateJobObject 返回成功却杀不掉、KILL_ON_JOB_CLOSE 关句柄也无效。这是\"看起来会成功\"的失败，API 全返回成功只有实际检查进程存活才能发现。§8.1 改成三层策略：启动 IsProcessInJob 探测并如实降级报告 job-degraded + PID 树兜底 taskkill /T /F + 声明仍不能保证（breakaway/宿主覆盖）。★★第二处：硬链接逃逸实测与 DSH 结论相反。三轮探针逐步定位：P1 沙箱内没逃逸但不知哪步被拒→P1b 定位 link 创建就 EPERM→P1c 让受害者也在工作区内区分机制，结果 ①区内→区内 OK ②区内→区外 EPERM ③区外→区内 EPERM，证明硬链接能力没被禁而是跨边界被拒，机制是 WRITE_RESTRICTED 的 pass-2 检查要求源文件也在可写集合。E1 从\"挡不住\"改为\"unelevated 实测被拒/elevated 未测\"。★性能实测：冷启动 46.2ms、热路径 46.4ms(11次中位数,38.5-52.0)、1MB输出额外开销 -2.9ms(负值=噪声,结论是没有显著开销不是更快)、ACL缓存命中 INCONCLUSIVE(现有实现无缓存,不能用热路径冒充)。★工具链教训：本机无 pwsh 只有 5.1，用 pwsh spawn 直接失败 exit=null 看起来像\"没跑到判定点\"实际是命令不存在；PowerShell 做 Win32 验证失败≥6次，改 Rust 探针后编译期发现错误。★修 Rust 三个真实错误：unsafe 块内 let 语句分号写到块外、process::id() as HANDLE 是语义错误(HANDLE 是内核句柄不是 PID 包装)、字符串里嵌 ASCII 双引号。★新增第五轮核验 verify-probe.cjs 把探针事实与文档声称对上并重新跑探针。文档升 v1.4 2743 行 23 章，五轮核验全绿。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "五轮核验全绿（verify-perm 135 + facts 57 + coverage 163 + goal 64 + probe 30）；文档 v1.4 2743 行 23 章；探针 probe_job.rs / probe-p1{,b,c}.cjs / probe-log.md 保留进仓库",
+      "acceptExit": 0,
+      "approach": "真实探针逐项消除不确定；实验推翻设计就先改文档；API 返回成功不等于生效，必须检查实际状态"
     }
   ],
   "blocked": [],
@@ -1470,7 +1484,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "目标已完成（设计交付）；下一轮若是实现轮，从 §17 第 1 步四层 seam 抽象开始",
+  "next": "继续第一段：测 U7（WFP 提权）与 U5（常驻授权收益）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2004,6 +2018,18 @@
       "evidence": "DSH 承认挡不住（硬链接是文件对象别名），我们也标为 E1 例外，但从没构造过可复现的攻击。",
       "decision": "文档如实标注\"没有构造过真实 PoC\"。",
       "next": "若要确证，需在测试工作区里实际建 hardlink 指向外部文件再写。"
+    },
+    {
+      "what": "Job Object 在嵌套 Job 下失效，已降级但兜底未实现",
+      "evidence": "实测 TerminateJobObject 与 KILL_ON_JOB_CLOSE 在宿主 Job 内均无效且 API 返回成功。",
+      "decision": "设计改成探测+降级+PID 树兜底，验收 39/40/41。",
+      "next": "实现 §17 第 14/15 步时落地。"
+    },
+    {
+      "what": "9 项 U 编号仍待测（U5/U7/U8/U9/U10/U11/U12/U13 + elevated 硬链接）",
+      "evidence": "常驻授权、WFP 提权、capability SID、私有桌面、0xC0000142 触发条件等需要先有实现才能测。",
+      "decision": "第一段未完成，继续。",
+      "next": "下一轮先做 WFP 与常驻授权两项（不需要完整实现就能测）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

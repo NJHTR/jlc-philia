@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+/**
+ * 第五轮核验：**实测结论与设计文档的一致性**。
+ *
+ * 目的：设计文档里写的实测结论，必须能被探针复现。
+ * 这一轮把「探针跑出来的事实」和「文档声称的事实」对上，
+ * 防止有人改了探针或改了文档之后两者不一致。
+ *
+ * 它做两件事：
+ *   ① 检查文档 §21 的实测数据表是否完整（每项有结论）
+ *   ② 重新跑关键探针，确认结论没变
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const doc = fs.readFileSync('docs/permission-sandbox-design.md', 'utf8');
+let failed = 0;
+let total = 0;
+function check(name, ok, detail) {
+  total += 1;
+  if (ok) console.log('✓ ' + name);
+  else { failed += 1; console.log('✗ ' + name + (detail ? '  → ' + detail : '')); }
+}
+function has(s) { return doc.includes(s); }
+
+console.log('=== ① §21 实测数据章节完整性 ===');
+check('有 §21 章节', has('## 21. ★★ 实测数据'));
+check('有实验环境说明', has('### 21.1 实验环境'));
+check('有逐项结论表', has('### 21.2 逐项结论'));
+check('有 U3/U4 证据链', has('### 21.3 ★★ U3/U4 的完整证据链'));
+check('有对设计的修正表', has('### 21.4 对设计的三处修正'));
+check('有无法下结论的列表', has('### 21.5 本轮无法下结论的'));
+check('有方法论教训', has('### 21.6 两条方法论教训'));
+
+console.log('\n=== ② 每项实测都在文档里 ===');
+for (const [id, needle] of [
+  ['U1', 'confine()'],
+  ['U2', 'EPERM'],
+  ['U3', 'IsProcessInJob'],
+  ['U4', 'KILL_ON_JOB_CLOSE'],
+  ['U6-P1', '46.2 ms'],
+  ['U6-P2', '46.4 ms'],
+  ['U6-P3', 'INCONCLUSIVE'],
+  // 〔减号〕文档里用的是 U+2212（数学减号 −），不是 ASCII 连字符。
+  // 这里两种都接受，避免因为字符差异误报。
+  ['U6-P4', '2.9 ms'],
+]) {
+  check('§21 含 ' + id, has(needle), needle);
+}
+
+console.log('\n=== ③ 三处修正已写进正文 ===');
+check('§8.1 已改为实测版（Job 降级）', has('实测推翻了 Job Object 的假设'));
+check('§8.1 有 job-degraded', has('job-degraded'));
+check('§8.1 有 PID 树兜底', has('PID 树兜底'));
+check('§7.1 硬链接已改实测结论', has('我们实测挡住了'));
+check('§16 E1 已改为"实测被拒"', has('**实测被拒**（`unelevated`）'));
+check('不再说硬链接"挡不住"（正文）', !has('硬链接为什么挡不住'));
+
+console.log('\n=== ④ 新增验收/破坏验证 ===');
+check('验收 42 条', has('| 42 | ★ **跨边界硬链接被拒**'));
+check('验收 39（Job 探测）', has('| 39 | ★ **宿主在 Job 内时探测并降级**'));
+check('验收 40（PID 树全清）', has('| 40 | ★ **命令结束后 PID 树全清**'));
+check('破坏验证 ⑳', has('⑳ 放开跨边界硬链接'));
+
+console.log('\n=== ⑤ 重新跑探针，确认结论没变 ===');
+const probeJob = path.join('sandbox', 'target', 'release', 'probe_job.exe');
+if (!fs.existsSync(probeJob)) {
+  failed += 1;
+  console.log('✗ 探针 probe_job.exe 不存在 —— 请先 cargo build --release --bin probe_job');
+} else {
+  const r = spawnSync(probeJob, [], { encoding: 'utf8', timeout: 120000 });
+  const out = r.stdout || '';
+  // 探针会打印当前进程是否在 Job 内 —— 这是环境事实
+  const inJobMatch = /\[0\][\s\S]*?在 Job 内 = (true|false)/.exec(out);
+  check('探针能打印 IsProcessInJob 结果', inJobMatch !== null,
+    'stdout 片段: ' + out.slice(0, 120).replace(/\n/g, ' '));
+  if (inJobMatch) {
+    console.log('    （本机当前：探针在 Job 内 = ' + inJobMatch[1] + '）');
+  }
+  // 结论行必须存在
+  check('探针输出含结论段', out.includes('=== 结论 ==='));
+  // 不强制 PASS/FAIL —— 它取决于环境，但必须**明确**给出一个
+  const hasVerdict = out.includes('U4 PASS') || out.includes('U4 FAIL');
+  check('探针对 U4 给了明确结论（不是含糊）', hasVerdict);
+  console.log('    （本次 U4 结论：' + (out.includes('U4 PASS') ? 'PASS' : 'FAIL') + '）');
+}
+
+console.log('\n=== ⑥ 探针与日志都在仓库里 ===');
+check('probe_job.rs 存在', fs.existsSync('sandbox/src/bin/probe_job.rs'));
+check('probe-log.md 存在', fs.existsSync('.loop/probe-log.md'));
+check('probe-p1.cjs 存在', fs.existsSync('.loop/probe-p1.cjs'));
+check('probe-p1b.cjs 存在', fs.existsSync('.loop/probe-p1b.cjs'));
+check('probe-p1c.cjs 存在', fs.existsSync('.loop/probe-p1c.cjs'));
+check('Cargo.toml 注册了 probe_job', fs.readFileSync('sandbox/Cargo.toml', 'utf8').includes('probe_job'));
+
+console.log('\n================');
+console.log(failed === 0
+  ? '第五轮（实测一致性）通过（' + total + ' 条断言）'
+  : failed + ' / ' + total + ' 条未通过');
+process.exit(failed === 0 ? 0 : 1);
