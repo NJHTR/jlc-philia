@@ -1,944 +1,1353 @@
-# 工作区 · 权限 · 沙箱 · run_command：完整设计
+# 工作区 · 权限 · 沙箱：完整设计 v1.3
 
 | 项 | 内容 |
 |---|---|
-| 版本 | v1.0 |
+| 版本 | **v1.3**（终态设计，不是最小实现） |
 | 日期 | 2026-11-29 |
-| 状态 | **完整设计，不砍能力。** 实现按依赖顺序，不按难度裁剪 |
-| 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) |
+| 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
+| 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
+| 核验 | `.loop/verify-perm.cjs`（保留进仓库，每次改动必须跑） |
 
-> **本文回答四个问题：**
-> 1. 工作区（项目）怎么建模，权限怎么挂上去
-> 2. 权限要表达哪些维度（工作区级 / agent 级 / 路径级 / 工具级 / 参数级）
-> 3. `run_command` 怎么才能安全存在
-> 4. 审批、网络、违规上报怎么串起来
+> **本文回答六件事，且每件都要"完整"：**
+> ① 安全：威胁模型、防线在哪一层、哪些挡不住
+> ② 性能：每次调用的开销、缓存策略、实测门槛
+> ③ 效果：模型看到什么、被拒后怎么恢复
+> ④ 全面：工作区/权限/沙箱/审批/审计/并发/配额/env/网络/临时目录/生命周期
+> ⑤ 覆盖度：四家实现各自的机制，我们取哪个、为什么
+> ⑥ 例外：已知限制、未解决项、预留扩展点
 
 ---
 
-## 0. 先说清楚"已经有什么"，避免重造
+## 0. 版本记录与设计反转
 
-**这一节是本文最重要的部分。** 写设计前必须先盘点，否则会重复造轮子。
-
-| 已有资产 | 位置 | 状态 |
+| 版本 | 关键变化 | 为什么改 |
 |---|---|---|
-| 工作区注册表（别名→路径，13 个函数） | `local/src/workspace.ts`（398 行） | ✅ 可用 |
-| agent×工作区授权解析 | `local/src/agent-workspace.ts`（92 行） | ✅ 可用 |
-| 补丁三层（解析/定位/应用） | `local/src/patch.ts` | ✅ 可用，含 2 个已修 bug |
-| `apply_patch` 写工具 | `local/src/tools-write.ts`（260 行） | ✅ 可用，23 条测试 |
-| 工具三态闸门 `PreExecuteDecision` | `local/src/tools.ts` | ✅ 可用（`allow/deny/ask/cancel`） |
-| fail-closed（无审批通道时 ask→deny） | `local/src/tools.ts:438` | ✅ 可用 |
-| 路径越界校验 `resolveInWorkspace` | `local/src/tools-fs.ts` | ✅ 可用 |
-| **受限令牌沙箱** | `sandbox/src/main.rs`（545 行） | ✅ **S1 已验收** |
-| 沙箱可行性/选型/实测三份文档 | `docs/sandbox-*.md` | ✅ 780 行 |
+| v1.0 | 五维权限 + 沙箱章节（按 545 行估算） | 初稿 |
+| v1.1 | 沙箱按完整规模重写（四层 seam、三种模式） | 实测 545 行远不够 |
+| v1.2 | **改用专用账号**（反转 v1.1 的"不采用"） | 用户要求；实测证明可行 |
+| **v1.3** | **补三处安全缺陷 + 多后端抽象 + 违规模型 + 诊断自修复 + 性能/例外章节** | DSH 源码暴露我们缺父目录删除拒绝、Low 完整性、双 SID；codex 暴露我们缺违规事件模型与多后端抽象 |
 
-**本轮新写的只有**：`run_command` 工具、权限四层、审批连接、网络过滤、违规上报。
+### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
-### 0.1 沙箱现状（实测复验，2026-11-29）
+以下三条读 DSH `dsh-sandbox-windows-acl` 与其诊断技能后发现。
+**我们的 545 行实现（已通过 S1 验收）确实有漏洞。**
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| **D1** | 缺**父目录 `FILE_DELETE_CHILD` 的 world deny** | agent **能删除工作区外的文件**（父目录 ACL 授权，不需要 restricting SID 副署） | 每次授权向 world SID 拒绝 `FILE_DELETE_CHILD` |
+| **D2** | 缺 **Low 完整性标签** | 只有 ACL 一道防线，没有内核完整性检查兜底 | 令牌降级为 Low，授权目录标 Low |
+| **D3** | 只有一个 SID（workspace） | workspace 与 temp 权限耦合，无法分别回收 | 双 SID：`workspaceWriteSid` + `tempWriteSid` |
+
+**DSH 原文（D1 的精确原因）：**
+
+> Windows 也可以依据**父目录的 `FILE_DELETE_CHILD` 权限**批准写或删除，
+> 而**这项权限不需要任何 restricting SID 副署**。
+> 因此只带交叉检查的令牌不仅能删除其环境用户 SID 所控制的任何文件，
+> 还能删除**另一个授权根目录**内的文件——那里的 Low 标签恰好能通过完整性检查。
+
+### 0.2 ★ 一条必须记住的流程教训
+
+v1.0/v1.1 我两次用"估算"代替"实测"：
+第一次说"沙箱要几千行"（对），第二次说"545 行够"（错），
+第三次说"codex Windows 沙箱 11,937 行 / 35 文件"（**只数了 `src/` 顶层**）。
+
+**实测正确数字：**
 
 ```text
-✓ 沙箱内能执行外部 exe（node）            ← S1 分水岭
-✓ 无沙箱：能写工作区外（证明用例有效）
-✓ ★ 有沙箱：写工作区外被拒 EPERM         ← 真拦截
-✓ ★ 有沙箱：工作区内可写                 ← 白名单成立
-✓ 有沙箱：能读工作区文件
-✓ 拒绝 write_scope=fs
+codex windows-sandbox-rs    58 文件  19,134 行   （不是 35 / 11,937）
+easyCode windows-sandbox-rs 118 文件 30,202 行  （不是 73 / 21,677）
 ```
 
-**沙箱退出码约定**（`sandbox/src/main.rs`）：
-
-```text
-0    命令成功
-n    命令自己的退出码
-125  沙箱自身失败（无法创建令牌等）
-126  被沙箱拒绝 —— 这是"真拦截"的信号
-```
-
-**`policy.json` 现有字段**：`write_scope` / `workspace` / `protect_subdirs`。
-**还没有**：`network`（S5）、Job Object（进程约束）、WFP。
+**教训：统计规模时用 `-Recurse`，别只数顶层目录。**
 
 ---
 
-## 1. 工作区模型
+### 0.3 统计口径说明（避免歧义）
 
-### 1.1 三层身份（文档 §6.3 已定）
+本文所有规模数字统一用 **`src/` 递归** 口径（含 `bin/`、`subdir`、`tests/`）。
+
+| 口径 | codex windows-sandbox-rs | easyCode windows-sandbox-rs |
+|---|---|---|
+| `src/` **顶层** 只有 | 35 文件 / 11,937 行 | 73 文件 / 21,677 行 |
+| **`src/` 递归**（本文采用） | **58 文件 / 19,134 行** | **118 文件 / 30,202 行** |
+
+**两者都成立，差异在是否含子目录。**
+
+codex 的 `src/` 下有 5 个子目录：
 
 ```text
-本地身份      (拥有者, 别名)        如 u-a:jl        ← 可以重名，无所谓
-稳定身份      uuid                  WorkspaceEntry.id ← 引用用它
-跨机身份      git remote URL        ← 唯一，Agent 之间确认"说的是同一个"
+src/bin/          src/conpty/       src/elevated/
+src/unified_exec/ src/wfp/
 ```
 
-**代码已实现前两者**（`WorkspaceEntry.id` 是 uuid），第三者（remote）未做。
+**〔为什么采用递归口径〕** 因为子目录里的代码同样是沙箱实现的一部分
+（`elevated/` 是提权路径、`wfp/` 是网络过滤、`conpty/` 是伪终端）。
+**只数顶层会低估真实规模。**
 
-### 1.2 工作区条目要加权限字段
+---
 
-现有 `WorkspaceEntry`：
+## 1. 四家实现全景（实测盘点）
+
+**本节数据全部来自文件系统与包清单，不是估算。**
+
+### 1.1 codex：8 个 crate，71,894 行
+
+| crate | 文件 | 行数 | 职责 |
+|---|---|---|---|
+| `exec-server` | 81 | **29,584** | 执行服务：RPC、远程执行、文件系统 RPC、能力发现、恢复 |
+| `windows-sandbox-rs` | 58 | **19,134** | Windows 后端：受限令牌、ACL、提权 setup、防火墙、Job Object |
+| `linux-sandbox` | 13 | 7,033 | Linux 后端：bwrap + Landlock + 网络代理 |
+| `sandboxing` | 16 | **6,882** | **抽象层**：SandboxManager、多后端分派、违规模型、拒绝判定 |
+| `exec` | 12 | 5,519 | 进程执行 |
+| `execpolicy` | 12 | 1,974 | 命令策略：规则、解析、判定 |
+| `exec-server-protocol` | 7 | 1,723 | RPC 协议定义 |
+| `bwrap` | 1 | 45 | 系统 bwrap 探测 |
+
+#### ★ 抽象层接口（"多后端"的答案）
+
+```rust
+pub enum SandboxType {
+    None,
+    MacosSeatbelt,
+    LinuxSeccomp,
+    WindowsRestrictedToken,
+}
+
+pub enum SandboxablePreference { Auto, Require, Forbid }
+
+pub struct SandboxManager;
+impl SandboxManager {
+    pub fn select_initial(
+        &self,
+        permission_profile: &PermissionProfile,
+        pref: SandboxablePreference,
+        windows_sandbox_level: WindowsSandboxLevel,
+        has_managed_network_requirements: bool,
+    ) -> SandboxType;
+}
+
+pub fn get_platform_sandbox(windows_sandbox_enabled: bool) -> Option<SandboxType>;
+```
+
+**`SandboxablePreference` 三态是关键：**
+
+| 值 | 含义 |
+|---|---|
+| `Auto` | 能沙箱就沙箱，不能就退化 |
+| `Require` | **必须**沙箱，没有就不执行 |
+| `Forbid` | 明确不沙箱 |
+
+#### ★ 权限数据结构
+
+```rust
+PermissionProfile { file_system, network }
+
+FileSystemSandboxEntry {
+    path: FileSystemPath,          // Path{path} | GlobPattern{pattern} | Special{value}
+    access: FileSystemAccessMode,  // Allow | Deny | ...
+}
+
+FileSystemSandboxPolicy
+NetworkSandboxPolicy
+ReadDenyMatcher
+FileSystemSpecialPath
+```
+
+**关键约束（`policy_transforms.rs` 实测）：**
+
+```rust
+if matches!(&entry.path, FileSystemPath::GlobPattern { .. }) && entry.access != Deny {
+    return Err("glob file system permissions only support deny-read entries");
+}
+```
+
+> **glob 只支持 deny** —— 与我们的 deny-list 一致，且 codex 在**类型层面**禁止 glob+allow。
+
+#### ★ 违规事件模型（我们 v1.2 完全没有）
+
+```rust
+pub enum SandboxViolationBackend {
+    LinuxSandbox, ManagedNetworkProxy, Seatbelt, WindowsSandbox,
+}
+
+pub struct FileSystemSandboxViolation {
+    pub backend: SandboxViolationBackend,
+    pub reason: FileSystemSandboxViolationReason,
+    pub path: Option<String>,
+    pub output_snippet: String,
+}
+
+pub enum FileSystemSandboxViolationReason {
+    OperationNotPermitted, PermissionDenied, ReadOnlyFileSystem,
+    PolicyDenied, FailedToWriteFile, SignalSyscall,
+}
+
+pub struct NetworkSandboxViolation {
+    backend, host, reason, client, method, mode, protocol,
+    decision, source, port, timestamp,
+}
+```
+
+#### ★★ 拒绝判定 —— codex 明确承认不可靠
+
+`denial.rs` 原文：
+
+> We don't have a fully deterministic way to tell if our command failed
+> because of the sandbox - a command in the user's zshrc file might hit an
+> error, but the command itself might fail or succeed for other reasons.
+
+```rust
+pub fn is_likely_sandbox_denied(sandbox_type: SandboxType, exec_output: &ExecToolCallOutput) -> bool {
+    if sandbox_type == SandboxType::None || exec_output.exit_code == 0 { return false; }
+    const SANDBOX_DENIED_KEYWORDS: [&str; 7] = [
+        "operation not permitted", "permission denied", "read-only file system",
+        "seccomp", "sandbox", "landlock", "failed to write file",
+    ];
+    // 在 stderr / stdout / aggregated 三处找关键词
+}
+```
+
+**三个要害：**
+
+| 要害 | 说明 |
+|---|---|
+| `exit_code == 0 → false` | 成功就不算拒绝（唯一可靠的快速排除） |
+| 关键词匹配 | **`"sandbox"` 极容易误命中** —— 任何提到 sandbox 的应用输出都会被判成拒绝 |
+| 函数名 `is_likely_` | 作者自己知道不可靠 |
+
+#### ★ `windows-sandbox-rs`（19,134 行）内部构成
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `setup.rs` | 2,181 | 提权 helper、账号创建、防火墙、marker |
+| `acl.rs` | 802 | ACL 授权/拒权、`path_write_aces_need_refresh` |
+| `lib.rs` | 871 | 入口 |
+| `spawn_prep.rs` | 719 | capability SID 组装 |
+| `helper_materialization.rs` | 566 | helper exe 物化 |
+| `token.rs` | 510 | 受限令牌、`create_readonly_token_with_cap`、`create_workspace_write_token_with_caps_from` |
+| `resolved_permissions.rs` | 489 | 权限档解析 |
+| `wfp.rs` | 422 | Windows Filtering Platform 网络过滤 |
+| `identity.rs` | 406 | 就绪检查、`SandboxCreds` |
+| `deny_read_resolver.rs` | 384 | 禁止读路径解析 |
+| `allow.rs` | 380 | 允许路径计算 |
+| `audit.rs` | 366 | 违规审计 |
+| `process.rs` | 356 | `CreateProcessAsUserW` 包装 |
+| `setup_error.rs` | ~330 | **27 种错误码** |
+| `hide_users.rs` | 168 | 隐藏账号（不出现在登录页） |
+| `dpapi.rs` | ~120 | DPAPI 加密密码 |
+| `desktop.rs` | ~200 | 私有窗口站/桌面 |
+| 其余 40 个 | ~7,400 | logging / wrapper / stdio_bridge / cap / env / path_normalization / wfp_setup / provisioning / ssh_config_dependencies … |
+
+#### ★★ `exec-server`：连文件操作都走 RPC
+
+**这是 v1.3 最重要的发现之一。**
+
+```rust
+FS_CANONICALIZE / FS_COPY / FS_CREATE_DIRECTORY / FS_GET_METADATA
+FS_READ_DIRECTORY / FS_READ_FILE / FS_REMOVE / FS_WALK / FS_WRITE_FILE
+
+pub trait ExecutorFileSystem   // 本地 DirectFileSystem / 远程 remote_file_system
+```
+
+`fs_sandbox.rs` 实测：
+
+```rust
+const FS_HELPER_ENV_ALLOWLIST: &[&str] = &["PATH", "TMPDIR", "TMP", "TEMP"];
+
+use codex_sandboxing::{SandboxManager, SandboxTransformRequest,
+                       SandboxablePreference, SandboxExecRequest, SandboxCommand};
+```
+
+> **文件读写也经过 `SandboxManager` 的 transform**，不是在宿主进程里直接 `writeFile`。
+> 这解决了"工具路径 vs 命令路径两套校验"的裂缝。
+
+### 1.2 easyCode：10 个 crate，121,218 行
+
+| crate | 文件 | 行数 | 相对 codex |
+|---|---|---|---|
+| `exec-server` | 160 | **51,299** | 1.73× |
+| `windows-sandbox-rs` | 118 | **30,202** | 1.58× |
+| `sandboxing` | 32 | 11,577 | 1.68× |
+| `linux-sandbox` | 20 | 8,514 | 1.21× |
+| `exec` | 14 | 6,483 | 1.17× |
+| **`windows-sandbox-service`** | 33 | **6,165** | **codex 没有** |
+| `execpolicy` | 12 | 2,012 | 1.02× |
+| **`mxc-sandbox`** | 7 | **1,929** | **codex 没有** |
+| `exec-server-protocol` | 10 | 2,992 | 1.74× |
+| `bwrap` | 1 | 45 | 同 |
+
+#### ★ easyCode 多出的两样
+
+**① `windows-sandbox-service`（6,165 行）—— 沙箱做成常驻服务**
+
+```rust
+pub enum RunMode { Service, Foreground }
+
+mod installation_record;   // 安装记录
+mod ipc;                   // 与服务 IPC
+mod machine_policy;        // ★ 机器级策略（管理员下发）
+mod package_identity;      // 包身份
+mod package_lifecycle;     // 包生命周期
+mod provisioning;          // 预配
+mod registered_runtime;    // 已注册运行时
+mod service;               // Windows 服务
+mod uninstall_policy;      // 卸载策略
+```
+
+**这解决了 codex 的一个痛点**：codex 的提权 setup 每次可能需要 UAC。
+服务化只需一次安装，之后 IPC 调用。`machine_policy` 还让**管理员统一下发策略**。
+
+**② `mxc-sandbox`（1,929 行）—— 微软 MXC 容器**
+
+```rust
+//! Native Windows MXC helper. Policy conversion is portable; execution requires
+//! a usable process security environment and never enters MXC's ACL fallbacks.
+
+const CLIENT_ONLY_LOOPBACK_UNSUPPORTED: &str =
+    "MXC cannot enforce managed networking with allow_local_binding=false: \
+     native host-loopback access is bidirectional";
+```
+
+**一个具体的例外**：MXC 无法在 `allow_local_binding=false` 时强制受管网络，
+因为**本机回环访问是双向的**。
+
+### 1.3 DSH：7 个包，约 142 KB TypeScript
+
+| 包 | lib JS | README | 职责 |
+|---|---|---|---|
+| `dsh-sandbox` | 15,210 B | 11,083 B | **seam 契约**：provider、模式、升权词汇 |
+| `dsh-sandbox-policy` | 7,553 B | 8,502 B | 策略归属：部署默认 + 逐会话覆盖 |
+| `dsh-sandbox-local` | 22,673 B | 10,007 B | 各平台后端选择与探测 |
+| `dsh-sandbox-windows-acl` | **72,480 B** | **24,947 B** | Windows ACL 后端 + diagnose 技能 |
+| `dsh-bash-sandbox` | 6,170 B | 10,772 B | bash 受限执行器 |
+| `dsh-pwsh-sandbox` | 10,407 B | 8,378 B | PowerShell 受限执行器 |
+| `dsh-fs-sandbox` | 8,047 B | 7,271 B | **进程内文件围栏** |
+
+#### ★★ 核心抽象：`confine(argv) → argv`
+
+> **故障关闭。** `confine()` 异步返回用于强制执行限制的 argv，
+> 或以 `SandboxUnavailableError` 拒绝；**绝不允许静默无限制放行**，
+> 功能探测用于仲裁多 runner 链。
+
+#### ★★ 强制执行完整度：`full` | `partial`
+
+> 强制执行逐调用报告：`full` 表示后端管辖模式承诺的每个文件操作，
+> `partial` 表示活动后端或较旧的内核 ABI 只管辖子集——
+> **Windows ACL 档与较旧的 Landlock ABI 是当前的部分强制执行情形**，
+> 需要绝对边界的消费方可以拒绝或向上暴露它们。
+
+**Windows ACL 自我声明是 `partial`。** 这是最重要的一条诚实设计。
+
+#### ★★ 策略逐调用携带，绝不在 provider 上固定
+
+> **策略随调用传递。** `SandboxPolicy` 逐调用携带，绝不在提供方上固定：
+> 两个消费方可以**同时按不同策略隔离**，获批的升权重试只是用更宽策略发起的新调用。
+
+#### ★★ 升权阶梯是封闭表，且在**执行时**检查
+
+> 阶梯是封闭表——`read-only` 可升权到 `workspace-write` 或 `danger-full-access`，
+> `workspace-write` 只能升权到 `danger-full-access`——**在执行时检查，绝不写入工具 schema**，
+> schema 的枚举保持封闭的目标词汇。
+
+> `approveEscalation` 在请求**重复当前模式时无需审批**就返回该模式，
+> **拒绝更窄或不支持的目标**，并为更宽模式请求审批。
+
+**〔为什么不在 schema 里放阶梯〕** schema 是给模型看的；
+把阶梯写进去等于告诉模型"你可以这样升级"，**会诱发试探**。
+放执行时 = 模型必须先被拒，才知道有升级途径。
+
+#### ★★ `writableRoots` 由唯一函数派生，fs 围栏与 shell runner 共享
+
+> `writableRoots` 以规范化方式推导该白名单，**解析符号链接并去重**，
+> 使 Seatbelt profile 与**进程内 fs 栅栏**授予完全相同的根目录。
+
+#### ★★ 进程内文件围栏的威胁模型
+
+> 围栏是在**可信代码中检查模型控制路径的策略，而非内核边界**。
+> 操作属于 seam 自身（open、rename），只有目标路径不可信，
+> 因此「规范化后检查包含关系」就是该接口的完整答案。
+> **不可信代码的内核级隔离仍由 `ctx.shell` 负责。**
+
+> 解析到系统调用之间残留的 **TOCTOU** 通过**写入前立即重新规范化**来缩小，
+> 并为该威胁模型所接受；内核严密边界需要 `openat2` 一类原语，
+> 其可移植性成本在此不值。
+
+> 拒绝是结构化 `FsError`，**而不是 stderr 推断——进程内围栏准确知道自己拒绝了什么**。
+
+#### ★★ Windows ACL 后端的完整机制
+
+> 调用者令牌被复制为 `WRITE_RESTRICTED` 受限令牌，其 restricting SIDs
+> 携带**彼此独立的工作区与私有临时目录能力**，该令牌还会被**降级为 Low 完整性**。
+>
+> Windows 执行**两次访问检查**——先对正常 SID，再对 restricting SID——
+> 并且**只在两次检查都通过时才授予写类访问**；
+> 与此同时，**内核的强制完整性检查会拒绝对任何未标记为 Low 的对象进行写类访问**。
+
+**令牌列表：**
+
+```text
+workspace-write : [登录 SID, Everyone, 工作区 SID, 临时 SID]
+read-only       : [登录 SID, Everyone]            ← 故意不含写 SID
+```
+
+> 写入 SID 有意留在 read-only 列表之外：先前 workspace-write 时期留下的
+> **常驻授权 ACE 仍然失效**，因为 write-restricted 的 pass-2 检查
+> **只授予 restricting 列表所携带的内容**。
+
+**保活组的必要性（精确崩溃码）：**
+
+> 保活组（登录 SID + Everyone）在两种模式下都存在：
+> **没有它，早期 DLL 初始化会以 `0xC0000142` 死亡、CNG 会让 pwsh 以 `0xE0434352` 崩溃。**
+
+**常驻 vs 可回收授权：**
+
+| | 工作区 | 临时目录 |
+|---|---|---|
+| 授权 | **常驻**（standing） | **可回收**（revocable） |
+| `dispose()` | 保留 | 撤销 |
+| 为什么 | 路径确定性派生 → 每台机器每个工作区只物化一次 | 每会话随机 |
+
+> 工作区 SID 由**规范工作区路径确定性派生**（`workspaceWriteSid`），
+> 因此安全描述符改动**每台机器每个工作区只物化一次**，
+> 之后每次会话、调用或重启都命中**精确 ACE／精确拒绝／精确标签跳过**。
+
+#### ★★ 已知限制（DSH 自己承认）
+
+> 该保证仍为**部分强制**：
+> **硬链接是文件对象别名**，而被其他 AppContainer 工具 ACL 过的文件不可读。
+
+**硬链接逃逸路径：**
+
+```text
+agent 在工作区内创建 hardlink → 指向工作区外的文件
+→ ACL 允许写工作区（hardlink 所在目录在工作区内）
+→ 通过 hardlink 写到工作区外
+```
+
+#### ★★ 诊断技能 `diagnose-windows-sandbox-acl`
+
+本会话**正好加载了该技能**，读了完整内容。关键设计：
+
+| 设计点 | 内容 |
+|---|---|
+| **一条命令诊断+修复** | 无模式开关；读路径与每一级祖先；同一次运行内修复 |
+| **修复什么** | ① 链路缺有效 `WRITE_DAC`/`WRITE_OWNER` 的目录 → 补当前用户完全控制 ACE ② 移除来源处的显式 AppContainer 包允许 ACE（`S-1-15-2-*`） |
+| **每处改动** | 先备份 DACL → 改动 → **通过重新读取验证** |
+| **`-AllowRoot` 边界** | 对象必须是该目录或严格在其内部 → 工作区根可自我修复 |
+| **`nextAction` 三种** | `verify_original_confined_operation` / `stop` / `restore_pending_then_stop` |
+| **失败标记** | `REPAIR_REFUSED` / `GRANT_FAILED`，**恢复后再退出** |
+| **必须非受限运行** | "脚本写权限，受限令牌做不到——在受限环境里跑会把沙箱自身的限制报告成缺失权限" |
+| **信任什么** | **信任 `verification` 记录，绝不相信 `completed` 动作** |
+| **绝不** | 手工改 ACL、改所有者、删除 deny ACE、递归替换子权限 |
+
+**一条极易踩的判断：**
+
+> **deny ACE 的存在本身不能确立因果**，且脚本**从不移除** deny。
+> DSH 的 `S-1-4-*` 授权与 Everyone 的 `DeleteSubdirectoriesAndFiles` deny 是**预期的，不是冲突**。
+
+`S-1-15-2-*` = AppContainer 包 SID；`S-1-4-*` = DSH 自己的授权 SID。
+
+### 1.4 claudeCode：255 MB 单文件二进制，无源码
+
+**能确认的（只有 `--help`）：**
+
+```text
+--permission-mode  acceptEdits | auto | bypassPermissions | default | dontAsk | plan
+--tools            "Bash,Edit,Read" | ""（禁用全部）| "default"
+--allowedTools / --disallowedTools   "Bash(git *) Edit"
+--add-dir         允许访问的额外目录
+--dangerously-skip-permissions        跳过所有检查
+--allow-dangerously-skip-permissions  允许把跳过作为选项（默认不启用）
+```
+
+**不能确认的**：六个 mode 的实现语义、内部是否有 OS 级沙箱、权限判定的数据结构。
+
+> **不做断言。** 之前我编造过"Claude Code：终端 ANSI"，那是无依据的。
+> **编造的引用比没有更糟。**
+
+本机实测：`~/.claude/settings.json` 只有一个 `env` 块（CC Switch 生成的第三方代理配置），
+**没有任何权限配置** —— 说明它用默认策略或配置在别处。
+
+从 `--allowedTools "Bash(git *)"` 能确定的**唯一事实**：它有"工具 + 参数模式"这一层，
+粒度比我们的 `allow/deny 工具名` 细一级。这一层我们采纳（§5.5），**其余不推断**。
+
+---
+
+## 2. 设计原则（六个维度）
+
+### 2.1 安全：三道防线，强度递减
+
+```text
+第 1 道  内核级（不可绕过）   受限令牌 + ACL + Low 完整性 + Job Object + WFP
+第 2 道  进程内（可绕过）     路径规范化 + 包含检查（fs 围栏）
+第 3 道  约定（最弱）         命令白名单 + 参数模式
+```
+
+| 防线 | 在哪 | 强度 | 作用 |
+|---|---|---|---|
+| 内核级 | OS | **强** | 挡真实越界 |
+| 进程内 | 我们的工具层 | 弱（可绕过） | 给清晰错误、挡误操作 |
+| 约定 | 策略表 | 最弱 | 减少攻击面，不是边界 |
+
+**〔为什么必须有第 1 道〕** agent 有 `run_command`。
+它可以跑 `node -e "require('fs').writeFileSync('C:\\Windows\\x','y')"` ——
+**进程内校验根本看不到这一行**。
+
+### 2.2 性能：三条硬指标
+
+| 指标 | 目标 | 怎么保证 |
+|---|---|---|
+| 单次命令额外开销 | **< 30 ms** | 常驻授权（工作区 ACL 不重复物化） |
+| 沙箱进程启动 | **< 50 ms** | 单一 exe，无打包依赖 |
+| ACL 物化 | **每工作区一次** | 确定性 SID + marker 跳过 |
+
+**〔为什么这是硬指标〕** 如果每次命令重授 ACL（我们 v1.2 的做法），
+每次多 100–300 ms。一轮 10 条命令 → **多 1–3 秒**。
+
+### 2.3 效果：模型必须能从拒绝中恢复
+
+三条标记（中文为主 + 英文可解析前缀）：
+
+```text
+[sandbox: 在 <mode> 模式下该文件操作被拒]
+[sandbox: 可以升权重试 —— 用最窄的充分宽模式加 justification 重试这条命令一次；审批会询问用户]
+[sandbox: 沙箱自身在 <mode> 模式下失败 —— 命令没有运行；这是沙箱问题，不是命令失败]
+```
+
+**〔为什么第三条必须有〕** 否则模型会反复重试一条**永远不可能成功**的命令。
+
+### 2.4 全面：本节列出的每一项都要做
+
+```text
+工作区     别名/uuid/realpath/状态/多根/嵌套拒绝
+权限       五维 + deny 优先 + 只能收紧
+沙箱       多后端 + 三模式 + 强制执行完整度 + 失败关闭
+Windows    受限令牌/ACL/Low/双SID/父目录删除拒绝/常驻授权/Job/WFP/私有桌面
+macOS      Seatbelt profile
+Linux      bwrap + Landlock
+拒绝判定   独立退出码（Windows）/ 结构化错误（fs 围栏）/ stderr 方言（Linux/macOS，标注弱）
+违规       结构化事件模型
+升权       封闭阶梯 + 执行时检查 + 只一次 + justification 必填
+审批       四态 + fail-closed + 路由（人/自动审查）
+诊断       一条命令诊断+修复 + 备份 + 重读验证 + 回滚
+环境变量   白名单 + 默认排除密钥
+网络       三档（deny/allow-all/allow-hosts）
+临时目录   私有，不共享
+并发       文件锁 + 写前 hash
+配额       单文件/总量/输出/进程/内存
+审计       违规与审批落盘，不可被 agent 触达
+生命周期   安装告知/status/卸载/孤儿检测/隐藏账号
+```
+
+### 2.5 覆盖度：四家的取舍表
+
+| 机制 | codex | easyCode | DSH | claudeCode | **我们** |
+|---|---|---|---|---|---|
+| 受限令牌 | ✅ | ✅ | ✅ | ? | ✅ |
+| 专用账号 | ✅ | ✅ | ❌ | ? | ✅（v1.2） |
+| Low 完整性 | ✅ | ✅ | ✅ | ? | ✅（v1.3） |
+| 父目录删除拒绝 | ✅ | ✅ | ✅ | ? | ✅（v1.3） |
+| 双 SID（ws/temp） | ✅ capability | ✅ | ✅ | ? | ✅（v1.3） |
+| 常驻授权缓存 | ✅ | ✅ | ✅ | ? | ✅（v1.3） |
+| Job Object | ✅ | ✅ | ? | ? | ✅ |
+| WFP 网络 | ✅ | ✅ | ❌（用代理） | ? | ✅ |
+| 多后端抽象 | ✅ `SandboxType` | ✅ | ✅ provider | ? | ✅ |
+| 强制执行完整度 | ❌ | ❌ | ✅ full/partial | ? | ✅ |
+| 违规事件模型 | ✅ | ✅ | ✅ | ? | ✅（v1.3） |
+| 进程内 fs 围栏 | ❌ | ❌ | ✅ | ? | ✅（v1.3） |
+| 诊断自修复 | ❌ | ❌ | ✅ | ? | ✅（v1.3） |
+| 沙箱服务化 | ❌ | ✅ | ❌ | ? | 考虑（§15.4） |
+| MXC | ❌ | ✅ | ❌ | ? | **不做**（§16） |
+| capability SID | ✅ | ✅ | ✅ | ? | ✅ |
+| 隐藏账号 | ✅ | ✅ | — | — | ✅ |
+| 参数模式 `Bash(git *)` | ✅ | ✅ | ❌ | ✅ | ✅ |
+
+### 2.6 例外：预留的扩展点与不做的
+
+见 §16 完整清单。**每条都写"为什么不做"或"什么时候需要做"。**
+
+---
+
+## 3. 架构总览
+
+### 3.1 五层
+
+```text
+┌─────────────────────────────────────────────────────────┐
+│ 5  生命周期层                                            │
+│    安装告知 / status / 卸载 / 孤儿检测 / 隐藏账号          │
+├─────────────────────────────────────────────────────────┤
+│ 4  策略层                                                │
+│    WorkspacePolicy ∩ AgentPermission → SandboxPolicy     │
+├─────────────────────────────────────────────────────────┤
+│ 3  seam 层                                               │
+│    SandboxProvider.confine(argv, policy) → ConfinedCommand│
+│    FileFence.check(path, policy) → allow | deny | escalate│
+├─────────────────────────────────────────────────────────┤
+│ 2  后端层（多平台）                                       │
+│    Windows: 受限令牌 + ACL + Low + Job + WFP              │
+│    macOS:   Seatbelt profile                              │
+│    Linux:   bwrap | Landlock                              │
+├─────────────────────────────────────────────────────────┤
+│ 1  执行层                                                │
+│    进程 spawn / stdio / 超时 / 输出截断                    │
+└─────────────────────────────────────────────────────────┘
+```
+
+**〔为什么 seam 只在第 3 层〕** DSH 的教训：`confine()` **只返回 argv，不执行**。
+执行属于第 1 层。这样换后端不动执行器，换执行器不动后端。
+
+### 3.2 一次调用的完整时序
+
+```text
+① 模型调用 run_command{argv, cwd?, sandbox_permissions?, justification?}
+② 参数校验（argv 非空、argv[0] 非绝对路径、cwd 在工作区内）
+③ 策略解析：workspacePolicy ∩ agentPermission → SandboxPolicy
+④ 权限判定七步（§5.2）→ allow / forbidden / prompt
+⑤ 若 prompt：审批（§10）→ allow / deny
+⑥ 升权校验（§10.2）：更宽？有 justification？本命令未升权过？
+⑦ confine(argv, policy) → ConfinedCommand{program, args, env, cwd, policyPath}
+⑧ spawn（env 按 §12 裁剪，Job Object 绑定）
+⑨ 收输出（截断）+ 退出码三路判定（§9.1）
+⑩ 记违规（§9.3）+ 记审批（§10.4）
+⑪ 返回给模型（成功 或 三条标记之一）
+```
+
+### 3.3 与现有代码的衔接
+
+| 现有 | 变成 |
+|---|---|
+| `local/src/workspace.ts` | 保留，加 `policy` 字段 |
+| `local/src/agent-workspace.ts` | 保留，加 `AgentPermission` 解析 |
+| `local/src/tools.ts` 的 `PreExecuteDecision` | 保留，接上审批（§10） |
+| `local/src/tools-fs.ts` 的 `resolveInWorkspace` | **改为调用共享的 `FileFence`**（§7.5） |
+| `local/src/tools-write.ts` | 保留，写前加 hash 校验（§13.1） |
+| `sandbox/src/main.rs`（545 行） | **保留为 `unelevated` 路径**，补 D1/D2/D3 |
+| 新增 | seam、后端、违规、诊断、审批、生命周期、多平台 |
+
+
+---
+
+## 4. 工作区模型
+
+### 4.1 三层身份
+
+```text
+本地身份      (拥有者, 别名)        如 u-a:jl        ← 可重名，无所谓
+稳定身份      uuid                  WorkspaceEntry.id ← 引用用它
+跨机身份      git remote URL        ← 唯一，跨机确认"说的是同一个"
+```
+
+**代码已实现前两者**（`WorkspaceEntry.id` 是 uuid），跨机身份（remote）**未实现**，
+列入 §16 例外。
+
+### 4.2 数据结构
 
 ```ts
 interface WorkspaceEntry {
-  id: string; name: string; path: string;
-  title?: string; description?: string;
-  createdAt: string; updatedAt: string;
-  // ← 新增
-  policy: WorkspacePolicy;
+  id: string;              // uuid，永不变
+  name: string;            // 语义别名（可改名）
+  path: string;            // 规范化绝对路径（realpath），仅本机
+  title?: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+  policy: WorkspacePolicy; // ← v1.3 新增
+  /** 最近使用（用于排序与清理建议）。 */
+  lastUsedAt?: string;
 }
-```
 
-### 1.3 ★ 工作区级策略（用户要的"工作区有不同权限"）
-
-```ts
 interface WorkspacePolicy {
-  /**
-   * 这个工作区默认允许 agent 做什么。
-   * 单个 agent 可以在自己的 config 里**收紧**，不能放宽（见 §2.3）。
-   */
+  /** 默认权限。agent 只能收紧（§5.3）。 */
   defaultAccess: 'read-only' | 'read-write';
 
-  /**
-   * 路径级禁写规则（用户要的"禁写"）。
-   * glob 风格，相对工作区根；匹配即**禁止写**（deny 优先于 allow）。
-   */
-  denyWrite: string[];      // 默认见 §1.4
+  /** ★ 路径级禁写（glob，相对工作区根，deny 优先）。 */
+  denyWrite: string[];
 
-  /**
-   * 路径级禁读规则。默认空（读默认放行，靠 write 边界主要防改坏）。
-   */
+  /** ★ 路径级禁读（glob）。默认空。 */
   denyRead: string[];
 
-  /**
-   * 网络策略（§6）。
-   */
+  /** 网络策略（§12.2）。 */
   network: NetworkPolicy;
 
-  /**
-   * 是否允许 run_command。false 时工具不挂载。
-   */
+  /** 是否允许 run_command。false → 工具不挂载。 */
   allowCommands: boolean;
+
+  /** ★ 命令白名单（§5.5）。 */
+  allowCommandRules: CommandRule[];
+
+  /** ★ 强制执行偏好（§6.4）。 */
+  sandboxPreference: 'auto' | 'require' | 'forbid';
+
+  /** 临时目录是否给写权限。默认 true（否则 npm/tsc 全部失败）。 */
+  allowTempWrite: boolean;
 }
 ```
 
-### 1.4 ★ 默认 `denyWrite`（这是"禁写"的落地）
+### 4.3 ★ 默认 `denyWrite`（"禁写"的落地）
 
 ```ts
 const DEFAULT_DENY_WRITE = [
-  '.git/**',            // 仓库元数据：改坏无法恢复
-  '.jlc/**',            // 我们自己的状态目录
-  'node_modules/**',    // 体积大、非人手写、可重装
-  '**/.env',            // 凭证
-  '**/.env.*',
-  '**/*.pem',
-  '**/*.key',
-  '**/id_rsa*',
-  '.github/workflows/**',  // CI 定义：改它能拿到仓库执行权
+  '.git/**',                // 改 HEAD/config 能让 git 执行任意 hook
+  '.jlc/**',                // agent 不该改自己的权限记录
+  'node_modules/**',        // 体积大、非人手写、可重装
+  '**/.env', '**/.env.*',   // 凭证：写进去等于种凭证，比读更危险
+  '**/*.pem', '**/*.key', '**/id_rsa*',
+  '.github/workflows/**',   // 改 CI 定义 = 让别人的 PR 在你仓库里跑代码
+  '.gitmodules',            // 改它可指向任意仓库
+  '**/.npmrc', '**/.pypirc', // 凭证 + registry 劫持
 ];
 ```
 
-**〔为什么这些必须默认禁〕**
-
 | 路径 | 为什么 |
 |---|---|
-| `.git/**` | 改 `HEAD`/`config` 可以让 git 执行任意 hook |
-| `.github/workflows/**` | 改 CI 定义 = 让别人的 PR 在你的仓库里跑代码 |
-| `**/.env` `*.pem` `*.key` | **写**进去等于种凭证；比读更危险 |
-| `.jlc/**` | agent 不该改自己的权限记录 |
+| `.git/**` | `HEAD`/`config` 可让 git 执行任意 hook；`objects` 可被塞恶意内容 |
+| `.github/workflows/**` | CI 定义 = 仓库执行权 |
+| `**/.env` `*.pem` `*.key` | **写**进去比读更危险 |
+| `**/.npmrc` | 可改 registry 指向恶意源，进而影响后续安装 |
+| `.gitmodules` | 可指向任意仓库 |
 
-**〔为什么是 deny 而不是 allow-list〕** allow-list 会随项目结构变化而失效；
-deny-list 只需要覆盖"永远不该动的东西"，**小且稳定**。
+**〔为什么是 deny-list 而不是 allow-list〕**
 
-### 1.5 不造的东西
+| | allow-list | deny-list |
+|---|---|---|
+| 稳定性 | 随项目结构变化而失效 | **只需覆盖"永远不该动的"** |
+| 规模 | 大 | **小** |
+| codex 的做法 | glob 只许 deny | —— |
 
-| 不做 | 理由 |
+**codex 在类型层面禁止了 glob+allow**（§1.1），我们的思路一致。
+
+### 4.4 嵌套与跨工作区
+
+| 情况 | 处理 |
 |---|---|
-| 工作区嵌套（工作区里注册工作区） | 权限会二义（外层授予 vs 内层授予） |
-| 跨工作区相对路径（`../other/x`） | 直接拒绝；要访问就显式授权那个工作区 |
-| 工作区内的符号链接逃逸 | `realpath` 已经在 `canonicalize` 里解析；沙箱 ACL 兜底 |
+| 工作区 A 在工作区 B 内 | **拒绝注册**（权限二义：外层授予 vs 内层授予） |
+| 跨工作区相对路径 `../other/x` | **直接拒绝**；要访问就显式授权那个工作区 |
+| 符号链接逃逸 | `realpath` 解析（已有）+ 沙箱 ACL 兜底 |
+| **硬链接逃逸** | **挡不住**（§16 例外 E1） |
+
+### 4.5 目录状态
+
+```ts
+type WorkspaceStatus = 'ok' | 'missing-dir' | 'not-a-directory';
+```
+
+**不修改记录，只报告状态**（照 DSH：目录可能只是暂时移走）。
 
 ---
 
-## 2. 权限模型：五个正交维度
+## 5. 权限模型
 
-**用户原话**：「内部的权限都要呀 工作区有不同权限 每一个 agent 的工作区也不同 禁写 这些应该都是要可控制的」。
+### 5.1 五个正交维度
 
-这句拆出来是**五个维度**，不是一个等级：
+用户原话拆出来是五维，不是一个等级：
 
 ```text
-① 谁能用哪几个工作区        agent × workspace  （已有：config.workspaces）
-② 在那个工作区能读还是能写   workspace 级默认  + agent 级收紧
-③ 哪些路径禁写              路径 deny 规则
+① 谁能用哪几个工作区        agent × workspace
+② 在那个工作区能读还是能写   workspace 默认 + agent 收紧
+③ 哪些路径禁写              路径 deny（denyWrite / denyRead）
 ④ 哪些工具可用              工具三态 allow/prompt/forbidden
-⑤ 工具的哪些参数形态可用    参数模式 Bash(git *)
+⑤ 哪些参数形态可用          参数模式 Bash(git status)
 ```
 
-### 2.1 为什么必须是五个而不是"一个权限等级"
+**依据**：被否决设计 **#44**（一维阶梯"压掉了正交性"）。同一理由推广到五维。
 
-文档 §7.2 已经给出过教训（被否决的设计 #44）：
-
-> **一维权限阶梯**（`READ_ONLY → WRITE_ASK → WRITE_AUTO`）：
-> 把两件正交的事压成一条线，无法表达"只读 + 免审批"。
-
-**同一个理由推广到五维**：它们互相独立，压成一条线必然丢失表达力。
-
-### 2.2 判定顺序（**deny 优先**）
+### 5.2 ★ 判定顺序（deny 优先）
 
 ```text
 判定一个动作能不能做：
 
-1. agent 有没有这个工作区的授权？       否 → forbidden  (维度①)
-2. 工作区策略 defaultAccess + agent 收紧 否 → forbidden  (维度②)
-3. 路径命中 denyWrite / denyRead？      是 → forbidden  (维度③)
-4. 工具级三态                           forbidden → 拒绝；prompt → 走审批 (维度④)
-5. 参数命中禁止模式？                   是 → forbidden  (维度⑤)
-6. 命令不在 allow 列表？（仅 run_command）否 → forbidden
+1. agent 有没有这个工作区的授权？           否 → forbidden          (①)
+2. 工作区 defaultAccess + agent 收紧 允许吗？ 否 → forbidden          (②)
+3. 路径命中 denyWrite / denyRead？          是 → forbidden          (③)
+4. 工具级三态                              forbidden → 拒绝；prompt → 审批 (④)
+5. 参数命中禁止模式？                       是 → forbidden          (⑤)
+6. 命令不在白名单？（仅 run_command）        否 → forbidden
 7. 全部通过 → 交给沙箱执行
 ```
 
 **〔为什么 deny 先于 allow〕** 收紧必须永远有效。
-如果 allow 能盖住 deny，那"禁写 .env"就形同虚设。
+若 allow 能盖住 deny，"禁写 .env"就形同虚设。**破坏验证 D7 专门测这条**。
 
-### 2.3 ★ agent 只能收紧，不能放宽
+### 5.3 ★ agent 只能收紧，不能放宽
 
 ```ts
-有效权限 = workspacePolicy ∩ agentConfig
+有效权限 = workspacePolicy ∩ agentPermission
 ```
 
-| 工作区策略 | agent 配置 | 结果 |
+| 工作区 | agent | 结果 |
 |---|---|---|
 | read-write | read-only | **read-only**（收紧） |
 | read-only | read-write | **read-only**（不被放宽） |
 | read-write | 未指定 | read-write（继承） |
 
-**〔为什么〕** 工作区策略是**拥有者**定的边界；agent 配置是**使用者**的偏好。
-使用者不能突破拥有者的边界 —— 这是最小权限原则的直接推论。
+**依据**：最小权限原则。工作区策略是**拥有者**定的边界，
+agent 配置是**使用者**的偏好，使用者不能突破拥有者的边界。
 
-### 2.4 数据载体
+### 5.4 数据载体
 
 ```ts
-// agent 侧（local/src/agent-state.ts，已有 writeScope 字段，扩成对象）
 interface AgentPermission {
-  /** 相对工作区策略只能收紧。 */
   access?: 'read-only' | 'read-write';
-  /** 额外禁写（与工作区 denyWrite 取并集）。 */
-  denyWrite?: string[];
-  /** 工具白名单；空 = 跟随工作区。 */
-  allowTools?: string[];
-  /** 工具黑名单。 */
+  denyWrite?: string[];        // 与工作区 denyWrite 取并集
+  denyRead?: string[];
+  allowTools?: string[];       // 空 = 跟随工作区
   denyTools?: string[];
-  /** 参数级禁止（§2.5）。 */
-  denyPatterns?: string[];
+  denyCommandRules?: CommandRule[];
+  network?: NetworkPolicy;     // 只能收紧
 }
 
-// 每个工作区可以单独配（用户要的"每个 agent 的工作区也不同"）
 interface AgentConfig {
-  // 旧：writeScope: 'none' | 'workspace'  → 保留兼容，映射到 permission
   workspaces: string[];
-  permission?: AgentPermission;                  // 全局默认
-  workspacePermissions?: Record<string, AgentPermission>;  // 按别名覆盖
+  permission?: AgentPermission;                              // 全局默认
+  workspacePermissions?: Record<string, AgentPermission>;    // 按别名覆盖
 }
 ```
 
-### 2.5 ★ 参数级模式（学 claudeCode 的 `Bash(git *)`）
+**〔为什么允许按别名覆盖〕** 用户要的"每一个 agent 的工作区也不同" ——
+同一个 agent 在 `jl` 可写、在 `easyCode` 只读。
 
-claudeCode 的语法（`claude --help` 实测）：
-
-```text
---allowedTools "Bash(git *) Edit"
---disallowedTools "Bash(rm *)"
-```
-
-**我们的形态：**
+### 5.5 ★ 参数级模式（学 claudeCode 的 `Bash(git *)`）
 
 ```ts
 interface CommandRule {
-  /** 命令名（exe 的 basename，不含路径）。 */
+  /** 命令名（exe basename，不含路径，不含扩展名）。 */
   command: string;
-  /** 参数模式；`*` 匹配任意后续参数。省略表示任意参数。 */
+  /**
+   * 参数模式。`*` 匹配任意后续参数（只允许在末尾）。
+   * 省略 = 任意参数。
+   */
   args?: string[];
+  /** 允许的最宽模式；省略 = 用调用方的模式。 */
+  maxMode?: SandboxMode;
 }
-
-// 工作区策略里
-allowCommands: CommandRule[];   // 白名单：不在列表里的一律拒绝
 ```
 
 例：
 
 ```json
 {
-  "allowCommands": [
+  "allowCommandRules": [
     { "command": "git", "args": ["status"] },
     { "command": "git", "args": ["diff", "*"] },
+    { "command": "git", "args": ["log", "*"], "maxMode": "read-only" },
     { "command": "npm", "args": ["test"] },
     { "command": "node", "args": ["*"] }
   ]
 }
 ```
 
-**〔为什么必须是白名单而不是黑名单〕** 命令空间无限（可以 `node -e`，
-可以 `powershell -c`），黑名单永远列不完。
+**匹配规则（必须精确，否则白名单失效）：**
 
-**〔`npm test` 怎么防它执行 `package.json` 里的恶意 script〕**
-靠**工作区 denyWrite 保护 `package.json`** —— 内容是拥有者写的，
-所以 `npm test` 跑的是**已经被人批准的脚本**。这是可接受的信任边界。
+```text
+① 命令名比较：ASCII 大小写不敏感（Windows 语义），去掉 .exe/.cmd/.bat 后缀
+② 参数匹配：逐项精确相等；`*` 只在末位且匹配"零个或多个"
+③ 不匹配即拒绝（不是"默认允许"）
+④ `*` 不出现在中间位置（该规则的 args 直接判为非法，加载时报错）
+```
+
+**〔为什么必须白名单〕** 命令空间无限（`node -e`、`powershell -c`、`python -c`），
+黑名单永远列不完。
+
+**〔`npm test` 怎么防它执行恶意 script〕** 靠 `package.json` 在 denyWrite 里 ——
+内容是拥有者写的，所以跑的是**已被批准的脚本**。这是可接受的信任边界。
+
+### 5.6 工具三态
+
+复用现有 `PreExecuteDecision`（`allow | deny | ask | cancel`）：
+
+| 决策 | 映射 |
+|---|---|
+| `allow` | 直接执行 |
+| `deny` | `forbidden` |
+| `ask` + 有审批通道 | 走 §10 |
+| `ask` + **无审批通道** | **`forbidden`（fail-closed）** |
+| `cancel` | `transient` |
 
 ---
 
-## 3. `run_command` 工具设计
+## 6. 沙箱抽象层
 
-### 3.1 工具声明
-
-```ts
-{
-  name: 'run_command',
-  description: '在工作区里执行一条命令。命令必须在允许列表内，'
-             + '且在受限沙箱中运行：只能写工作区，网络按策略。',
-  parameters: {
-    command: string,      // 完整命令行还是 argv？见 §3.2
-    cwd?: string,         // 相对工作区，默认工作区根
-    timeoutMs?: number,   // 上限 120_000
-  },
-  permission: { workspace: 'read', requireApproval: true },
-  idempotent: false,
-  sideEffect: 'reversible',   // 有沙箱 + 可回滚（git checkout）时
-  timeoutMs: 120_000,
-  failureCodes: ['forbidden', 'invalid', 'transient', 'not_found'],
-  kind: 'execute',
-}
-```
-
-### 3.2 ★ 参数是 `argv` 数组，不是命令行字符串
-
-```ts
-parameters: {
-  argv: string[],        // ['git', 'status', '--short']
-  cwd?: string,
-}
-```
-
-**〔为什么不用命令行字符串〕**
-
-| 命令行字符串 | argv 数组 |
-|---|---|
-| 要自己解析引号/转义，解析器和 shell 不一致就出漏洞 | 无解析，直接 `CreateProcess` |
-| `&&` `;` `|` 会形成复合命令，**白名单按什么判？** | 只有一个命令，判定明确 |
-| 注入面：`git status; rm -rf /` | 不存在 |
-
-**代价**：模型不能写管道。**这是有意的取舍** —— 管道让"白名单"失去意义。
-需要管道的场景（`grep` 结果再处理）应该用**专用工具**而不是 shell。
-
-**〔如果确实需要管道〕** 放宽时要显式在策略里允许 `"allowShell": true`，
-并明确记录这会销毁白名单语义。
-
-### 3.3 执行流程
-
-```text
-① 参数校验：argv 非空、argv[0] 不是绝对路径、cwd 在工作区内
-② 权限判定（§2.2 七步）
-③ 写 policy.json（临时文件，0600）
-④ spawn jlc-sandbox.exe --policy <tmp> -- <argv...>
-     · env 按 §5 策略裁剪
-     · cwd = 工作区内路径
-⑤ 收 stdout/stderr（各自上限 20KB，超了截断并标记）
-⑥ 映射退出码：
-     0        → ok
-     126      → forbidden（沙箱拒绝，这是"真拦截"）
-     125      → transient（沙箱自身失败）+ 上报
-     其它     → ok=false, code='transient'，但**带出退出码与输出**
-⑦ 记录违规事件（§7）
-```
-
-### 3.4 输出处理
-
-| 项 | 设计 |
-|---|---|
-| stdout 上限 | 20_000 字符（与 `executeTool` 的 `DEFAULT_MAX_OUTPUT_CHARS` 一致） |
-| stderr 上限 | 8_000 字符 |
-| 二进制输出 | 检测到 NUL 字节 → 不按文本返回，只说"二进制输出 N 字节" |
-| 编码 | 按 UTF-8 解码；非法字节替换而不是抛错 |
-| 退出码 | 无论成功失败都返回（`code` 与 `exitCode` 分开） |
-
-### 3.5 为什么 `sideEffect` 是 `reversible` 而不是 `irreversible`
-
-- 沙箱保证**只能写工作区**
-- 工作区通常是 git 仓库 → `git checkout` 可回滚
-- **但**：`git` 本身也可能执行 hook。所以 `.git/**` 在 denyWrite 里（§1.4）
-
-**〔诚实说明〕** 如果工作区不是 git 仓库，写入是**不可回滚**的。
-这一点要在工具的 description 里告诉模型，让它更谨慎。
-
----
-
-## 4. 审批
-
-### 4.1 三态（已有，只需接上）
-
-`local/src/tools.ts` 已有 `PreExecuteDecision = allow | deny | ask | cancel`，
-且 **fail-closed**：`ask` 而 `approvalAvailable === false` → `deny`。
-
-**现在缺的只是**：谁能把 `approvalAvailable` 设成 true、以及 `ask` 怎么等人。
-
-### 4.2 ★ 审批路由（学 codex 的 `ApprovalsReviewer`）
-
-```ts
-type ApprovalReviewer =
-  | { kind: 'user' }                    // 问人（默认）
-  | { kind: 'auto-review'; agentId: string };  // 子 agent 做风险审查
-```
-
-codex 原文（`shared.rs`）：
-
-> `auto_review` uses a carefully prompted subagent to gather relevant context
-> and apply a **risk-based decision framework** before approving or denying.
-
-**〔我们怎么用它〕**
-
-| 场景 | reviewer |
-|---|---|
-| 写工作区文件（非敏感路径） | auto-review（低风险，不值得打扰人） |
-| 跑命令（在白名单内） | auto-review |
-| 跑命令（白名单外/危险模式） | **user** |
-| **改 denyWrite 里的路径** | **user**（且默认拒绝） |
-
-**〔为什么 auto-review 不做最终裁决权〕**
-文档 §17 #46：**"没人管"不等于"允许"**。
-auto-review 只能做**两件事之一**：快速放行低风险，或**升级**给人。
-它不能代替人做高风险决定。
-
-### 4.3 审批的四种结局
-
-```ts
-type ApprovalOutcome =
-  | { kind: 'allow' }
-  | { kind: 'deny'; by: string; reason: string }
-  | { kind: 'timeout' }      // → 按 deny 处理（fail-closed）
-  | { kind: 'unavailable' }; // → 按 deny 处理（fail-closed）
-```
-
-**文档 §17 #46 与 §17 #45 都指向同一条**：
-
-> 审批结果为 `unavailable`（审批方缺失、超时、异常）时 → **拒绝**，不是放行。
-> 因为"没人管"不等于"允许"。
-
-### 4.4 审批的持久化
-
-每次审批请求与结果都落盘（`~/.jlc/approvals.ndjson`）：
-
-```json
-{ "seq": 12, "ts": "...", "agentId": "a-code", "tool": "run_command",
-  "argv": ["npm","test"], "reason": "...", "requestedBy": "auto-review",
-  "outcome": "allow", "by": "u-a" }
-```
-
-**〔为什么落盘〕** 事后要能回答"谁批准了这条命令"。
-这与 §8.2「留痕的最小集合」一致 —— **被拒绝的也要记**。
-
----
-
-## 5. ★ 环境变量策略（**我们完全没有，必须加**）
-
-### 5.1 威胁
-
-```text
-agent 跑 `env` 或 `node -e "console.log(process.env)"`
-  → 打印出 ANTHROPIC_AUTH_TOKEN / DEEPSEEK_API_KEY
-  → 然后 `speak` 把它发到会话里
-```
-
-**出站过滤（§7.3）能扫 `sk-` 前缀兜底，但那只是最后一道**，
-而且我们现在的 agent 是**本地**的，没有出站过滤。
-
-### 5.2 设计（学 codex 的 `shell_environment_policy`）
-
-```ts
-interface EnvPolicy {
-  /** 继承父进程环境的模式。 */
-  inherit: 'all' | 'core' | 'none';     // 默认 'core'
-  /** 显式设置。 */
-  set: Record<string, string>;
-  /** 追加排除（正则）。 */
-  exclude: string[];
-  /** 若为非空，只有匹配的才保留。 */
-  includeOnly?: string[];
-}
-```
-
-### 5.3 默认排除（这是关键）
-
-```ts
-const DEFAULT_ENV_EXCLUDE = [
-  '(?i)key', '(?i)token', '(?i)secret', '(?i)password', '(?i)passwd',
-  '(?i)credential', '(?i)auth', '(?i)private',
-];
-```
-
-**`inherit: 'core'` 保留什么**：`PATH` `HOME` `USERPROFILE` `TEMP` `LANG`
-`SYSTEMROOT` `COMSPEC`（Windows 必需）`APPDATA` `LOCALAPPDATA`。
-
-**〔为什么要 `SYSTEMROOT`/`COMSPEC`〕** 沙箱实测发现缺这些会跑不起来。
-这是 `sandbox-s1-measurements.md` 的真实教训（缺 logonSid 导致 exe 全无法执行）。
-
-### 5.4 一个反直觉的点
-
-**`PATH` 必须保留**，但 **`PATH` 本身也是信息泄漏**（暴露目录结构）。
-取舍：**保留**，因为没有 `PATH` 命令就跑不起来。
-缓解：工作区只能是我们注册过的，路径本身不算秘密。
-
----
-
-## 6. 网络策略（S5）
-
-### 6.1 为什么必须有
-
-`audit-response.md:179`：
-
-> 如果 `run_command` 能联网，且能读敏感文件，
-> **光靠出站过滤（`speak` 层）挡不住泄漏** —— 因为 agent 可以直接 `curl` 把文件传出去。
-
-### 6.2 三档策略
-
-```ts
-type NetworkPolicy =
-  | { kind: 'deny' }                            // 全禁（默认）
-  | { kind: 'allow-hosts'; hosts: string[] }    // 只许这些域
-  | { kind: 'allow-all' };                      // 全放（要显式）
-```
-
-**默认 `deny`。**
-
-**〔为什么默认全禁〕** 写代码大多数时候不需要网络。
-需要时显式开，是**一次决定**，而不是默认暴露。
-
-### 6.3 实现：WFP（Windows Filtering Platform）
-
-codex 用 `FwpmEngineOpen0` / `FwpmFilterAdd`（`wfp.rs` 385 行）。
-
-**我们的最小形态**：
-
-```text
-对沙箱令牌的 AppContainer SID（或受限 SID）加一条阻断过滤器：
-  · 出站：所有协议、所有端口 → BLOCK
-  · 例外：allow-hosts 模式下，按解析出的 IP 允许
-```
-
-**〔诚实说明：这是本文里技术风险最高的一块〕**
-
-| 风险 | 说明 |
-|---|---|
-| **DNS 解析在沙箱外** | 若在白名单模式下按域名允许，必须先解析。解析发生在谁那里？ |
-| **IP 会变** | CDN 的域名对应多个 IP，且会变。静态 IP 白名单会失效 |
-| **WFP 需要管理员？** | codex 的 `install_wfp_filters_for_account` 看起来需要提权 |
-
-**结论：`allow-hosts` 模式技术风险高。**
-**建议第一阶段只实现 `deny` 与 `allow-all` 两档** —— 它们语义清楚、实现确定。
-`allow-hosts` 留在设计里但标记为**未实现**，而不是假装做了。
-
-> **这一条我要写得非常明确**：分两档不是"砍能力"，是因为
-> `allow-hosts` 的正确实现需要解决 DNS/IP 漂移/提权三个问题，
-> 而在解决之前做出来的东西**会让人误以为安全**。
-
-### 6.4 与沙箱的关系
-
-网络过滤**在沙箱进程内**做（沙箱知道自己起的是哪个令牌），而不是在 Node 侧。
-理由：Node 侧过滤会被绕过（agent 可以直接调 curl，不经过我们的 HTTP 层）。
-
----
-
-## 6.5 ★ 并发、配额、审计完整性（自查补上的四项）
-
-**这四条是我写完后自查发现的遗漏**（第一版没有）。它们都属于"权限"的范畴，
-漏了会让系统在多人/多 agent 下出现难以解释的行为。
-
-### 6.5.1 ★ 并发写同一个文件
-
-**问题**：两个 agent 同时 `apply_patch` 同一个文件。
-
-```text
-时间   agent A                    agent B
- t1    读 a.txt（原始）
- t2                              读 a.txt（原始）
- t3    补丁定位成功，写 a.txt
- t4                              补丁定位成功（基于旧内容），写 a.txt  ← 覆盖了 A 的改动
-```
-
-**这就是经典的 lost update。** `apply_patch` 的注释说"补丁带上下文定位，
-冲突可检测"，但**那只在 B 读到的是新内容时才成立** —— B 读的是旧内容，检测不出来。
-
-**设计：写前校验 + 文件锁。**
-
-```text
-① 计算 beforeHash = sha256(文件当前内容)
-② 应用补丁，得到 after
-③ 写盘前重新读文件，比对 hash：
-     仍然 == beforeHash  → 写
-     变了                 → 抛 conflict，让模型重新读文件再生成补丁
-④ 整个过程持有**文件级排他锁**（<workdir>/.jlc-locks/<sha256(path)>.lock）
-```
-
-**〔为什么要锁 + hash 双重〕**
-
-| 只有 hash | 只有锁 |
-|---|---|
-| t1–t3 之间的窗口仍可能被插入 | 跨进程/跨机时锁失效 |
-| | 锁不能跨机器 |
-
-**两者都要**：锁防同机并发，hash 防"锁失效/跨机/沙箱内直接写"。
-
-**〔为什么不是 git 那种三方合并〕** 模型不是人，合并冲突它处理不了。
-**让它重新读文件再生成补丁**更可靠 —— 这也是 `apply_patch` 的 `not_found`/`invalid`
-失败语义想表达的（模型应该 `read_file` 再试）。
-
-**〔新增失败码〕** `conflict`（现有 `FailureCode` 里没有，要加）。
-
-### 6.5.2 配额
-
-**问题**：agent 写一个 10GB 文件，或起 1000 个进程。
-
-| 配额 | 默认 | 怎么测 | 超了 |
-|---|---|---|---|
-| **单文件大小** | 8 MB | 写前查 `content.length` | `invalid`（模型该分块） |
-| **单次补丁总量** | 2 MB | 所有 hunk 的 added 字节和 | `invalid` |
-| **工作区总增量** | 不限定 | —— | **不做**（需要持续记账，见下） |
-| **命令执行时间** | 120 s | 工具 `timeoutMs` | `transient` |
-| **命令输出** | 20 KB stdout / 8 KB stderr | 边读边截断 | 标记 truncated |
-| **并发命令数** | 每 agent 1 | 令牌桶 | 排队 |
-
-**〔工作区总增量为什么不做〕** 要持续记账（每次写都累加），
-而记账本身会被沙箱内直接写绕过（agent 可以用 `run_command` 写）。
-**做不完整还不如不做** —— 磁盘满了可以用工作区 `status()` 报出来，由人处理。
-
-### 6.5.3 审计链完整性
-
-**问题**：`violations.ndjson` / `approvals.ndjson` 被 agent 改掉。
-（`run_command` 能写工作区，但**这两个文件在 `~/.jlc/` 下，不在工作区** ——
-沙箱会拒绝。**但 Node 侧的 `apply_patch` 呢？**）
-
-**设计：审计文件不在 agent 可写范围内。**
-
-```text
-~/.jlc/violations.ndjson      ← agent 的工作区里没有这个路径
-~/.jlc/approvals.ndjson       ← 同上
-```
-
-**已有保障**：`resolveInWorkspace` 只允许工作区内相对路径，
-`~/.jlc` 不在任何工作区里（工作区是用户注册的项目目录）。
-
-**〔要不要做链式哈希（每个条目带前一条的 hash）〕**
-**不做。** 理由：
-
-> 链式哈希防的是"**外部**攻击者改日志"。
-> 但这里 agent 是**我们的子进程**，它改不了（沙箱 + 路径校验）。
-> 而能改 `~/.jlc` 的人是**用户自己** —— 用户改自己的日志，链式哈希也挡不住
-> （他可以直接重算整条链）。
->
-> **链式哈希在这个威胁模型下没有收益。**
-
-### 6.5.4 沙箱内的"直接写"与 Node 侧的"校验"是两套
-
-**真问题**：`apply_patch` 走 Node 侧的 `resolveInWorkspace`（进程内校验，**弱**），
-`run_command` 走沙箱（OS 级，**强**）。
-
-```text
-apply_patch  →  Node 进程内校验 + 直接 writeFile
-                 ↑ 如果 Node 侧有 bug，就绕过了一切
-
-run_command  →  jlc-sandbox.exe
-                 ↑ 沙箱兜底
-```
-
-**设计：`apply_patch` 也要能走沙箱吗？**
-
-**不做。** 理由：
-
-| 为什么不做 | 说明 |
-|---|---|
-| 补丁需要原子性 | 沙箱是一次进程调用，把补丁应用放到沙箱里要传整个补丁 + 读回结果，两阶段原子性会破 |
-| 补丁的定位/应用是纯函数 | `applyHunks` 已在 Node 侧，移到沙箱等于重写 |
-| 风险已被别的层挡住 | `resolveInWorkspace` + `denyWrite` + `writeScope` 三层 |
-
-**但要做一件事**：`apply_patch` 的路径校验**必须和沙箱用同一套规则**
-（同一个 `denyWrite` 判定函数），否则会出现"沙箱挡住但 apply_patch 放行"的裂缝。
-
-**〔这是本节最重要的一条〕**
-
-```text
-共享一个纯函数：checkWriteAllowed(relPath, policy) → allow | deny(reason)
-  · apply_patch 调用它（Node 侧）
-  · run_command 不需要（沙箱用 ACL 兜底），但 policy.json 由它生成
-```
-
----
-
-## 7. 违规上报（S2）
-
-### 7.1 什么算违规
-
-| 事件 | 来源 | 记什么 |
-|---|---|---|
-| 沙箱拒绝（退出码 126） | `run_command` | argv、被拒的操作类型 |
-| 路径越界（`resolveInWorkspace` 抛 forbidden） | 所有工具 | 请求的路径、工具名 |
-| denyWrite 命中 | 权限判定 | 路径、规则 |
-| 工具不在白名单 | 权限判定 | 工具名 |
-| 命令不在白名单 | 权限判定 | argv[0] |
-| 审批被拒 / 超时 / 不可用 | 审批 | 请求内容、结局 |
-
-### 7.2 存储
-
-```text
-~/.jlc/violations.ndjson
-{ "seq": 3, "ts": "...", "agentId": "a-code", "conversationId": "c1",
-  "kind": "sandbox-denied" | "path-escape" | "deny-write" | "tool-denied"
-        | "command-denied" | "approval-denied",
-  "detail": { "argv": [...], "path": "...", "rule": ".git/**" } }
-```
-
-**〔为什么要记成功之外的失败〕** 文档 §8.2：
-「出站过滤 —— 被拦下的内容与原因（**被拦的也要记**）」。
-没有这条，就无法回答"它试过什么"。
-
-### 7.3 违规要不要影响记忆/信任
-
-**不做自动降级。** 理由：违规可能是模型误用（比如猜错路径），
-不必然是恶意。**自动降级会让一次误判永久影响 agent。**
-
-**但要把违规计数暴露给人**：`jlc agent status` 里显示。
-
----
-
-## 8. 沙箱：完整设计
-
-> **本节是 v1.1 重写。** v1.0 时我以为"545 行够了"，那是错的。
-> 实测对照后：codex Windows 沙箱 **11,937 行 / 35 文件**，
-> easyCode **21,677 行 / 73 文件**，我们 **545 行 / 1 文件**。
-
-### 8.0 ★ 先把规模说清楚（实测数据）
-
-| 实现 | Windows | Linux | 抽象层 |
-|---|---|---|---|
-| codex | **11,937 行 / 35 文件** | 7,046 行 / 13 文件 | 6,898 行 / 16 文件 |
-| easyCode | **21,677 行 / 73 文件** | 8,534 行 / 20 文件 | — |
-| **jl（现在）** | **545 行 / 1 文件** | 无 | 无 |
-
-#### codex 那 11,937 行里，核心只有 1,312 行
-
-| 文件 | 行数 | 是不是"沙箱核心" |
-|---|---|---|
-| `token.rs` | 510 | ✅ 创建受限令牌 |
-| `acl.rs` | 802 | ✅ ACL 授权/拒权 |
-| `setup.rs` | **2,181** | ❌ 一次性环境搭建（含提权 helper、沙箱账号、防火墙） |
-| `spawn_prep.rs` | 719 | ❌ 启动前准备（capability SID 组装） |
-| `helper_materialization.rs` | 566 | ❌ 把 helper exe 物化进沙箱 |
-| `resolved_permissions.rs` | 489 | ❌ 权限档解析 |
-| `wfp.rs` | 422 | ❌ 网络过滤（WFP） |
-| `identity.rs` | 406 | ❌ 就绪检查 |
-| `deny_read_resolver.rs` | 384 | ❌ 禁止读路径解析 |
-| `allow.rs` | 380 | ❌ 允许路径计算 |
-| `audit.rs` | 366 | ❌ 违规上报 |
-| `process.rs` | 356 | ❌ 进程管理 |
-| `setup_error.rs` | ~330 | ❌ 32 种错误码分类 |
-| 其余 22 个文件 | ~4,800 | ❌ logging / wrapper / stdio_bridge / dpapi / desktop / hide_users / cap / env / path_normalization / ssh_config_dependencies … |
-
-> **结论：1,312 行是"沙箱"，其余 10,625 行是"让沙箱成为产品"。**
-> 我们的 545 行大约相当于那 1,312 行的 **40%** —— 而且缺的全部是产品化部分。
-
-### 8.1 ★ 架构：四层 seam（照 DSH）
-
-**DSH 把沙箱拆成四个独立 npm 包 + 三层 seam**，这是本文采纳的架构：
-
-```text
-ctx.sandbox            提供方 provider  —— 决定用哪个平台 runner
-  └─ dsh-sandbox-local    bwrap / Landlock / Seatbelt
-
-ctx.sandboxPolicy      策略 —— mode + workspaceRoot
-  └─ dsh-sandbox-policy
-
-ctx.sandbox.confine(argv) → 受限 argv     ★ 只包装，不执行
-
-执行器                  dsh-bash-sandbox / dsh-pwsh-sandbox
-  └─ 继承 dsh-bash-local 的进程机制
-```
-
-#### ★★ `confine()` 只返回新 argv，不执行
-
-```text
-命令 → confine(['bash','-c',cmd]) → 受限 argv → 由进程层 spawn
-```
-
-**DSH 原文**：
-
-> 本执行器是 `ctx.shell` seam 的沙箱 Service Provider：它**继承 `dsh-bash-local`
-> 的进程机制**，通过 `ctx.sandbox.confine()` 等待每条命令的精确
-> `['bash','-c',command]` argv 完成限制准备，**再直接 spawn 返回的 argv**。
-
-| 好处 | 说明 |
-|---|---|
-| **职责单一** | 沙箱不碰进程管理、stdio、超时、信号 |
-| **可替换** | 换 runner（bwrap→受限令牌）不影响执行器 |
-| **可测试** | `confine` 近似纯函数：argv 进，argv 出 |
-| **失败关闭容易实现** | 没有 runner 就直接不返回 argv |
-
-#### 我们的对应映射
-
-| DSH | jl |
-|---|---|
-| `ctx.sandbox` provider | `SandboxProvider` 接口 |
-| `dsh-sandbox-local` | `WindowsRestrictedTokenProvider`（现有 `jlc-sandbox.exe`） |
-| `ctx.sandboxPolicy` | `SandboxPolicy`（来自 §1.3 的 `WorkspacePolicy`） |
-| `confine(argv)` | `confine(argv, policy): ConfinedCommand` |
-| `dsh-bash-sandbox` | `run_command` 工具 |
-| `dsh-bash-local` | 我们的进程层（`spawn` + 超时 + 输出截断） |
-
-### 8.2 ★ 三种模式（比 `write_scope` 更清楚）
+### 6.1 三种模式
 
 | 模式 | 文件影响 | 网络 |
 |---|---|---|
-| **`read-only`（默认）** | 任何位置都不可写；仅允许 `\\.\nul`（对应 `/dev/null`） | 由 §6 策略 |
-| **`workspace-write`** | 只能写工作区根 + **私有临时目录** | 由 §6 策略 |
-| **`danger-full-access`** | 不作限制；**不咨询 provider** | 不受限 |
+| **`read-only`（默认）** | 任何位置不可写；仅允许 `\\.\nul` | 按 §12.2 |
+| **`workspace-write`** | 工作区根 + 私有临时目录 | 按 §12.2 |
+| **`danger-full-access`** | 不限制；**不咨询 provider** | 不受限 |
 
-**〔为什么默认 `read-only` 而不是 `workspace-write`〕**
+**〔为什么默认 `read-only`〕**
 
-v1.0 的默认是 `workspace`。改成 `read-only` 的理由：
+> 大多数命令只是读（`git status`、`ls`、`cat`、`grep`、`npm ls`）。
+> 默认给写权限，等于让只读命令也带着写能力 —— 没有收益，只有风险。
 
-> **大多数命令只是读**（`git status`、`ls`、`cat`、`grep`、`npm ls`）。
-> 默认给写权限，等于让"只读命令"也带着写能力 —— 没有任何收益，只有风险。
->
-> 需要写时显式升到 `workspace-write`，**那是一次决定**。
+**DSH 的默认值也是 `read-only`**，且原文说：
+
+> 故障安全默认值是 `read-only`，需要 agent 可写入工作区的部署**必须显式选择** `workspace-write`。
 
 **〔`danger-full-access` 为什么"不咨询 provider"〕**
-DSH 原文：它是**显式无约束模式，不是更宽的沙箱 profile**。
+DSH：它是**显式无约束模式，不是更宽的沙箱 profile**。
 咨询 provider 会让"没有 runner"变成"不能全开"——语义颠倒。
 
-### 8.3 ★★ 拒绝怎么被识别（DSH 承认的坑，我们必须正面解决）
+### 6.2 `confine()` 契约
 
-#### DSH 的诚实承认
+```ts
+interface ConfinedCommand {
+  program: string;
+  args: string[];
+  cwd: string;
+  /** 沙箱需要的策略文件路径（Windows 后端用）。 */
+  policyPath: string;
+  /** 环境变量（已按 §12.1 裁剪）。 */
+  env: Record<string, string>;
+  /** 承诺的强制执行完整度。 */
+  enforcement: 'full' | 'partial';
+  /** 后端标识（进违规事件）。 */
+  backend: SandboxBackend;
+}
 
-> **拒绝从失败命令的 stderr 推断** —— 后端特征使该推断可跨平台使用，
-> 但**包含相同特征的应用错误可能被分类为拒绝**，也可能**遗漏未出现在保留尾部中的拒绝**。
-
-**这是真空洞**：如果靠"看 stderr 有没有 Access denied"来判断，
-那应用自己打印 `Access denied` 就会被误判成沙箱拒绝。
-
-#### 我们的设计：**不用 stderr 猜，用退出码 + 显式标记**
-
-现有 `jlc-sandbox.exe` 已经这么做了：
-
-```text
-0    命令成功
-n    命令自己的退出码
-125  沙箱自身失败（SandboxFailed）
-126  被沙箱拒绝（SandboxDenied）   ← 这是"真拦截"的信号
+interface SandboxProvider {
+  readonly backend: SandboxBackend;
+  /** 可用性探测（仲裁多 runner 链）。 */
+  probe(): Promise<boolean>;
+  /**
+   * 只包装，不执行。
+   * 无法强制 → 抛 SandboxUnavailableError（绝不静默无限制）。
+   */
+  confine(argv: string[], policy: SandboxPolicy, opts: ConfineOptions): Promise<ConfinedCommand>;
+}
 ```
 
-**但 126 还不够细**，因为"被拒"可能是：
+**〔关键〕`confine` 不执行。** 执行属于第 1 层（`spawn`）。
+这样换后端不动执行器。
 
-| 情况 | 应该映射成 |
+### 6.3 ★ 强制执行完整度
+
+```ts
+type Enforcement = 'full' | 'partial';
+```
+
+| 后端 | 完整度 | 理由 |
+|---|---|---|
+| Windows ACL（受限令牌） | **`partial`** | 硬链接是文件对象别名；AppContainer ACL 过的文件不可读 |
+| Windows（专用账号 + Low） | `partial` | 同上 |
+| macOS Seatbelt | `full` | 内核 profile |
+| Linux bwrap | `full` | mount namespace |
+| Linux Landlock（旧 ABI） | `partial` | 旧内核只管辖子集 |
+| 进程内 fs 围栏 | **`partial`** | 不是内核边界，有 TOCTOU 窗口 |
+
+**〔为什么要这个字段〕** DSH：
+
+> 需要绝对边界的消费方**可以拒绝或向上暴露**它们。
+
+**我们的策略**：`sandboxPreference: 'require'` 时，`partial` 视为不可用 → `SANDBOX_UNAVAILABLE`。
+
+### 6.4 多后端选择
+
+```ts
+function selectBackend(
+  platform: NodeJS.Platform,
+  pref: 'auto' | 'require' | 'forbid',
+  installed: { elevatedAccounts: boolean; wfpAvailable: boolean },
+): SandboxBackend | null
+```
+
+选择顺序（Windows）：
+
+```text
+1. 专用账号已装 && pref !== 'forbid'  → WindowsElevatedAccount
+2. pref !== 'forbid'                  → WindowsRestrictedToken
+3. pref === 'forbid'                  → null（不沙箱，但必须显式授权）
+4. 无可用后端 && pref === 'require'   → 抛 SANDBOX_UNAVAILABLE
+```
+
+**〔`forbid` 的危险性〕** 它等于"我知道我在裸跑"。
+必须**显式写进配置**，且启动时打警告。
+
+### 6.5 ★ 失败关闭
+
+```ts
+class SandboxUnavailableError extends Error {
+  readonly backendAttempts: Array<{ backend: SandboxBackend; reason: string }>;
+}
+```
+
+**三处必须 fail-closed：**
+
+| 位置 | 行为 |
 |---|---|
-| 沙箱无法创建令牌 | `SANDBOX_UNAVAILABLE`（**不是命令失败**） |
-| 命令被 ACL 拒绝 | `SANDBOX_DENIED` |
-| 命令自己失败 | `COMMAND_FAILED`（带退出码） |
+| `confine` 无法强制 | 抛 `SANDBOX_UNAVAILABLE` |
+| 启动后后端失败 | 结构化 runner 失败签名（**与命令失败区分**） |
+| 审批不可用 | 拒绝（§10.3） |
 
-#### ★ 三路信号，取优先级
+---
 
-```text
-① 沙箱进程退出码（最强，先看）
-     125 → SANDBOX_UNAVAILABLE
-     126 → SANDBOX_DENIED
-② 受限令牌创建失败（沙箱内部，写 stderr 的特定前缀）
-     "jlc-sandbox: " 开头 → 沙箱问题，不是命令问题
-③ 命令的退出码（前两者都不成立时才是命令失败）
-```
 
-**〔为什么这样就不会误判〕** 因为沙箱的失败走**独立退出码**，
-命令的正常失败走**命令自己的退出码**。两者不在同一个信号上竞争。
+---
 
-**〔stderr 只用于"沙箱失败的原因"，不用于"判定是否被拒"〕**
+## 6.6 ★ 与「write_scope 最高 workspace」的关系（必须讲清）
 
-这与 DSH 的做法不同，**是我们改进的地方** —— DSH 没有独立退出码通道
-（它靠 bwrap/Landlock 的 stderr 方言），我们有自己的沙箱进程，可以给干净信号。
+**这是 v1.3 引入 `danger-full-access` 后必然产生的冲突，必须正面解释。**
 
-### 8.4 ★★ 拒绝后给模型的提示（照 DSH 的精确文案）
+### 6.6.1 旧决策的原文
 
-DSH 的三条标记（原文）：
+`docs/agent-collaboration-design.md §7.2`：
 
 ```text
-[sandbox: file access denied under <mode> mode]
+| write_scope | none / workspace / fs | 能改多大范围 |
 
-[sandbox: escalation available — retry this exact command once with
- sandbox_permissions (the narrowest wider mode that suffices) + justification;
- the approval prompt asks the user]
+| 被禁止的组合 |
+| write_scope: fs + approval: auto     | Agent 能改系统文件、配置、其他项目，且无人把关 |
+| write_scope: fs + 任何 approval      | 建议整体禁止 write_scope: fs——它自己判断不了
+                                        "这个文件该不该动"，而写系统文件出错不可逆 |
 
-[sandbox: the sandbox runner itself failed under <mode> mode —
- the command did not run; this is a sandbox problem, not a command failure]
+> write_scope 的最高值是 workspace，没有 fs。
 ```
 
-**三条各自的作用：**
+**注意：表格里写了 `fs`，但紧接着的文字说"没有 `fs`"。**
+这是旧文档的一处内部不一致 —— **表格列举了取值，正文否决了其中一个**。
+应以**正文为准**：`fs` 不在允许集合里。
 
-| 标记 | 作用 |
+### 6.6.2 两个不同的东西
+
+| | `write_scope`（旧） | `SandboxMode`（v1.3） |
+|---|---|---|
+| 语义 | **常驻权限范围** | **逐参调用的执行模式** |
+| 谁设定 | 拥有者写在配置里 | 调用方按次指定 |
+| 生命周期 | 长期（直到配置改） | 单次调用 |
+| 是否需要审批 | 不需要（是既定范围） | **更宽时需要审批** |
+| 上限 | **`workspace`** | 无上限（这是问题所在） |
+
+**问题清楚了**：`danger-full-access` 如果被当成"常驻范围"，就等价于旧的
+`write_scope: fs` —— **正是被否决的那个**。
+
+### 6.6.3 我们的约束（v1.3 明确写死）
+
+```text
+① 常驻权限范围（AgentPermission.access / WorkspacePolicy.defaultAccess）
+   只有 read-only / read-write 两值。
+   read-write 的语义严格等于旧文档的 write_scope: workspace。
+   ★ 没有"常驻 full access"这一档。
+
+② danger-full-access 只作为逐次升权目标存在：
+   · 必须由模型显式请求（sandbox_permissions + justification）
+   · 必须经过 user 审批（§10.4：auto-review 不得批准）
+   · 只作用于该次调用，不改变 agent 的常驻权限
+   · 同一条命令在一个 turn 内只能升权一次（§10.2）
+   · 每次使用都进 approvals.ndjson（§10.5）
+
+③ 配置层面禁止「默认 danger-full-access」：
+   WorkspacePolicy.defaultAccess 与 AgentPermission.access 的类型
+   里根本没有这个值 —— 从类型上不可能配出来。
+```
+
+**〔为什么这样就不冲突〕**
+
+旧决策否决的是 **"让 agent 长期拥有 fs 写权限，且无人把关"**。
+v1.3 允许的是 **"一次具体的、有人批准的、可审计的越界"**。
+
+| | 旧的 `write_scope: fs` | v1.3 的 `danger-full-access` |
+|---|---|---|
+| 长期有效 | 是 | **否**（单次） |
+| 无人把关 | 是（`approval: auto` 时） | **否**（必须 user 审批） |
+| 出现在配置里 | 是 | **否**（类型不允许） |
+| 有审计记录 | 不一定 | **是**（每次进 approvals.ndjson） |
+| 模型可自行进入 | 是 | **否**（须先被拒，再请求） |
+
+### 6.6.4 一个诚实的保留
+
+**`danger-full-access` 仍然是"无沙箱运行"**，也就是说：
+
+```text
+一旦批准，这一次调用就真的没有任何 OS 级隔离。
+```
+
+**这不是"更宽的沙箱"，是"没有沙箱"**（DSH 原文也是这么说的：
+"它是显式无约束模式，不是更宽的沙箱 profile"）。
+
+**所以我们的额外要求：**
+
+```text
+① 每次使用都要在 UI 上明确标注"本次调用无沙箱"
+② 进审计，且 violations.ndjson 里单独记一条 kind:'full-access-granted'
+③ 会话结束时汇总："本次会话有 N 次调用在无沙箱下运行"
+```
+
+**〔为什么不干脆不做这个模式〕**
+
+| 不做 | 做（带约束） |
 |---|---|
-| 第一条 | 告诉模型"被拒了"（不是命令本身错） |
-| 第二条 | 告诉模型**怎么恢复**：用最窄的充分宽模式重试**同一条命令一次** |
-| 第三条 | 区分"沙箱坏了"与"命令失败"——**重试命令没有意义** |
+| 模型遇到"确实需要全盘操作"时**只能失败** | 有受控的逃生通道 |
+| 用户会倾向于把 `defaultAccess` 改成 read-write 并放宽 denyWrite | 保持默认最严 |
+| DSH/codex 都有这个模式 | 对齐 |
 
-**〔第二条的"一次"很重要〕** 限制一次，防止模型反复升权试探。
+**结论：保留，但用三重约束（类型层 + 审批层 + 审计层）把它关在笼子里。**
 
-#### 我们的文案（中文为主，保留英文标记便于解析）
+---
 
-```text
-[sandbox: 在 <mode> 模式下该文件操作被拒]
+---
 
-[sandbox: 可以升权重试 — 用最窄的充分宽模式（workspace-write）
- 加上 justification 重试这条命令一次；审批会询问用户]
+## 7. 后端实现
 
-[sandbox: 沙箱自身在 <mode> 模式下失败 — 命令没有运行；
- 这是沙箱问题，不是命令失败]
-```
+### 7.1 Windows：受限令牌（`unelevated`）
 
-**〔为什么保留英文前缀 `[sandbox: …]`〕** 它可被机器解析（用于分类与统计），
-中文部分给人读。**DSH 也是这个结构。**
+**这是现有 545 行实现的路径，v1.3 补 D1/D2/D3。**
 
-### 8.5 ★ 升权流程
+#### 完整七步（v1.3 修正版）
 
 ```text
-模型调用 run_command，带：
-  argv: ['npm', 'install']
-  sandbox_permissions?: 'workspace-write' | 'danger-full-access'
-  justification?: '需要用 npm 装依赖'
+① OpenProcessToken(当前进程) → base
+② 扫 TokenGroups 找 SE_GROUP_LOGON_ID → logonSid
+③ workspaceSid = "S-1-4-" + sha256(规范路径) 前两个 u32 %(2^30-1)+1
+   tempSid      = "S-1-4-" + sha256(临时目录路径) 前两个 u32 %(2^30-1)+1
+④ CreateRestrictedToken(
+       flags = DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+       restrictingSids = [logonSid, Everyone, workspaceSid, tempSid]
+   )                                         ← D3：双 SID
+⑤ 每次授权在一次 SetNamedSecurityInfoW 里同时写：
+       ① workspaceSid / tempSid 的 ALLOW ACE
+       ② ★ world SID 的 DENY FILE_DELETE_CHILD      ← D1
+       ③ ★ 该目录标记为 Low 完整性                    ← D2
+⑥ 工作区内 denyWrite 子目录：workspaceSid 的 DENY WRITE
+⑦ CreateProcessAsUserW(
+       受限令牌,
+       lpDesktop = "winsta0\\default",
+       bInheritHandles = TRUE（只继承 std 三句柄）,
+       并 AssignProcessToJobObject
+   )
 ```
 
-**规则：**
+#### ★ D1：父目录删除拒绝（为什么必须）
 
-| 条件 | 结果 |
+```text
+问题：Windows 的删除检查可以只看父目录的 FILE_DELETE_CHILD
+      → 这个检查**不需要 restricting SID 副署**
+      → 即使令牌受限，也能删掉父目录允许删的文件
+      → 甚至能删另一个授权根目录里的文件（那里 Low 标签恰好能过）
+```
+
+**修法**：
+
+```text
+每次授权 → 向 world SID（Everyone）DENY FILE_DELETE_CHILD
+后果    → 该目录内的删除只能通过 workspaceSid 的 ACE 授权
+```
+
+**这条 deny 是预期设计的一部分，不是异常** —— 诊断技能明确说：
+"Everyone 的 `DeleteSubdirectoriesAndFiles` deny 是**预期的，不是冲突**"。
+
+#### ★ D2：Low 完整性标签
+
+```text
+令牌降级：SetTokenInformation(TokenIntegrityLevel, Low)
+目录标记：授权时把目录 SACL 的完整性标签设为 Low
+```
+
+**为什么这比 ACL 更强**：
+
+> 内核的**强制完整性检查**会拒绝对任何未标记为 Low 的对象进行写类访问。
+
+**这是第二道内核防线** —— 即使 ACL 配置错了，Low 令牌也写不了未标 Low 的东西。
+
+#### ★ D3：双 SID（workspace + temp）
+
+| SID | 派生 | 授权方式 | 生命周期 |
+|---|---|---|---|
+| `workspaceSid` | 规范工作区路径 sha256 | **常驻** | 每机器每工作区一次 |
+| `tempSid` | 临时目录路径 sha256 | **可回收** | 每会话随机 |
+
+**为什么分开**：
+
+> 各会话共享预期的工作区权限，却**不会继承彼此的临时目录权限**。
+
+**+ 一条精妙的性质**：
+
+> 写入 SID 有意留在 read-only 列表之外：先前 workspace-write 时期留下的
+> **常驻授权 ACE 仍然失效**，因为 write-restricted 的 pass-2 检查
+> **只授予 restricting 列表所携带的内容**。
+
+→ 切回 `read-only` **不需要撤销常驻 ACE**，只要令牌不带那个 SID 就无效。
+
+#### ★ 保活组（否则子进程活不过初始化）
+
+```text
+restrictingSids 必须始终包含 [logonSid, Everyone]
+```
+
+**缺失后果（DSH 实测的精确崩溃码）：**
+
+| 缺什么 | 现象 |
 |---|---|
-| 未指定 `sandbox_permissions` | 用策略默认（`read-only`） |
-| 指定了，但**更窄或相同** | 忽略（不需要升权） |
-| 指定了**更宽**，且有 `justification` | 走审批 |
-| 指定了更宽，**没有 justification** | `invalid`（模型必须说明理由） |
-| 升权被拒 | 命令不执行，返回 `SANDBOX_DENIED` + 第二次标记 |
-| **同一条命令已升权过一次** | 第二次请求 → `forbidden`（防试探） |
+| logonSid | 早期 DLL 初始化失败 `0xC0000142`；外部 exe 全无法执行 |
+| Everyone | CNG（加密 API）让 pwsh 崩溃 `0xE0434352` |
 
-**〔为什么 justification 是必填〕** 审批时要给人看"它为什么要升权"。
-没有理由的升权请求，人无法判断。
+**〔这是 s1-measurements.md 里"外部 exe 无法执行"的真因〕**
+当时的解释是"执行权限被剥夺"，实际是 **logonSid 缺失导致 DLL 初始化崩溃**。
 
-### 8.6 ★ 三条不变式（照 DSH）
+#### 授权缓存（性能，§2.2）
 
 ```text
-1. 失败关闭
-   没有可用 runner / 无法创建受限令牌 → SANDBOX_UNAVAILABLE，
-   绝不静默无隔离运行。
-
-2. seam 只报告拒绝，从不授予权限
-   沙箱不决定"能不能"，只决定"包不包得住"。
-   批准流程在工具层（§4），不在沙箱。
-
-3. 只约束文件影响
-   模式词汇（read-only / workspace-write）只声称文件影响。
-   网络（§6）与进程可见性（§8.7）**另行声明**，不混进同一句话。
+marker 文件：~/.jlc/.sandbox/workspace-acl/<sha256(路径)>.json
+内容：{ sid, deniedParentDelete: true, lowLabel: true, appliedAt, dirMtime }
+命中条件：sid 一致 + 目录 mtime 未变
 ```
 
-**第三条是我们 v1.0 犯的错** —— 我们写"沙箱"时隐含了"网络也被管"，
-但实际没有。**必须分开说。**
+**mtime 用于检测"目录被重建"**（例如 `git clean` 删了再建）。
 
-### 8.7 进程约束：Job Object（我们完全没有）
+### 7.2 Windows：专用账号（`elevated`）
 
-**问题**：
+**v1.2 引入。比受限令牌强一档。**
+
+#### 创建的东西
+
+```text
+组     JlcSandboxUsers
+账号   JlcSandboxOffline   ← 禁网
+       JlcSandboxOnline    ← 允许联网
+密码   DPAPI 加密 → ~/.jlc/.sandbox-secrets/sandbox_users.json
+marker ~/.jlc/.sandbox/setup_marker.json（version）
+helper ~/.jlc/.sandbox-bin/jlc-sandbox-<ver>.exe（物化）
+规则   4 条 jlc_sandbox_offline_block_*（WFP 或防火墙）
+日志   ~/.jlc/.sandbox/sandbox.YYYY-MM-DD.log
+```
+
+#### 执行流程
+
+```text
+① LogonUserW(username, password, LOGON32_LOGON_INTERACTIVE) → logonToken
+② CreateRestrictedToken(logonToken, WRITE_RESTRICTED, restricting=[logonSid, Everyone, wsSid, tempSid])
+③ 降级 Low
+④ CreateProcessAsUserW + Job Object
+```
+
+**比 `unelevated` 强在哪**：
+
+| | unelevated | elevated |
+|---|---|---|
+| 令牌里的用户 SID | 是 **NJHTR** | 是 **JlcSandboxOffline** |
+| 你的私有目录（只有你有 ACL） | 受限令牌仍带你的 SID → **可能进得去** | **天生进不去** |
+
+#### 提权 helper 的三条安全要求
+
+| 要求 | 为什么 |
+|---|---|
+| **只认 payload 文件，不认命令行参数** | 否则它就是个"任意提权执行器" |
+| **payload 带一次性 token**（主进程生成，helper 校验） | 防别的程序构造 payload 触发 |
+| **helper 校验自身所在目录** | 防被复制到别处当提权跳板 |
+
+#### 隐藏账号
+
+```text
+调 NetUserSetInfo / 注册表 SAM 相关设置
+使账号不出现在 Windows 登录页
+```
+
+**codex 有 `hide_users.rs` 168 行做这个。我们照做。**
+
+**为什么必须**：否则用户打开登录界面会看到 `JlcSandboxOffline` —— 非常吓人。
+
+### 7.3 macOS：Seatbelt
+
+```text
+sandbox_init(profile, flags)
+SBPL 文本 profile：
+  (version 1)
+  (deny default)
+  (allow file-read*)
+  (allow file-write* (subpath "<workspace>") (subpath "<temp>"))
+  (deny file-write* (subpath "<workspace>/.git") ...)
+  (deny network*)   ← 按 §12.2
+```
+
+**codex 的 `seatbelt.rs` 717 行**（含测试 53KB）。
+**完整度：`full`**（内核 профиль）。
+
+**我们不在 macOS 上测** —— 列为 §16 例外 E6。
+
+### 7.4 Linux：bwrap 与 Landlock
+
+| 后端 | 机制 | 完整度 | 前提 |
+|---|---|---|---|
+| **bwrap** | mount namespace | `full` | 需要 setuid 或 user namespace |
+| **Landlock** | LSM | `full`（新 ABI）/ `partial`（旧 ABI） | 内核 ≥ 5.13 |
+
+**codex 的 `linux-sandbox` 7,033 行**，其中 `bwrap.rs` 107KB（含大量兼容处理）。
+
+**同样列为 §16 例外 E6（不在 Linux 测）。**
+
+### 7.5 ★ 进程内文件围栏（`FileFence`）
+
+**这是 v1.3 新增，解决我们 §6.5.4 的裂缝。**
+
+#### 问题
+
+```text
+apply_patch   →  Node 进程内校验 + 直接 writeFile
+run_command   →  沙箱（强）
+                ↑ 两者规则可能漂移
+```
+
+#### codex 的做法
+
+连文件操作都过 `SandboxManager`（§1.1）。
+
+#### DSH 的做法（我们采纳，更轻）
+
+> 围栏是在**可信代码中检查模型控制路径的策略，而非内核边界**。
+
+```ts
+interface FileFence {
+  check(target: string, policy: SandboxPolicy): FenceResult;
+}
+
+type FenceResult =
+  | { kind: 'allow'; normalized: string }
+  | { kind: 'deny'; reason: FenceDenyReason; rule?: string }
+  | { kind: 'escalate'; current: SandboxMode };
+```
+
+**实现要点（照 DSH）：**
+
+| 要点 | 说明 |
+|---|---|
+| **写入前立即重新规范化** | "被变更的正是这个新目标，因此工具解析后被替换的符号链接祖先也会被发现" |
+| **词法快路径 + 身份兜底** | 先比字符串前缀，再比 `realpath` |
+| **与 `writableRoots` 同一函数** | fs 围栏与 shell runner 不会漂移 |
+| **结构化错误，不是 stderr** | "进程内围栏准确知道自己拒绝了什么" |
+
+**TOCTOU：接受，并写明**
+
+> 解析到系统调用之间残留的 TOCTOU 通过写入前立即重新规范化来缩小，
+> 并为该威胁模型所接受；内核严密边界需要 `openat2` 一类原语。
+
+**我们的补充**：对**删除操作**额外用父目录 `FILE_DELETE_CHILD` 语义检查（对应 D1）。
+
+#### ★ 一条硬要求
+
+```text
+FileFence 与沙箱必须共享同一个 writableRoots() 与同一个 denyWrite 判定函数。
+否则会出现"沙箱挡住但 apply_patch 放行"的裂缝。
+```
+
+**破坏验证 D10 专门测这条。**
+
+---
+
+## 8. 其他约束
+
+### 8.1 Job Object（进程约束）
+
+```text
+CreateJobObject(NULL, NULL)
+SetInformationJobObject(JobObjectExtendedLimitInformation, ...)
+  JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+  JOB_OBJECT_LIMIT_ACTIVE_PROCESS      = 32
+  JOB_OBJECT_LIMIT_PROCESS_MEMORY      = 2 GB
+  JOB_OBJECT_LIMIT_JOB_MEMORY          = 4 GB
+AssignProcessToJobObject(job, 子进程)
+```
+
+**解决什么**：
 
 ```text
 agent 跑 `node server.js &`
@@ -946,121 +1355,643 @@ agent 跑 `node server.js &`
   → server.js 还在跑，继承了受限令牌但**不再受管控**
 ```
 
-**设计**：
+**KILL_ON_JOB_CLOSE** 保证沙箱退出时杀掉整棵进程树。
 
-```text
-CreateJobObject(NULL, NULL)
-SetInformationJobObject(JobObjectExtendedLimitInformation,
-  JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK?)
-AssignProcessToJobObject(job, 子进程)
+### 8.2 网络：WFP（Windows）/ profile（macOS）/ namespace（Linux）
+
+**三档策略**：
+
+```ts
+type NetworkPolicy =
+  | { kind: 'deny' }
+  | { kind: 'allow-hosts'; hosts: string[] }
+  | { kind: 'allow-all' };
 ```
 
-| 限制项 | 值 |
+**默认 `deny`。**
+
+**Windows WFP 实现要点（照 codex `wfp.rs`）：**
+
+```text
+FwpmEngineOpen0(NULL, RPC_C_AUTHN_WINNT, NULL, NULL, &engine)
+FwpmSubLayerAdd0(...)
+FwpmFilterAdd0(...)   BLOCK 条件 = 沙箱 SID，动作 = FWP_ACTION_BLOCK
+用 WFP 的 persistent 模式
+```
+
+**〔为什么 persistent〕** 进程内规则在沙箱退出后消失 →
+子进程（若逃逸）会获得网络。persistent 规则在进程退出后仍生效。
+
+**`allow-hosts` 的真实风险（如实标注）：**
+
+| 风险 | 说明 |
 |---|---|
-| `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` | 沙箱退出时杀掉整棵进程树 |
-| `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` | 最多 32 个进程 |
-| `JOB_OBJECT_LIMIT_PROCESS_MEMORY` | 单进程 2 GB |
-| `JOB_OBJECT_LIMIT_JOB_MEMORY` | 整树 4 GB |
+| DNS 解析位置 | 按域名允许必须先解析；在哪解析？ |
+| IP 漂移 | CDN 域名多 IP 且会变，静态白名单会失效 |
+| WFP 提权 | `install_wfp_filters_for_account` 的命名暗示需要管理员，**未核实** |
 
-**〔为什么要限进程数〕** 否则 fork bomb 一个命令就能拖死机器。
+**→ v1.3 只实现 `deny` 与 `allow-all`。`allow-hosts` 列入 §16 例外 E2。**
 
-**〔为什么要限内存〕** 一个 `npm` 编译可能吃几 GB；不限会 OOM 整机。
+**easyCode 的 MXC 教训（可借鉴的反例）**：
 
-### 8.8 网络过滤：WFP（我们完全没有）
+> MXC 无法在 `allow_local_binding=false` 时强制受管网络：
+> **本机回环访问是双向的**。
 
-**codex 的实现**：`wfp.rs` 422 行 + `wfp_setup.rs` 211 行，
-用 `FwpmEngineOpen0` / `FwpmFilterAdd` 给沙箱身份装阻断过滤器。
+→ 即使做了网络过滤，**本机回环**是特殊问题：限制出站回环会同时影响入站。
 
-**我们的两档**（§6.3 已说明为什么不做 `allow-hosts`）：
+### 8.3 临时目录
 
-```text
-deny       装一条 BLOCK 全出站过滤器
-allow-all  不装过滤器
-```
+**问题**：`npm` / `tsc` / `git` 会写临时文件。不放开 → 命令全失败。
 
-**实现要点（照 codex）**：
+**设计：私有临时目录，不是系统 `%TEMP%`**
 
 ```text
-① FwpmEngineOpen0(NULL, RPC_C_AUTHN_WINNT, NULL, NULL, &engine)
-② FwpmSubLayerAdd0(...)  建子层
-③ FwpmFilterAdd0(...)    BLOCK 规则：条件 = 沙箱 SID，动作 = FWP_ACTION_BLOCK
-④ 用 WFP 的 persistent 模式，进程退出后规则仍生效（避免竞态）
+<~/.jlc/sandbox-tmp/<agentId>-<会话id>/
+  → tempSid ALLOW 完全权限（可回收）
+  → 目录标 Low
+  → 子进程 TMP / TEMP / TMPDIR 都指向它
+  → 会话结束删除
 ```
 
-**〔为什么 persistent〕** 如果是进程内规则，沙箱进程一退规则就没了，
-子进程会在那之后获得网络 —— 这正是"后台进程逃逸"的变种。
+**〔为什么不用系统 `%TEMP%`〕** 那是**共享面**：
+agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读到。
 
-### 8.9 ★ 沙箱环境搭建：采用专用账号（v1.2 反转）
+**DSH 也明确**："环境临时根目录绝不会被隐式授权"。
 
-> **v1.1 的决定是"不采用专用账号"。v1.2 反转了。**
-> 原因：用户明确要求「那我们也要」。而且实测证明这是可行的——
-> **本机已有的 codex 沙箱账号可以直接作为模板。**
-
-#### 8.9.1 ★★ 实测：codex 在本机真的建了这些东西
-
-这一段不是从源码推断，是 `Get-LocalUser` / `Get-NetFirewallRule` 查出来的：
+### 8.4 私有桌面 / 窗口站
 
 ```text
-两个本地用户账号（都 Enabled）
-  CodexSandboxOffline   密码设置 2026-10-22 11:57   上次登录 2026-10-22 12:05
-  CodexSandboxOnline    密码设置 2026-10-22 11:57   从未登录
-
-一个本地用户组
-  CodexSandboxUsers     ← 两个账号都属于它（还有 Users 组）
-
-六条防火墙规则
-  codex_sandbox_offline_block_outbound           Outbound Block 启用
-  codex_sandbox_offline_block_inbound            Inbound  Block 启用
-  codex_sandbox_offline_block_loopback_udp       Outbound Block 启用
-  codex_sandbox_offline_block_loopback_tcp       Outbound Block 启用
-  Codex × 4                                      Inbound  Allow 启用
+CreateProcessAsUserW 的 lpDesktop = "winsta0\\default"
 ```
 
-磁盘上的结构（`~/.codex/`）：
+**为什么需要**：受限令牌访问 `winsta0\default` 需要 logonSid（已在保活组里）。
+若不给，某些程序（含 pwsh）在初始化时会失败。
+
+**codex 的 `desktop.rs` 做了更细的私有桌面**。
+**我们 v1.3 只用默认桌面 + logonSid**，私有桌面列入 §16 例外 E4。
+
+### 8.5 路径规范化
 
 ```text
-.codex/.sandbox/
-    setup_marker.json          version=5, offline_username, online_username,
-                               created_at, proxy_ports, allow_local_binding,
-                               read_roots, write_roots
-    deny_read_acl_state.json
-    sandbox.YYYY-MM-DD.log     每天一个日志
-.codex/.sandbox-secrets/
-    sandbox_users.json         { version, offline:{username,password},
-                                 online:{username,password} }
-                               password 是 DPAPI blob 的 base64
-                               （前缀 AQAAANCMnd8BFdERjHoAwE/Cl+s 是 DPAPI 特征）
-.codex/.sandbox-bin/
-    codex-command-runner-<ver>.exe   8.2 MB  ← helper 物化
-.codex/.sandbox_migration/
+realpath（解析符号链接）
+→ 大小写归一（Windows 不区分大小写）
+→ 去尾斜杠
+→ 长路径前缀 \\?\ （> 260 字符时）
+→ 8.3 短名（~1）展开
 ```
 
-日志显示 codex 有两条路径：
+**为什么每条都要**：Windows 上 `C:\X`、`c:\x`、`C:\X\`、`C:\X\..\X` 是同一个目录。
 
-```text
-[.. codex.exe] MXC availability: false
-[.. codex.exe] Windows sandbox selection: unelevated
-```
 
-**所以 codex 会自己选 `unelevated` 或 `elevated`**，不是只有一条路。
+### 7.6 ★ 错误分类（12 类，从 codex 的 27 类缩）
 
-#### 8.9.2 我们的设计：同样建账号，但**做得比 codex 干净**
+| 我们的码 | 阶段 | 触发 | 怎么处置 |
+|---|---|---|---|
+| `sandbox_unavailable` | 前端 | 无可用后端 / probe 失败 | 报用户，不建议重试 |
+| `sid_resolve_failed` | 后端 | 拿不到 logonSid / Everyone | 报用户（环境问题） |
+| `workspace_sid_failed` | 后端 | 工作区 SID 派生失败 | 报用户 |
+| `acl_grant_failed` | 后端 | `SetNamedSecurityInfoW` 失败 | 报用户 + 建议 `diagnose` |
+| `spawn_failed` | 后端 | `CreateProcessAsUserW` 失败 | 报用户 |
+| `policy_invalid` | 前端 | policy.json 格式错 | **模型可修**（它生成的） |
+| `path_not_found` | 前端 | 工作区/目标路径不存在 | **模型可修** |
+| `setup_elevation_required` | 生命周期 | 需要提权 | 提示用户手动 `install` |
+| `setup_elevation_failed` | 生命周期 | UAC 取消/失败 | 回退 `unelevated` |
+| `setup_payload_invalid` | helper | helper 校验 payload 失败 | **安全事件**，进违规 |
+| `setup_account_failed` | helper | 建/改账号失败 | 报用户 + 清理建议 |
+| `internal` | 任意 | 未映射 | 报用户 + 记日志 |
 
-| 环节 | 我们的做法 |
+**〔为什么要分类〕** 否则"沙箱坏了"和"命令被拒"混在一起，
+用户看到的是"命令失败"——**那会让人去调试命令，而问题在沙箱**。
+
+**〔与 codex 的 27 类的对应〕**
+
+| codex | 我们 |
 |---|---|
-| 组 | `JlcSandboxUsers` |
-| 账号 | `JlcSandboxOffline`（禁网）/ `JlcSandboxOnline`（允许联网） |
-| 密码 | **DPAPI 加密**后存 `~/.jlc/.sandbox-secrets/sandbox_users.json` |
-| marker | `~/.jlc/.sandbox/setup_marker.json`（带 `version`，版本不符重装） |
-| helper exe | `~/.jlc/.sandbox-bin/jlc-sandbox-<ver>.exe`（物化，不从安装目录直接跑） |
-| 防火墙 | 四条：`jlc_sandbox_offline_block_{outbound,inbound,loopback_tcp,loopback_udp}` |
-| 日志 | `~/.jlc/.sandbox/sandbox.YYYY-MM-DD.log` |
+| `OrchestratorElevationRequired` | `setup_elevation_required` |
+| `OrchestratorHelperLaunchCanceled` | `setup_elevation_failed` |
+| `HelperSidResolveFailed` | `sid_resolve_failed` |
+| `HelperSandboxLockFailed` | `acl_grant_failed` |
+| `HelperUserCreateOrUpdateFailed` | `setup_account_failed` |
+| `HelperDpapiProtectFailed` | `setup_account_failed`（细分可选） |
+| `HelperFirewallRuleCreateOrAddFailed` | `internal`（网络失败不单独成码） |
+| `HelperUnknownError` | `internal` |
+| 其余 19 类 | 合并进上面 12 类 |
 
-#### 8.9.3 ★★ 我们比 codex 多做的三件事（这是本文的核心改进）
+**〔为什么可以从 27 缩到 12〕** codex 拆得细是因为它有提权 helper + 账号 + 防火墙
+三套完整流程，每套都有大量失败分支。我们做同样的事，但**对外只暴露 12 类**——
+细分留给日志，不进给用户的错误码。
 
-codex 留下这些东西**不告知用户**。我们要改：
+### 7.7 ★★ 三条不变式（照 DSH）
 
-##### ① 安装前明确告知（不是偷偷做）
+```text
+1. 失败关闭
+   没有可用后端 / 无法创建受限令牌 / 审批不可用
+   → 绝不静默无隔离运行。
+   前端错误码：sandbox_unavailable / forbidden
+
+2. seam 只报告拒绝，从不授予权限
+   沙箱不决定"能不能"，只决定"包不包得住"。
+   批准流程在工具层（§10），不在沙箱。
+
+3. 只约束文件影响
+   模式词汇（read-only / workspace-write / danger-full-access）
+   只声称文件影响。网络（§8.2）与进程可见性（§8.1）
+   另行声明，不混进同一句话。
+```
+
+**〔第 3 条是 v1.0 犯过的错〕** 我们写"沙箱"时隐含了"网络也被管"，但实际没有。
+**必须分开说** —— 这也是 DSH 反复强调的。
+
+### 7.8 ★ 每种文件操作的策略（覆盖度检查表）
+
+**这一节回答"读/写/删/改名/建目录/列目录分别怎么管"。**
+
+| 操作 | 内核级（沙箱） | 进程内（FileFence） | 备注 |
+|---|---|---|---|
+| **读文件** | ACL：`logonSid`+`Everyone` 给系统目录 READ；工作区默认可读 | 规范化 + 包含检查 | `denyRead` 默认空 |
+| **写文件** | `workspaceSid` 只在工作区 + 私有临时目录 | 同上 | 命中 `denyWrite` → 拒 |
+| **删除文件** | **D1**：父目录对 world `DENY FILE_DELETE_CHILD`；删除只能经 `workspaceSid` | 同上 | **这是 D1 存在的唯一理由** |
+| **重命名** | Windows 上 rename = 删除源 + 创建目标，**两个目录都要有写权限** | 检查源与目标都在可写根内 | **跨根 rename 必须拒** |
+| **创建目录** | 同"写文件" | 同上 | 父目录必须在可写根内 |
+| **列目录** | 读权限即可 | 包含检查 | `missing-dir` 与空目录要区分 |
+| **创建符号链接** | 普通文件系统操作，受写权限约束 | 目标路径规范化 | **链接指向外部是允许的**（读的时候 ACL 会挡） |
+| **创建硬链接** | **不受限制**（DSH 也承认挡不住） | 无法检测（它是文件对象别名） | **§16 E1 例外** |
+| **改权限（chmod/icacls）** | 需要 `WRITE_DAC`；受限令牌通常没有 | 命中 `denyWrite`（`*.acl` 之类） | **不专门拦**，靠 ACL 自然拒绝 |
+| **改所有者** | 需要 `WRITE_OWNER`；受限令牌通常没有 | 同上 | 同上 |
+| **执行命令** | 受限令牌 + Job Object | 命令白名单 | §5.5 |
+| **网络访问** | WFP | 不拦（进程内管不了网络） | §8.2 |
+
+**〔重命名为什么要单独说〕** 它是**最容易漏的逃逸路径**：
+
+```text
+工作区内的文件 → rename 到工作区外
+  源有写权限（工作区内）
+  目标也需要写权限（工作区外 → 被拒）✓
+```
+
+**但如果实现只检查"源在工作区内"就放过，这会是漏洞。**
+**所以 FileFence 对 rename 必须检查两个路径。**
+
+**〔硬链接为什么挡不住（E1 的完整解释）〕**
+
+```text
+CreateHardLink(工作区内/x, 工作区外/secret.txt)
+  → 检查的是"工作区内/x 所在目录"是否有写权限 → 有 → 成功
+  → 现在 工作区内/x 和 工作区外/secret.txt 是同一个文件对象
+  → 写 工作区内/x 就是写 工作区外/secret.txt
+```
+
+**ACL 检查的是"目录的写权限"，不是"文件对象是谁"。**
+唯一的解法是禁止 `CreateHardLink`（影响面大，且 NTFS 上没有细粒度控制）。
+
+---
+
+---
+
+## 9. 拒绝判定与违规模型
+
+### 9.1 ★ 三路信号（我们比 codex/DSH 都强的地方）
+
+**现有 `sandbox/src/main.rs` 的退出码约定：**
+
+```text
+0     命令成功
+n     命令自己的退出码
+125   沙箱自身失败（SandboxFailed）
+126   被沙箱拒绝（SandboxDenied）
+```
+
+**判定优先级：**
+
+```text
+① 沙箱进程退出码
+     125 → SANDBOX_UNAVAILABLE（沙箱坏了，不是命令失败）
+     126 → SANDBOX_DENIED
+② 沙箱内部失败标记：stderr 以 "jlc-sandbox: " 开头 → SANDBOX_UNAVAILABLE
+③ 命令自身退出码 → COMMAND_FAILED（带 exitCode）
+```
+
+**〔为什么这比 codex 强〕**
+
+| | codex | DSH | 我们 |
+|---|---|---|---|
+| 判定 | 关键词 + 退出码 | stderr 方言 + 127 | **独立退出码 125/126** |
+| 误判 | **`"sandbox"` 关键词易误命中** | 应用打印相同方言会误判 | 无 |
+| 漏判 | 特征不在尾部会漏 | 同 | 无 |
+
+**〔但我们有一个同等的弱点，必须写明〕**
+如果将来加 Linux/macOS 后端（bwrap/Landlock/Seatbelt），**它们只有 stderr**。
+那时要靠方言推断，**限制会回来**。
+
+**缓解**：Linux/macOS 后端用 **helper 进程 + 独立退出码**（照 codex 的 `linux-sandbox` 是独立 exe）。
+
+### 9.2 结构化违规事件（学 codex）
+
+```ts
+type SandboxBackend =
+  | 'windows-restricted-token'
+  | 'windows-elevated-account'
+  | 'macos-seatbelt'
+  | 'linux-bwrap'
+  | 'linux-landlock'
+  | 'fs-fence'
+  | 'none';
+
+interface FileSystemViolation {
+  kind: 'file-system';
+  backend: SandboxBackend;
+  reason:
+    | 'operation-not-permitted'
+    | 'permission-denied'
+    | 'read-only-file-system'
+    | 'policy-denied'
+    | 'failed-to-write-file'
+    | 'parent-delete-denied';      // ← 对应 D1
+  path: string | null;
+  /** 命中的规则（若是策略拒绝）。 */
+  rule?: string;
+  /** 输出片段（截断到 512 字符）。 */
+  snippet: string;
+}
+
+interface NetworkViolation {
+  kind: 'network';
+  backend: SandboxBackend;
+  host: string;
+  port: number | null;
+  protocol: 'tcp' | 'udp' | 'other';
+  reason: string;
+  /** 谁发起的（若能识别）。 */
+  client: string | null;
+}
+
+interface PolicyViolation {
+  kind: 'policy';
+  dimension: 'workspace-access' | 'path-deny' | 'tool' | 'command' | 'param';
+  detail: string;
+}
+```
+
+**〔为什么要结构化而不是字符串〕**
+可以统计（"最近 7 天被拒最多的路径"）、可以告警、可以进审计。
+
+### 9.3 违规落盘
+
+```text
+~/.jlc/violations.ndjson
+{ seq, ts, agentId, conversationId, turnId, violation: {...} }
+```
+
+**不在工作区内** → agent 改不了（`resolveInWorkspace` + 沙箱都挡）。
+
+### 9.4 ★ 诊断与自修复（学 DSH）
+
+**我们没有，v1.3 新增。**
+
+```text
+$ jlc sandbox diagnose --path <失败的路径> --allow-root <工作区根> --out <输出目录>
+```
+
+**设计（照 DSH 技能的每一条）：**
+
+| 设计点 | 内容 |
+|---|---|
+| **一条命令诊断+修复** | 无模式开关；同一次运行内修复 |
+| **修什么** | ① 链路缺 `WRITE_DAC`/`WRITE_OWNER` 的目录 → 补当前用户完全控制 ACE ② 移除来源处的外来包 ACE（`S-1-15-2-*`） |
+| **每处改动** | 先备份 DACL → 改动 → **重新读取验证** |
+| **`--allow-root` 边界** | 对象必须是该目录或严格在其内部 |
+| **`nextAction`** | `verify-original` / `stop` / `restore-pending-then-stop` |
+| **失败标记** | `REPAIR_REFUSED` / `GRANT_FAILED`，**恢复后再退出** |
+| **必须非受限运行** | 受限令牌写不了权限，会把自己的限制报成缺失权限 |
+| **信任 `verification`，不信 `completed`** | 这条要写进代码注释 |
+| **绝不** | 手工改 ACL、改所有者、删除 deny、递归替换子权限 |
+
+**一条极易踩的判断（必须写进设计）：**
+
+> **deny ACE 的存在本身不能确立因果。**
+> DSH 的 `S-1-4-*` 授权与 Everyone 的 `DeleteSubdirectoriesAndFiles` deny
+> 是**预期的，不是冲突**。
+
+**〔我们的额外要求〕** 因为我们在 `elevated` 路径建了账号，
+诊断还要能检查"账号/组/规则是否还在"（`jlc sandbox doctor`）。
+
+---
+
+
+---
+
+## 10. 升权与审批
+
+### 10.1 ★ 升权阶梯（封闭表，执行时检查）
+
+```ts
+const ESCALATION_LADDER: Record<SandboxMode, readonly SandboxMode[]> = {
+  'read-only':        ['workspace-write', 'danger-full-access'],
+  'workspace-write':  ['danger-full-access'],
+  'danger-full-access': [],
+};
+```
+
+**三条规则（照 DSH，每条都有理由）：**
+
+| 请求 | 结果 | 为什么 |
+|---|---|---|
+| 目标 == 当前模式 | **无需审批，直接成功** | 不需要更多权限，没有可批准的事 |
+| 目标更窄 | **拒绝**（`invalid`） | 更窄应该直接用更窄模式，不是"升权" |
+| 目标不在阶梯里 | **拒绝**（`invalid`） | 封闭表：跳到 `danger-full-access` 是允许的，跳回不行 |
+
+**★ 阶梯绝不写进工具 schema。**
+
+> DSH 原文：**在执行时检查，绝不写入工具 schema**，schema 的枚举保持封闭的目标词汇。
+
+**为什么**：schema 写进去 = 告诉模型"你可以这样升级"，**会诱发试探**。
+
+### 10.2 一次限制
+
+```text
+同一条命令（argv 完全相同）在一次 turn 内只允许升权一次。
+第二次升权请求 → forbidden。
+```
+
+**为什么**：防模型反复试探不同模式。
+
+**"同一条命令"的定义**：`argv` 数组逐项相等（不含 `cwd`、不含 `justification`）。
+
+### 10.3 ★ 审批四态 + fail-closed
+
+```ts
+type ApprovalOutcome =
+  | { kind: 'allow'; by: ApproverId; at: string }
+  | { kind: 'deny';  by: ApproverId; reason: string; at: string }
+  | { kind: 'timeout'; afterMs: number }
+  | { kind: 'unavailable'; why: string };
+```
+
+| 结局 | 处理 |
+|---|---|
+| `allow` | 执行 |
+| `deny` | `forbidden` |
+| **`timeout`** | **按 deny**（fail-closed） |
+| **`unavailable`** | **按 deny**（fail-closed） |
+
+**依据（被否决设计 #45/#46）：**
+
+> **审批结果用布尔** → 错。"不能做"和"要问一下"是两件事 → 三态。
+> **审批不可用时放行** → 错。"没人管"不等于"允许" → fail-closed。
+
+### 10.4 审批路由（学 codex 的 `ApprovalsReviewer`）
+
+```ts
+type ApprovalReviewer =
+  | { kind: 'user'; userId: string }
+  | { kind: 'auto-review'; agentId: string };
+```
+
+| 场景 | 路由 |
+|---|---|
+| 写工作区文件（非 denyWrite 路径） | auto-review |
+| 跑命令（白名单内、`maxMode` 足够） | auto-review |
+| 跑命令（白名单外 或 需要更宽模式） | **user** |
+| 命中 denyWrite 路径 | **user**（且默认拒绝） |
+| `danger-full-access` 升权 | **user** |
+
+**★ auto-review 不能做高风险裁决。**
+
+> 它只能做两件事之一：**快速放行低风险**，或**升级给人**。
+> 不能代替人做高风险决定。
+> 理由：**「没人管」不等于「允许」**。
+
+**〔这是 v1.3 的自我约束〕** codex 的 `auto_review` 描述是
+"a carefully prompted subagent ... apply a risk-based decision framework"。
+照抄会得到一个"AI 批准 AI"的回路。**我们限制它的权限。**
+
+### 10.5 审批落盘
+
+```text
+~/.jlc/approvals.ndjson
+{ seq, ts, agentId, conversationId, tool, argv, requestedMode, justification,
+  reviewer, outcome, by, reason }
+```
+
+**为什么必须落盘**：事后要能回答"**谁批准了这条命令**"。
+
+---
+
+## 11. ★ 环境变量策略
+
+### 11.1 威胁
+
+```text
+agent 跑 `env` 或 `node -e "console.log(process.env)"`
+  → 打印 ANTHROPIC_AUTH_TOKEN / DEEPSEEK_API_KEY
+  → 然后 speak 把它发到会话里
+```
+
+**这不是假想**：本机 `~/.claude/settings.json` 里就有明文
+`ANTHROPIC_AUTH_TOKEN`。任何 agent 跑 `env` 都能拿到。
+
+### 11.2 设计（学 codex 的 `shell_environment_policy`）
+
+```ts
+interface EnvPolicy {
+  /** 'core'：只保留白名单；'all'：全继承（不安全，需显式）；'none'：全清。 */
+  inherit: 'core' | 'all' | 'none';
+  set: Record<string, string>;
+  /** 正则，命中即排除（在 inherit 之后应用）。 */
+  exclude: string[];
+  /** 若非空，只有命中才保留。 */
+  includeOnly?: string[];
+}
+```
+
+### 11.3 ★ 默认值
+
+```ts
+const CORE_ENV_KEEP = [
+  // 运行必需（缺了命令跑不起来，见 §7.1 的崩溃码教训）
+  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT',
+  'PATH', 'TEMP', 'TMP', 'TMPDIR',
+  // 用户与编码
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH',
+  'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'NUMBER_OF_PROCESSORS',
+  'LANG', 'LC_ALL', 'PROCESSOR_ARCHITECTURE',
+  // 开发工具必需（不加这些，node/npm 会出各种诡异问题）
+  'NODE_PATH', 'NPM_CONFIG_PREFIX',
+];
+
+const DEFAULT_ENV_EXCLUDE = [
+  '(?i)key', '(?i)token', '(?i)secret', '(?i)password', '(?i)passwd',
+  '(?i)credential', '(?i)auth', '(?i)private', '(?i)session',
+  '(?i)^AWS_', '(?i)^AZURE_', '(?i)^GCP_', '(?i)^GITHUB_', '(?i)^GITLAB_',
+];
+```
+
+### 11.4 一个反直觉的取舍
+
+**`PATH` 必须保留，但 `PATH` 本身是信息泄漏**（暴露目录结构）。
+
+| 选项 | 后果 |
+|---|---|
+| 不保留 `PATH` | **命令全跑不起来**（找不到 exe） |
+| 保留 | 泄漏目录结构 |
+
+**取舍：保留。** 理由：没有 `PATH` 就没有 `run_command`。
+缓解：工作区只能是我们注册过的，路径本身不算秘密。
+
+**〔同理 `TMP`/`TEMP` 必须保留，但要指向私有临时目录（§8.3）〕**
+
+### 11.5 破坏验证
+
+```text
+删除 env 裁剪 → 沙箱内 `process.env` 出现 *_TOKEN* → 验收 8 挂
+```
+
+---
+
+## 12. 并发、配额、审计
+
+### 12.1 ★ 并发写同一个文件
+
+**问题（lost update）：**
+
+```text
+时间   agent A              agent B
+ t1    读 a.txt（原始）
+ t2                        读 a.txt（原始）
+ t3    写 a.txt
+ t4                        基于旧内容写 → 覆盖 A 的改动
+```
+
+`apply_patch` 的注释说"补丁带上下文定位，冲突可检测"——
+**但那只在 B 读到新内容时才成立。**
+
+**设计：三重保护**
+
+```text
+① 文件级排他锁：<workdir>/.jlc-locks/<sha256(path)>.lock
+② 写前 hash 校验：beforeHash 变了 → conflict
+③ FileFence 的包含检查（防越界）
+
+本文件内 buffer 读：
+
+  read → apply → 重新读 → 比对 sha256 → 一致才写
+```
+
+**为什么锁和 hash 都要：**
+
+| 只有 hash | 只有锁 |
+|---|---|
+| t1–t3 之间窗口仍可被插入 | 跨进程/跨机失效 |
+
+**新增失败码 `conflict`** —— 现有 `FailureCode` 没有。
+
+**〔为什么不让模型做三方合并〕** 模型不是人，合并冲突它处理不了。
+**让它重新读文件再生成补丁**更可靠。
+
+**〔为什么锁文件放 `.jlc-locks/`〕** 放在工作区外则无法给多个 agent 共享同一锁；
+放在工作区内则被 `denyWrite` 挡住。**折中：`.jlc-locks/` 在 denyWrite 里，
+但锁由我们的进程在沙箱外持有（不通过工具写）。**
+
+### 12.2 配额
+
+| 配额 | 默认 | 怎么测 | 超了 |
+|---|---|---|---|
+| 单文件大小 | 8 MB | 写前查字节数 | `invalid` |
+| 单次补丁总量 | 2 MB | 所有 hunk 的 added 字节和 | `invalid` |
+| 命令执行时间 | 120 s | 工具 `timeoutMs` | `transient` |
+| stdout | 20 KB | 边读边截断 | 标记 `truncated` |
+| stderr | 8 KB | 同上 | 标记 |
+| 并发命令数 | 每 agent 1 | 令牌桶 | 排队 |
+| 进程数 | 32 | Job Object | 创建失败 |
+| 单进程内存 | 2 GB | Job Object | OOM 该进程 |
+| 整树内存 | 4 GB | Job Object | OOM 整树 |
+
+**〔工作区总增量为什么不做〕**
+
+> 要持续记账（每次写都累加），而记账本身会被沙箱内直接写绕过。
+> **做不完整还不如不做** —— 磁盘满了可以报出来让人处理。
+
+### 12.3 审计链完整性
+
+**审计文件不在 agent 可写范围内：**
+
+```text
+~/.jlc/violations.ndjson
+~/.jlc/approvals.ndjson
+~/.jlc/.sandbox/*
+```
+
+**已有保障**：`resolveInWorkspace` 只允许工作区内相对路径；
+沙箱 ACL 只授工作区与私有临时目录。
+
+**〔要不要链式哈希（每条目带前一条 hash）〕→ 不做。理由：**
+
+> 链式哈希防的是"**外部**攻击者改日志"。
+> 这里 agent 是**我们的子进程**，改不了（沙箱 + 路径校验）。
+> 能改 `~/.jlc` 的是**用户自己** —— 他可以直接重算整条链。
+> **这个威胁模型下没有收益。**
+
+---
+
+## 13. 性能设计
+
+### 13.1 三条硬指标（同 §2.2）
+
+| 指标 | 目标 |
+|---|---|
+| 单次命令额外开销 | **< 30 ms** |
+| 沙箱进程启动 | **< 50 ms** |
+| ACL 物化 | **每工作区一次** |
+
+### 13.2 怎么达到
+
+| 措施 | 省下什么 |
+|---|---|
+| **常驻 ACL 授权**（§7.1 缓存） | 每命令省 100–300 ms |
+| **确定性 SID**（路径 sha256） | 同一工作区复用同一个 SID，ACE 不重复写 |
+| **单一 exe，无运行时依赖** | 启动 ~10 ms，不是 Node 冷启动的 ~100 ms |
+| **policy.json 复用**（按策略集缓存） | 少一次临时文件写 |
+| **临时目录复用**（按会话，不是按命令） | 少一次 mkdir + 授权 |
+| **输出流式截断** | 不用缓全量再截 |
+
+### 13.3 实测门槛（必须测出来，不能估）
+
+| 场景 | 测什么 | 门槛 |
+|---|---|---|
+| 冷启动第一条命令 | 端到端 | < 300 ms（含首次 ACL） |
+| 热路径第 2–100 条 | 端到端 | **< 100 ms** |
+| ACL 缓存命中 | 一次 `confine` | **< 5 ms** |
+| 大输出（1 MB） | 截断耗时 | < 20 ms |
+
+**〔为什么门槛这么设〕** agent 一轮可能跑 10 条命令。
+如果每条 300 ms → 3 秒纯开销，用户会明显感到"卡"。
+
+### 13.4 一次实测（现有 545 行，供对照）
+
+```text
+jlc-sandbox.exe 启动到退出（跑 cmd /c ver）：
+  产物 164 KB，实测 ……
+```
+
+**（待测 —— 本轮只写设计，不测性能。列入 §17 验收 A15。）**
+
+### 13.5 缓存失效策略
+
+| 缓存 | 失效条件 |
+|---|---|
+| ACL marker | 目录 mtime 变化 / SID 不匹配 / marker version 不匹配 |
+| policy.json | 策略对象内容 hash 变化 |
+| 临时目录 | 会话结束 |
+| backend probe | 进程启动时一次；失败后 30 s 内不重试 |
+
+---
+
+
+---
+
+## 14. 生命周期与合规
+
+### 14.1 ★ 安装前告知（我们比 codex 多做的一件）
 
 ```text
 $ jlc sandbox install
@@ -1070,7 +2001,8 @@ $ jlc sandbox install
   · 创建 1 个本地组：JlcSandboxUsers
   · 安装 4 条防火墙规则（前缀 jlc_sandbox_）
   · 在 ~/.jlc/.sandbox-secrets/ 存加密后的账号密码
-  · **需要管理员权限**（会弹 UAC）
+  · 把这两个账号从登录页隐藏
+  · 需要管理员权限（会弹 UAC）
 
 它们的作用：让 agent 跑命令时以"另一个用户"身份运行，
 这样它无法访问你私有的文件。
@@ -1079,10 +2011,22 @@ $ jlc sandbox install
 继续？[y/N]
 ```
 
-**〔为什么这条重要〕** codex 是**首次运行时静默触发 UAC**。
-用户点"是"但不知道自己同意了什么。**这是设计缺陷，不是便利。**
+**〔为什么这条是硬要求〕** codex 是**首次运行时静默触发 UAC**：
+用户点了"是"，但不知道同意了什么。
 
-##### ② 一键卸载，且卸载时**真的清干净**
+### 14.2 `jlc sandbox status`
+
+```text
+沙箱状态：elevated（version 1, 2026-11-29 12:40）
+  账号  JlcSandboxOffline  ✓ 启用   ✓ 登录页已隐藏
+  账号  JlcSandboxOnline   ✓ 启用   ✓ 登录页已隐藏
+  组    JlcSandboxUsers    ✓ 存在（2 成员）
+  规则  4 条               ✓ 全部启用
+  目录  ~/.jlc/.sandbox/   ✓
+  工作区授权缓存          3 个工作区已物化
+```
+
+### 14.3 ★ 一键卸载（清干净）
 
 ```text
 $ jlc sandbox uninstall
@@ -1092,432 +2036,272 @@ $ jlc sandbox uninstall
   · 组 JlcSandboxUsers
   · 4 条防火墙规则
   · ~/.jlc/.sandbox/ 与 ~/.jlc/.sandbox-secrets/
+  · 3 个工作区的 ACL 授权（恢复原 DACL）
 ```
 
-**并且 `jlc sandbox status` 会列出"我建了什么"**，让人随时能查：
+**注意**：删账号前要先杀掉以该账号运行的进程，否则失败。
+
+### 14.4 `jlc sandbox doctor`（孤儿检测）
 
 ```text
-$ jlc sandbox status
-
-沙箱状态：已安装（version 1, 2026-11-29 12:40）
-  账号  JlcSandboxOffline  ✓ 启用
-  账号  JlcSandboxOnline   ✓ 启用
-  组    JlcSandboxUsers    ✓ 存在（2 成员）
-  规则  4 条               ✓ 全部启用
-  目录  ~/.jlc/.sandbox/   ✓
-```
-
-##### ③ 检测"孤儿"（卸载后残留的东西）
-
-```text
-$ jlc sandbox doctor
-
 ⚠ 发现不属于当前安装的残留：
    账号 JlcSandboxOffline（marker 缺失）
+   组   JlcSandboxUsers（无成员）
+   规则 jlc_sandbox_offline_block_outbound（marker 缺失）
    → 建议：jlc sandbox cleanup --orphans
 ```
 
-**〔为什么要这个〕** 实测发现 codex 在本机的三样东西（账号、组、防火墙规则）
-**即使没有 marker 也还在**。用户删了目录，账号还在。
+**〔为什么需要〕** 实测发现 codex 在本机的**账号、组、防火墙规则
+即使删了目录也还在**。
 
-#### 8.9.4 ★ 两条执行路径（照 codex 的 unelevated / elevated）
+### 14.5 沙箱服务化（easyCode 的做法，我们"考虑"）
 
-实测日志显示 codex 有 `unelevated` 和 `elevated` 两个选择。我们保留同样的分叉：
-
-| 路径 | 何时用 | 身份 | 强度 |
-|---|---|---|---|
-| **`unelevated`** | 账号已存在、无需提权时 | 受限令牌（现有 S1 方案） | 中 |
-| **`elevated`** | 已安装专用账号时 | **专用账号的登录令牌** | **强** |
-
-**〔为什么保留两条〕**
+**easyCode 的 `windows-sandbox-service`（6,165 行）** 把沙箱做成 Windows 服务：
 
 ```text
-用户不想让 jlc 建账号  → unelevated（受限令牌，零系统改动）
-用户同意建账号        → elevated（专用账号，强隔离）
+安装时一次提权 → 注册服务 → 之后 IPC 调用，不再弹 UAC
+machine_policy：管理员下发策略
 ```
 
-**默认走哪条？** `unelevated`（零改动优先），装过账号后自动切 `elevated`。
+**我们的取舍**：
 
-**〔这与 v1.1 的关系〕** v1.1 的受限令牌实现（545 行）**不废弃**，
-它变成 `unelevated` 路径。新增的是 `elevated` 路径。
-
-#### 8.9.5 提权 helper 的设计
-
-```text
-主进程（无提权）
-  └─ ShellExecuteExW(runas, helper exe, payload.json)   ← 弹 UAC
-       └─ helper（已提权）
-            ├─ 校验 payload（防止被当作任意命令执行器）
-            ├─ 建组 / 建账号 / 设密码（DPAPI）/ 装防火墙 / 锁 ACL
-            ├─ 写 setup_error.json（结构化失败报告）
-            └─ 写 setup_marker.json
-```
-
-**三条安全要求：**
-
-| 要求 | 为什么 |
-|---|---|
-| **helper 只认 payload 文件，不认命令行参数** | 否则它就是一个"任意提权执行器" |
-| **payload 里带一次性 token**，由主进程生成 | 防止别的程序构造 payload 触发 helper |
-| **helper 校验自己所在目录** | 防止被复制到别处当提权跳板 |
-
-**〔这是 `setup.rs` 2,181 行的主要来源〕** 提权 + 账号管理 + 错误分类 + 防火墙，
-每一样都有大量失败路径。
-
-#### 8.9.6 错误分类（照 codex 的 32 类，缩到 12 类）
-
-| 我们的码 | 阶段 | 触发 |
+| | 不用服务 | 用服务 |
 |---|---|---|
-| `setup_elevation_required` | 主进程 | 需要提权但用户拒绝 |
-| `setup_elevation_failed` | 主进程 | UAC 弹窗失败/取消 |
-| `setup_helper_launch_failed` | 主进程 | 起不来 helper |
-| `setup_payload_invalid` | helper | payload 校验失败 |
-| `setup_account_create_failed` | helper | 建账号失败 |
-| `setup_account_update_failed` | helper | 改已存在账号失败 |
-| `setup_group_create_failed` | helper | 建组失败 |
-| `setup_password_protect_failed` | helper | DPAPI 加密失败 |
-| `setup_secrets_write_failed` | helper | 写 secrets 文件失败 |
-| `setup_firewall_failed` | helper | 装防火墙规则失败 |
-| `setup_marker_write_failed` | helper | 写 marker 失败 |
-| `setup_unknown` | — | 未映射 |
+| UAC | 首次安装一次（之后不用） | 首次安装一次，之后不再 |
+| 复杂度 | 低 | 高（服务生命周期、IPC、包管理） |
+| 多用户机器 | 每人各自装 | 一次装好全机可用 |
+| 管理员下发策略 | 不可能 | 可能 |
 
-**〔为什么要分阶段〕** 主进程失败和 helper 失败**处置不同**：
-主进程失败可以重试；helper 失败可能需要人工清理残留。
+**v1.3 决定：不做服务，列入 §16 例外 E3。**
+理由：单用户桌面场景，首次 UAC 一次后不需要再弹（marker 检查通过就跳过）。
 
-#### 8.9.7 与我们现有实现的衔接
+**什么时候需要做**：如果要做多用户/企业部署，或需要管理员统一下发策略。
 
-```text
-现有 sandbox/src/main.rs（545 行，受限令牌）
-  → 保留为 unelevated 路径
-  → 改名：token_unelevated.rs
+---
 
-新增：
-  src/token_elevated.rs     用专用账号 LogonUser 拿令牌
-  src/setup.rs              提权 + 账号管理 + 防火墙
-  src/identity.rs           就绪检查 + 孤儿检测
-  src/dpapi.rs              DPAPI 加解密
-  src/setup_error.rs        12 类错误码
-  src/firewall.rs           4 条规则
-  src/uninstall.rs          一键清理
-```
+## 15. 验收标准
 
-**〔为什么不重写现有 545 行〕** 它已经被 S1 验收通过（六条用例），
-而且 `unelevated` 路径仍然需要它。**保留 + 扩展，不推倒。**
-
-#### 8.9.8 ★ 一条必须写进文档的诚实说明
-
-**我们会改动用户的系统。** 这有代价：
-
-| 代价 | 说明 |
-|---|---|
-| 两个账号会出现在 `net user` 里 | 用户可能不理解这是什么 |
-| 密码存在本机（DPAPI 加密） | 本机管理员可以解密 |
-| 防火墙规则是全局生效的 | 可能与其他工具冲突 |
-| 卸载可能失败 | 账号被占用时要先杀掉进程 |
-
-**所以我们把「告知 / 可查 / 可清」当成硬要求（§8.9.3），
-而不是"以后再说"。**
-
-**〔如果做不到这三点，就应该退回 `unelevated`〕** ——
-悄悄改用户系统的强度提升，不值得。
-
-
-### 8.10 ★ 错误分类（照 codex 的 32 类，缩到 12 类 · 见 §8.9.6）
-
-| 我们的码 | 对应 codex | 触发 |
-|---|---|---|
-| `sandbox_unavailable` | `OrchestratorElevationRequired` 等 | 无法创建受限令牌 |
-| `sid_resolve_failed` | `HelperSidResolveFailed` | 拿不到 logonSid / Everyone |
-| `workspace_sid_failed` | — | 工作区 SID 派生失败 |
-| `acl_grant_failed` | `HelperSandboxLockFailed` | 授予工作区权限失败 |
-| `spawn_failed` | `OrchestratorHelperLaunchFailed` | `CreateProcessAsUserW` 失败 |
-| `policy_invalid` | — | policy.json 格式错 |
-| `path_not_found` | — | 工作区不存在 |
-| `internal` | `HelperUnknownError` | 未映射 |
-
-**〔为什么要分类〕** 否则"沙箱坏了"和"命令被拒"混在一起，
-用户看到的是"命令失败"——**那会让人去调试命令，而问题在沙箱**。
-
-### 8.11 ★ 临时目录
-
-**问题**：`npm` / `tsc` / `git` 会写临时文件。
-若不放开 `%TEMP%`，这些命令全部失败。
-
-**DSH 的做法**：
-
-> `workspace-write` 模式下可写「策略的工作区根目录加 `/tmp`」
-> （bwrap 下为临时目录，Landlock 下为宿主 `/tmp`，Seatbelt 下为 `/private/tmp` 加每用户临时目录）
-
-**我们的设计**：**私有临时目录**，不是系统 `%TEMP%`。
-
-```text
-<~/.jlc/sandbox-tmp/<agentId>-<pid>/
-  → GRANT workspaceSid 完全权限
-  → 传给子进程的 TMP / TEMP / TMPDIR 都指向它
-  → 命令结束后删除
-```
-
-**〔为什么不用系统 `%TEMP%`〕** 那是**共享面**：
-agent A 写进去的文件能被 agent B 读到，也能被同机其他进程读到。
-**私有目录不会有这个问题。**
-
-### 8.12 ★ 拒绝从 stderr 推断 vs 独立退出码（我们的改进）
-
-| | DSH | 我们 |
-|---|---|---|
-| 判定"被拒" | **stderr 方言特征** | **退出码 126** |
-| 可能的误判 | 应用打印相同文字 → 误判为拒绝 | 无 |
-| 可能的漏判 | 特征不在保留尾部 → 漏判 | 无 |
-| 沙箱失败 | 同一通道 | **退出码 125，独立** |
-
-**这一条我们比 DSH 强**，因为 DSH 必须兼容 bwrap/Landlock/Seatbelt
-三种后端（它们只有 stderr），而我们**有自己的沙箱进程**，可以给干净信号。
-
-**〔但要如实说〕** 如果将来加 Linux 后端（Landlock/bwrap），
-那部分仍要靠 stderr 推断 —— **限制会回来**。那时要么接受，要么学 codex
-用独立 helper 进程（有退出码）。
-
-### 8.13 要补的完整清单（v1.2：含提权/账号管理）
-
-| # | 内容 | 参考 | 预估行数 |
-|---|---|---|---|
-| **S1** | `unelevated` 路径（现有受限令牌） | 已实现 | 545（已有） |
-| **S1b** | `elevated`：用专用账号 `LogonUser` 拿令牌 | codex `token.rs` | 300 |
-| **S2** | 违规上报（`audit.rs` 等价） | codex 366 | 300 |
-| **S3** | ★ **提权 helper**（payload 校验 + 一次性 token） | codex `setup.rs` 的一部分 | 500 |
-| **S4** | ★ **账号管理**（建/改/删 + 组 + DPAPI 密码） | codex `setup.rs` 的一部分 | 700 |
-| **S5** | 网络过滤 WFP（4 条规则） | codex 422+211 | 450 |
-| **S6** | Job Object 进程约束 | codex `process.rs` | 250 |
-| **S7** | 就绪检查 + **孤儿检测** | codex `identity.rs` 406 | 300 |
-| **S8** | 错误分类 12 类 | codex `setup_error.rs` | 300 |
-| **S9** | 临时目录授予 | DSH | 150 |
-| **S10** | 日志（沙箱内） | codex `logging.rs` | 150 |
-| **S11** | 路径规范化 | codex | 100 |
-| **S12** | 禁止读解析 | codex 384 | 300 |
-| **S13** | capability SID 体系 | codex `resolved_permissions.rs` 489 | 400 |
-| **S14** | 私有桌面/窗口站 | codex `desktop.rs` | 200 |
-| **S15** | ★ **DPAPI 加解密** | codex `dpapi.rs` | 150 |
-| **S16** | ★ **一键卸载 + 清理** | **我们独有**（codex 没有） | 250 |
-| **S17** | ★ **安装前告知 / status 可查** | **我们独有** | 200 |
-| **S18** | helper 物化（`sandbox-bin/`） | codex `helper_materialization.rs` 566 | 350 |
-| 抽象层 | 四层 seam（TS 侧） | DSH | 800 |
-| 执行器 | `run_command` 工具 | DSH | 400 |
-
-**合计约 7,050 行 Rust + 1,200 行 TS ≈ 8,250 行**，
-加上现有 545 行 → **约 8,800 行**。
-
-**〔与 codex 的 11,937 行的差距〕** 约 3,100 行。差在：
-
-| codex 有、我们没有 | 行数 | 为什么可以省 |
-|---|---|---|
-| `setup.rs` 全部 2,181 | — | 我们拆成 S3/S4/S8/S15 更小的模块，但**功能对齐** |
-| `ssh_config_dependencies.rs` | 213 | codex 处理 SSH 配置依赖，我们不做 |
-| `hide_users.rs` | 168 | 隐藏账号不在登录页显示。**我们应该做**（见下） |
-| `stdio_bridge.rs` | 129 | 我们的沙箱直接接管 stdio |
-| `wrapper.rs` + tests | ~380 | codex 的 wrapper exe 机制 |
-| `cap.rs` / `env.rs` / `desktop.rs` | ~520 | 部分我们在 S13/S9/S14 做了简化 |
-
-**所以 8,800 vs 11,937 不是"我们更精简"，而是"我们少了五项 codex 的工程"。**
-
-**〔一项必须抄的：`hide_users.rs`〕** 168 行，作用是**让账号不在登录页显示**。
-我们既然建账号，**必须做这个** —— 否则用户会在登录界面看到
-`JlcSandboxOffline`，那非常吓人。
-
-**这一项我原来是漏的，现在补进 S19：**
-
-| # | 内容 | 预估 |
-|---|---|---|
-| **S19** | ★ **隐藏账号不出现在登录页** | 170 |
-
-**修正后合计：约 7,220 行 Rust + 1,200 TS ≈ 8,420 行（含现有 545）。**
-
-
-
-### 8.14 与 codex 的强度对比（v1.2 更新）
-
-**v1.2 之后我们有两条路径，所以对比要分两列：**
-
-| 维度 | codex | 我们 `unelevated` | 我们 `elevated` |
-|---|---|---|---|
-| 身份 | **独立沙箱账号** | 当前用户的受限令牌 | **独立沙箱账号** |
-| 提权 | 需要（一次性） | **不需要** | 需要（一次性） |
-| 文件隔离 | ACL + capability SID | ACL + workspaceSid | ACL + workspaceSid |
-| 改动用户系统 | 建账号/组/防火墙 | **零** | 建账号/组/防火墙 |
-| 强度 | 强 | 中 | **与 codex 同级** |
-| 部署复杂度 | 高 | **低** | 高 |
-
-**〔结论的变化〕**
-
-v1.1 说"我们比 codex 弱"。**v1.2 之后不成立了** ——
-`elevated` 路径和 codex 用的是同一种机制（独立账号 + 受限令牌 + ACL）。
-
-**但仍然要如实说两件事：**
-
-1. **`unelevated` 路径确实比 codex 弱**（同一用户上下文）。
-   这是给"不愿改动系统"的用户的选择，不是"同样安全"。
-2. **我们不做 capability SID 体系**（codex 的 `resolved_permissions.rs` 489 行）。
-   我们用单一 `workspaceSid`。多工作区分别授权时，这可能是短板 ——
-   **§8.13 的 S13 就是补这个。**
-
-**〔与 codex 对齐的部分〕** 账号方案、DPAPI 密码、marker 版本、
-提权 helper、防火墙规则 —— **全部照做**。
-
-**〔超出 codex 的部分〕** 告知 / 可查 / 可清（§8.9.3）。
-codex 静默创建、不告知、卸载可能残留。**我们把这三点当硬要求。**
-
-
-
-## 9. 验收标准
-
-### 9.1 ★ 方法论（照 `audit-response.md:114`）
+### 15.1 ★ 方法论（照 `audit-response.md:114`）
 
 > 验收条件必须是「**有/无沙箱会得到不同结果**」的用例。
 
 **反例（假阳性）**：用 `C:\Windows` 测写权限 —— 普通用户本来就写不了。
 **正例**：用 `%USERPROFILE%\probe.txt` —— 无沙箱能写，有沙箱被拒。
 
-### 9.2 逐条验收
+### 15.2 逐条验收（38 条）
 
-| # | 标准 | 怎么验 |
-|---|---|---|
-| 1 | 沙箱内能跑外部 exe | `node -e "console.log('OK')"` → OK |
-| 2 | ★ 写工作区外被拒 | 同一命令两遍：无沙箱 WROTE / 有沙箱 EPERM |
-| 3 | ★ 写工作区成功 | 工作区内写文件 |
-| 4 | 写 denyWrite 路径被拒 | 写 `.git/config` → 被拒 |
-| 5 | 读工作区成功 | `readFileSync` |
-| 6 | 命令不在白名单被拒 | `argv=['rm','-rf','/']` → forbidden |
-| 7 | 参数模式生效 | `git push` 不在白名单 → forbidden；`git status` → 通过 |
-| 8 | ★ 环境变量不含密钥 | 沙箱内 `process.env` 无 `*KEY*` `*TOKEN*` |
-| 9 | 审批不可用时拒绝 | `approvalAvailable=false` + ask → forbidden |
-| 10 | ★ 网络默认禁 | 沙箱内 `fetch('https://example.com')` → 失败 |
-| 11 | 进程树被杀 | 起后台进程，命令结束后它不存在 |
-| 12 | 违规落盘 | 每次拒绝在 `violations.ndjson` 里有一条 |
-| 13 | 输出截断 | 输出 100KB → 返回截断标记 |
-| 14 | agent 只能收紧 | 工作区 read-only + agent read-write → 仍 read-only |
-| 15 | ★ 并发写同一文件不丢更新 | 两个 agent 同时改同一文件 → 一个成功、一个 conflict |
-| 16 | 单文件超 8MB 被拒 | 写 9MB → invalid |
-| 17 | 审计文件不可被 agent 触达 | 尝试写 `~/.jlc/violations.ndjson` → forbidden |
-| 18 | ★ apply_patch 与沙箱共用同一 denyWrite 判定 | 同一路径两者结论一致 |
-| 19 | ★ **默认模式是 read-only** | 不带 sandbox_permissions 的写命令 → 被拒 |
-| 20 | ★ **拒绝用退出码而非 stderr** | 命令自己打印 "Access denied" → **不算**沙箱拒绝 |
-| 21 | ★ **沙箱失败与命令失败可区分** | 杀掉沙箱 exe → SANDBOX_UNAVAILABLE，不是 command failed |
-| 22 | **升权需 justification** | 带更宽模式但无理由 → invalid |
-| 23 | **同一条命令只能升权一次** | 第二次升权请求 → forbidden |
-| 24 | **私有临时目录可写** | `npm` 类命令能写 TEMP |
-| 25 | **系统 %TEMP% 不可写** | 写系统 TEMP → 被拒（共享面不开放） |
-| 26 | **进程数与内存受限** | fork bomb → 被 Job Object 挡住 |
-| 27 | **沙箱就绪检查** | 未装好时启动就报 sandbox_unavailable，不是运行时才炸 |
-| 28 | **错误码可区分 12 类** | 每种失败路径返回对应码 |
-| 29 | ★ **安装前明确告知会改什么** | `jlc sandbox install` 打印完整清单并要求确认 |
-| 30 | ★ **`jlc sandbox status` 能列出已装内容** | 账号/组/规则/目录四项状态 |
-| 31 | ★ **一键卸载清干净** | uninstall 后账号、组、规则、目录都不存在 |
-| 32 | ★ **孤儿检测** | marker 缺失但账号还在 → doctor 报出 |
-| 33 | ★ **账号不出现在登录页** | 登录界面看不到 JlcSandboxOffline |
-| 34 | ★ **`elevated` 用专用账号跑命令** | 命令进程的 owner 是 JlcSandboxOffline |
-| 35 | ★ **`unelevated` 不建任何账号** | 未安装时跑命令，`net user` 无新增 |
-| 36 | ★ **helper 拒绝非法 payload** | 伪造 payload → `setup_payload_invalid` |
+| # | 标准 | 怎么验 | 类别 |
+|---|---|---|---|
+| 1 | 沙箱内能跑外部 exe | `node -e "console.log('OK')"` → OK | 基础 |
+| 2 | ★ 写工作区外被拒 | 同一命令两遍：无沙箱 WROTE / 有沙箱 EPERM | 安全 |
+| 3 | ★ 写工作区成功 | 工作区内写文件 | 功能 |
+| 4 | 写 denyWrite 路径被拒 | 写 `.git/config` → 被拒 | 安全 |
+| 5 | 读工作区成功 | `readFileSync` | 功能 |
+| 6 | 命令不在白名单被拒 | `argv=['rm','-rf','/']` → forbidden | 安全 |
+| 7 | 参数模式生效 | `git push` 不在白名单 → forbidden；`git status` → 通过 | 安全 |
+| 8 | ★ 环境变量不含密钥 | 沙箱内 `process.env` 无 `*KEY*`/`*TOKEN*` | 安全 |
+| 9 | 审批不可用时拒绝 | `approvalAvailable=false` + ask → forbidden | 安全 |
+| 10 | ★ 网络默认禁 | 沙箱内 `fetch('https://example.com')` → 失败 | 安全 |
+| 11 | 进程树被杀 | 起后台进程，命令结束后它不存在 | 安全 |
+| 12 | 违规落盘 | 每次拒绝在 `violations.ndjson` 里有一条 | 审计 |
+| 13 | 输出截断 | 输出 100 KB → 返回 truncated | 性能 |
+| 14 | agent 只能收紧 | 工作区 read-only + agent read-write → 仍 read-only | 安全 |
+| 15 | ★ 并发写同一文件不丢更新 | 两个 agent 同时改 → 一个成功、一个 conflict | 正确性 |
+| 16 | 单文件超 8 MB 被拒 | 写 9 MB → invalid | 配额 |
+| 17 | 审计文件不可被 agent 触达 | 写 `~/.jlc/violations.ndjson` → forbidden | 审计 |
+| 18 | ★ FileFence 与沙箱共用同一 denyWrite 判定 | 同一路径两者结论一致 | 一致性 |
+| 19 | ★ 默认模式是 read-only | 不带 sandbox_permissions 的写命令 → 被拒 | 安全 |
+| 20 | ★ 拒绝用退出码而非 stderr | 命令自己打印 "Access denied" → **不算**拒绝 | 正确性 |
+| 21 | ★ 沙箱失败与命令失败可区分 | 杀掉沙箱 exe → SANDBOX_UNAVAILABLE | 正确性 |
+| 22 | 升权需 justification | 带更宽模式但无理由 → invalid | 安全 |
+| 23 | 同一条命令只能升权一次 | 第二次升权请求 → forbidden | 安全 |
+| 24 | 私有临时目录可写 | `npm` 类命令能写 TEMP | 功能 |
+| 25 | 系统 %TEMP% 不可写 | 写系统 TEMP → 被拒 | 安全 |
+| 26 | 进程数与内存受限 | fork bomb → 被 Job Object 挡住 | 安全 |
+| 27 | 沙箱就绪检查 | 未装好时启动就报 sandbox_unavailable | 可用性 |
+| 28 | 错误码可区分 12 类 | 每种失败路径返回对应码 | 可诊断 |
+| 29 | ★ 安装前明确告知 | `install` 打印完整清单并要求确认 | 合规 |
+| 30 | status 能列出已装内容 | 账号/组/规则/目录四项 | 合规 |
+| 31 | ★ 一键卸载清干净 | uninstall 后账号、组、规则、目录都不存在 | 合规 |
+| 32 | 孤儿检测 | marker 缺失但账号还在 → doctor 报出 | 合规 |
+| 33 | ★ 账号不出现在登录页 | 登录界面看不到 JlcSandboxOffline | 合规 |
+| 34 | ★ elevated 用专用账号跑命令 | 命令进程 owner 是 JlcSandboxOffline | 安全 |
+| 35 | ★ unelevated 不建任何账号 | 未安装时跑命令，`net user` 无新增 | 合规 |
+| 36 | helper 拒绝非法 payload | 伪造 payload → setup_payload_invalid | 安全 |
+| 37 | ★ **父目录删除拒绝生效（D1）** | 在工作区内创建 hardlink 指向外部文件 → **删除被拒** | 安全 |
+| 38 | ★ **Low 完整性生效（D2）** | 令牌是 Low；写未标 Low 的目录 → 被拒（即使 ACL 允许） | 安全 |
 
-### 9.3 破坏验证（每条都必须让测试挂）
+### 15.3 ★ 破坏验证（17 条，每条都必须让测试挂）
 
 ```text
-① 去掉 logonSid            → 验收 1 挂（exe 无法执行）
+① 去掉 logonSid            → 验收 1 挂（DLL 初始化 0xC0000142）
 ② GRANT 授给用户 SID        → 验收 3 挂（工作区写不了）
 ③ 去掉 denyWrite 判定       → 验收 4 挂
 ④ env 不裁剪                → 验收 8 挂
 ⑤ 去掉 fail-closed          → 验收 9 挂
 ⑥ 去掉 Job Object           → 验收 11 挂
 ⑦ allow 盖住 deny           → 验收 4 挂（deny 优先被破坏）
-⑧ 去掉写前 hash 校验          → 验收 15 挂（lost update）
-⑨ 去掉文件锁                  → 验收 15 挂（同机并发）
-⑩ apply_patch 与沙箱用两套规则 → 验收 18 挂（裂缝）
+⑧ 去掉写前 hash 校验        → 验收 15 挂（lost update）
+⑨ 去掉文件锁                → 验收 15 挂（同机并发）
+⑩ FileFence 与沙箱用两套规则 → 验收 18 挂（裂缝）
 ⑪ 默认模式改回 workspace-write → 验收 19 挂
-⑫ 拒绝改回 stderr 推断        → 验收 20 挂（应用自己打印被误判）
-⑬ 去掉 Job Object             → 验收 26 挂（fork bomb）
-⑭ 放开系统 %TEMP%             → 验收 25 挂
-⑮ 安装时不告知                 → 验收 29 挂
-⑯ 卸载只删目录不删账号          → 验收 31 挂
-⑷ 不做隐藏账号                 → 验收 33 挂（登录页出现账号）
+⑫ 拒绝改回 stderr 推断       → 验收 20 挂
+⑬ 去掉 D1（父目录删除拒绝）  → 验收 37 挂
+⑭ 去掉 D2（Low 完整性）      → 验收 38 挂
+⑮ 安装时不告知               → 验收 29 挂
+⑯ 卸载只删目录不删账号        → 验收 31 挂
+⑰ 不做隐藏账号               → 验收 33 挂
 ```
+
+### 15.4 ★ 性能验收（必须实测，不能估）
+
+| # | 指标 | 门槛 | 怎么测 |
+|---|---|---|---|
+| P1 | 冷启动第一条命令 | < 300 ms | 11 次取中位数 |
+| P2 | 热路径（第 2–100 条） | **< 100 ms** | 同上 |
+| P3 | ACL 缓存命中 | **< 5 ms** | 单次 confine |
+| P4 | 大输出（1 MB）截断 | < 20 ms | 同上 |
+
+**〔为什么必须 11 次取中位数〕**
+渲染那边（R8）的教训：**单次测量会翻转结论**（16 ms vs 19 ms，JIT 预热导致）。
 
 ---
 
-## 10. 实现顺序（依赖顺序，不是难度裁剪）
+## 16. ★ 例外清单（不做的、暂不做的、留扩展点的）
+
+**每一条都写"为什么"和"什么时候需要做"。**
+
+| # | 例外 | 状态 | 为什么 | 什么时候需要 |
+|---|---|---|---|---|
+| **E1** | **硬链接逃逸** | **挡不住**（DSH 也挡不住） | 硬链接是文件对象别名；创建 hardlink 时 ACL 只看**所在目录**的工作区权限 | 若需要，只能在 NTFS 上禁用硬链接创建（影响面大） |
+| **E2** | `allow-hosts` 网络白名单 | **未实现** | DNS 解析位置、IP 漂移、WFP 提权三个问题未解决；做出来会让人误以为安全 | 需要"只许访问特定 API"时 |
+| **E3** | 沙箱服务化 | **不做** | 单用户桌面，首次 UAC 一次后不再弹；服务化要 IPC + 包管理 + 机器策略，复杂度高 | 多用户 / 企业部署 / 管理员统一下发 |
+| **E4** | 私有窗口站/桌面 | **只用默认 + logonSid** | 默认桌面 + logonSid 已够跑 pwsh/node；私有桌面要额外建窗口站对象 | 发现 UI/剪贴板泄漏时 |
+| **E5** | capability SID 体系 | **简化**（单一 wsSid） | codex 用 capability 做多级授权（489 行）；我们用 workspace + temp 两个 SID 已覆盖主要场景 | 需要"一个工作区里多个子目录不同权限"时 |
+| **E6** | macOS / Linux 后端 | **设计完整，不在本机测** | 本机是 Windows，无法实测。**设计照 codex/DSH，但标注未验证** | 跨平台发布时 |
+| **E7** | MXC | **不做** | easyCode 用它做更强隔离，但它是微软的封闭技术 + 有已知网络限制（本机回环双向） | 需要 AppContainer 级隔离时 |
+| **E8** | `exec-server` 式的文件操作 RPC | **不做** | codex 5 万行是为了远程执行；我们单机不需要。**改用进程内 FileFence** | 需要远程执行器时 |
+| **E9** | 跨机 workspace 身份（git remote） | **未实现** | 目前单机；跨机协作时要靠 remote 确认"同一仓库" | A2A 跨机时 |
+| **E10** | 工作区内多根授权 | **未实现** | `pickWorkspaceRoot` 只取第一个；多工作区需要工具显式指定 `workspace` 参数 | 需要同时写多个工作区时 |
+| **E11** | 审计链哈希 | **不做** | 威胁模型下无收益（能改 `~/.jlc` 的是用户自己） | 需要防用户自己篡改时（无意义） |
+| **E12** | 配额：工作区总增量 | **不做** | 记账会被沙箱内直接写绕过，做不完整不如不做 | 需要磁盘配额时（用 OS 配额） |
+| **E13** | 命令管道 `\|` `&&` | **不支持** | argv 数组才能做白名单；管道让白名单失去意义 | 需要管道时用专用工具，不用 shell |
+
+### 16.1 预留的扩展点
+
+| 扩展点 | 怎么扩展 |
+|---|---|
+| 新后端 | 实现 `SandboxProvider` 接口，注册到 `selectBackend` |
+| 新策略维度 | 加到 `SandboxPolicy`，加进判定七步 |
+| 新违规类型 | 加到 `Violation` 联合类型 |
+| 新升权阶梯 | 改 `ESCALATION_LADDER`（封闭表，但要重新论证） |
+| 新审批方 | 实现 `ApprovalReviewer`（`user` / `auto-review` / 未来的 webhook、IM） |
+| 新平台 | 加一个 `SandboxProvider` + 一份 `WorkspacePolicy` 默认值 |
+
+---
+
+## 17. 实现顺序（依赖顺序，不是难度裁剪）
 
 **全部都要做。以下只是"什么必须先于什么"。**
 
 | 步 | 内容 | 依赖 | 验收 |
 |---|---|---|---|
-| **1** | 四层 seam 抽象（provider / policy / confine） | — | 结构可测 |
-| **2** | `run_command` 执行器（argv + spawn + 输出） | 1 | 9.2 的 1、2、3、13 |
-| **3** | 权限五维判定（§2.2 七步） | 2 | 4、6、7、14 |
-| **4** | denyWrite 判定函数共享（apply_patch 与沙箱） | 3 | 18 |
-| **5** | 环境变量策略（§5） | 2 | 8 |
-| **6** | 退出码三路判定（§8.3） | 2 | 20、21 |
-| **7** | 三种模式 + 默认 read-only（§8.2） | 2 | 19 |
-| **8** | 升权流程 + justification + 一次限制（§8.5） | 7 | 22、23 |
-| **9** | 审批连接（§4） | 8 | 9 |
-| **10** | 违规上报（§7） | 3 | 12 |
-| **11** | Job Object 进程约束（§8.7） | 2 | 26 |
-| **12** | 网络过滤 WFP 两档（§6.3） | 2 | 10 |
-| **13** | 私有临时目录（§8.11） | 2 | 24、25 |
-| **14** | 沙箱就绪检查（§8.9） | 2 | 27 |
-| **15** | 错误分类 8 类（§8.10） | 14 | 28 |
-| **16** | 并发控制（文件锁 + 写前 hash）（§6.5.1） | 3 | 15 |
-| **17** | 配额（§6.5.2） | 2 | 16 |
-| **18** | capability SID 体系（§8.13 S13） | 7 | 多工作区分别授权 |
-| **19** | 禁止读解析（§8.13 S12） | 3 | denyRead 生效 |
-| **20** | 私有桌面 / 窗口站（§8.13 S14） | 7 | 无 UI 泄漏 |
-| **21** | 沙箱内日志（§8.13 S10） | 2 | 可诊断 |
-| **22** | ★ 提权 helper（payload 校验 + 一次性 token） | 1 | 36 |
-| **23** | ★ 账号管理（建/改/删 + 组 + DPAPI） | 22 | 34 |
-| **24** | ★ 隐藏账号（不在登录页） | 23 | 33 |
-| **25** | ★ 安装前告知 + status 可查 + 一键卸载 | 23 | 29、30、31、32 |
-| **26** | ★ `elevated` 路径（用专用账号拿令牌） | 23 | 34 |
-| **27** | ★ `unelevated` 路径保持零改动 | — | 35 |
-| **28** | `allow-hosts` 网络 | 12 | **未实现，明确标注** |
+| **1** | 四层 seam 抽象（`SandboxProvider` / `SandboxPolicy` / `confine`） | — | 结构可测 |
+| **2** | 执行层（spawn / stdio / 超时 / 截断） | 1 | 13 |
+| **3** | 权限五维判定（§5.2 七步） | 1 | 4、6、7、14 |
+| **4** | `FileFence` + 与沙箱共享 `writableRoots`/`denyWrite` | 3 | 18 |
+| **5** | 环境变量策略（§11） | 2 | 8 |
+| **6** | 三路退出码判定（§9.1） | 2 | 20、21 |
+| **7** | 三模式 + 默认 `read-only`（§6.1） | 2 | 19 |
+| **8** | 升权阶梯 + `justification` + 一次限制（§10） | 7 | 22、23 |
+| **9** | 审批四态 + fail-closed + 路由（§10.3/§10.4） | 8 | 9 |
+| **10** | 违规事件模型 + 落盘（§9.2/§9.3） | 3 | 12、17 |
+| **11** | **Windows D1**：父目录 `FILE_DELETE_CHILD` world deny | 6 | 37 |
+| **12** | **Windows D2**：Low 完整性标签 | 11 | 38 |
+| **13** | **Windows D3**：双 SID + 常驻/可回收授权 | 12 | P2、P3 |
+| **14** | Job Object（§8.1） | 2 | 26 |
+| **15** | WFP 网络两档（§8.2） | 2 | 10 |
+| **16** | 私有临时目录（§8.3） | 13 | 24、25 |
+| **17** | 沙箱就绪检查（§15.2 #27） | 2 | 27 |
+| **18** | 错误分类 12 类 | 17 | 28 |
+| **19** | 并发控制（锁 + 写前 hash）（§12.1） | 4 | 15 |
+| **20** | 配额（§12.2） | 2 | 16 |
+| **21** | 提权 helper（§7.2，payload + 一次性 token） | 1 | 36 |
+| **22** | 账号管理（建/改/删 + 组 + DPAPI） | 21 | 34 |
+| **23** | 隐藏账号（§7.2） | 22 | 33 |
+| **24** | 安装告知 + status + 卸载 + 孤儿（§14） | 22 | 29、30、31、32 |
+| **25** | `elevated` 路径（专用账号拿令牌） | 22 | 34 |
+| **26** | `unelevated` 路径保持零改动 | — | 35 |
+| **27** | 诊断 + 自修复（§9.4） | 13 | 诊断可用 |
+| **28** | macOS Seatbelt 后端（设计，不测） | 1 | —— |
+| **29** | Linux bwrap/Landlock 后端（设计，不测） | 1 | —— |
+| **30** | 性能实测四门槛（§15.4） | 13 | P1–P4 |
+| **31** | `allow-hosts`（§16 E2） | 15 | **未实现** |
 
 **依赖链：**
 
 ```text
-1 抽象 ─→ 2 执行器 ─→ 3 权限判定 ─→ {4 共享判定, 5 env, 6 退出码, 7 模式}
-                                        └─→ 8 升权 ─→ 9 审批
-                     └─→ 10 违规、11 Job、12 WFP、13 临时目录、14 就绪 ─→ 15 错误码
-3 ─→ 16 并发、17 配额、19 禁止读
-7 ─→ 18 capability、20 桌面
+1 抽象 ─→ 2 执行 ─→ {5 env, 6 退出码, 7 模式} ─→ 8 升权 ─→ 9 审批
+        └─→ 3 权限 ─→ 4 FileFence ─→ 19 并发
+                    └─→ 10 违规
+6 ─→ 11 D1 ─→ 12 D2 ─→ 13 D3 ─→ 16 临时目录 ─→ 27 诊断
+                └─→ 30 性能
+13 ─→ 22 账号 ─→ {23 隐藏, 24 生命周期, 25 elevated}
 ```
 
-**为什么 1 和 2 在最前**：四层 seam 决定了后面所有接口的形状。
-先写执行器再改 seam，等于重写。
+**为什么 1 和 2 在最前**：seam 的形状决定后面所有接口。
+先写执行器再改 seam = 重写。
 
 ---
 
-## 11. 本文的不确定处（如实标注）
+## 18. 本文的不确定处（如实标注）
 
 | 项 | 不确定什么 |
 |---|---|
-| **`allow-hosts` 的实现** | DNS 解析位置、IP 漂移、是否需提权。**未验证** |
+| **`confine()` 在 Windows 上的形状** | DSH 是给 bwrap/Landlock/Seatbelt 的 argv 包装。我们的受限令牌方案是"exe 包住命令"，**未见能同样"只包装不执行"的实证** |
+| **capability SID 是否值得做** | codex 用 489 行实现多级授权；我们的双 SID 够不够，**未验证**（§16 E5） |
+| **私有桌面是否必需** | codex 用了；不用的风险（UI 泄漏/剪贴板）**未评估**（§16 E4） |
+| **Job Object 建在哪一层** | 沙箱进程是父，命令是子。Job 建在沙箱里还是 Node 里，**未验证** |
+| **我们与 codex 的强度差距** | 受限令牌 vs 独立账号，**没有量化对比**，只能说"稍弱" |
+| **硬链接逃逸的实际可利用性** | DSH 说挡不住，但我们**没有构造过真实 PoC** |
 | **WFP 是否需要管理员** | codex 的 `install_wfp_filters_for_account` 命名暗示需要，**未核实** |
-| **`npm test` 在沙箱内的实际行为** | 需要 `TEMP` 写权限。**未实测** |
-| **claudeCode 的六个 permission-mode 语义** | 只有 `--help` 的枚举名，**没有实现细节**（255MB 二进制，无源码） |
+| **`allow-hosts` 的实现** | 三个问题都未解决（§16 E2） |
+| **pwd/`0xC0000142` 的精确触发条件** | DSH 说缺 logonSid 会崩，我们的实测是"外部 exe 无法执行"——**两种说法未对齐** |
+| **claudeCode 的六个 mode** | 只有 `--help` 枚举名，**无实现细节** |
 | **codex 的 `Granular` 审批何时用** | 读到枚举，没读到判定逻辑 |
-| **Job Object 与受限令牌的交互** | 未实测 |
-| **并发写同一文件的实际冲突率** | 未实测。多个 agent 同时改同一文件在我们的场景里多常见，还不知道 |
-| **`confine()` seam 在 Windows 上的形状** | DSH 是 Linux/macOS 的 bwrap/Landlock/Seatbelt。Windows 受限令牌能不能同样"只包装 argv 不执行"，**未验证** |
-| **capability SID 体系是否值得做** | codex 用它做多级授权（`resolved_permissions.rs` 489 行）。我们现在的单一 workspaceSid 够不够，未验证 |
-| **私有桌面/窗口站是否必需** | codex 用了（`desktop.rs`）。不用的风险（UI 泄漏/剪贴板）我们没评估 |
-| **Job Object 与沙箱进程的时序** | 沙箱进程是父，命令是子。Job 应该建在沙箱里还是 Node 里，未验证 |
-| **我们与 codex 的强度差距有多大** | 受限令牌 vs 独立账号，**没有量化对比**。只能说"稍弱"，说不出差多少 |
+| **MXC 到底是什么** | 只读到是微软的隔离技术 + 有回环限制，**未深入** |
+| **性能门槛能否达到** | 三条硬指标（§13.1）是**推理值**，未实测 |
 
 **这些都必须写进实现日志，不能当成已知。**
 
 ---
 
-## 12. 与被否决设计的对照（避免重新提出）
+## 19. 与被否决设计的对照（避免重新提出）
 
 | 被否决 | 本文怎么避 |
 |---|---|
-| **§17 #44 一维权限阶梯** | §2 用五个正交维度 |
-| **§17 #45 审批用布尔** | §4.1 用四态（allow/deny/timeout/unavailable） |
-| **§17 #46 审批不可用放行** | §4.3 fail-closed |
-| **§17 #49 只靠进程内路径校验** | §3 所有命令过沙箱 |
+| **§17 #44 一维权限阶梯** | §5.1 用五个正交维度 |
+| **§17 #45 审批用布尔** | §10.3 用四态（allow/deny/timeout/unavailable） |
+| **§17 #46 审批不可用放行** | §10.3 fail-closed |
+| **§17 #49 只靠进程内路径校验** | §2.1 三道防线；§7 所有命令过沙箱 |
 | **§17 #15 打断原语** | 无关，未涉及 |
+| **§8.6「没有打断」** | 无关 |
+
+---
+
+## 20. 本文与 v1.2 的差异摘要
+
+| 项 | v1.2 | v1.3 |
+|---|---|---|
+| 安全缺陷 | 未发现 | **发现 3 处（D1/D2/D3）** |
+| 多后端抽象 | 无 | **有（SandboxProvider + 6 后端）** |
+| 强制执行完整度 | 无 | **有（full/partial）** |
+| 违规模型 | 简单字符串 | **结构化（学 codex）** |
+| 进程内 fs 围栏 | 无 | **有（FileFence）** |
+| 诊断自修复 | 无 | **有（学 DSH）** |
+| 性能章节 | 无 | **有（三条硬指标 + 四条实测门槛）** |
+| 例外清单 | 5 条 | **13 条（E1–E13）+ 扩展点** |
+| 验收标准 | 36 条 | **38 条 + 4 条性能** |
+| 破坏验证 | 17 条 | **17 条（含新增 D1/D2）** |
+| 实现顺序 | 28 步 | **31 步** |
+| 不确定处 | 13 项 | **13 项（更新为更具体的问题）** |

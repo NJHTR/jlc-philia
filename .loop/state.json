@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 102,
+  "iteration": 103,
   "currentTask": null,
   "completed": [
     "patch",
@@ -94,7 +94,8 @@
     "write-apply-patch",
     "permission-design",
     "sandbox-full-design",
-    "sandbox-account-design"
+    "sandbox-account-design",
+    "perm-design-v13"
   ],
   "history": [
     {
@@ -1435,6 +1436,19 @@
       "accept": "verify-perm 66 条断言全过（保留进仓库）；文档 1524 行无控制字符；四轮渲染核验无回归；全量测试 1159/1158",
       "acceptExit": 0,
       "approach": "先实测用户机器真实状态再做设计；两条路径保留 unelevated；告知/可查/可清当硬要求；核验脚本保留"
+    },
+    {
+      "n": 103,
+      "task": "perm-design-v13",
+      "title": "权限/沙箱设计 v1.3（完整终态 + 三轮核验 322 条）",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "用户要求\"提前设计好全部、不考虑最小实现、六维度（安全/性能/效果/全面/覆盖度/例外）、开 loop 反复核验\"。产出 docs/permission-sandbox-design.md 2308 行 22 章 81 小节 + 三个保留进仓库的核验脚本（113+57+152=322 条断言）。★★发现三处真实安全缺陷：D1 缺父目录 FILE_DELETE_CHILD 的 world deny（后果：agent 能删工作区外文件，因为 Windows 删除检查可只看父目录 ACL 且不需 restricting SID 副署）；D2 缺 Low 完整性标签（少了内核完整性兜底）；D3 只有一个 SID（workspace 与 temp 耦合）。三条都来自 DSH sandbox-windows-acl 源码。实测确认：main.rs 里 DELETE_CHILD 只出现在 FILE_WRITE_MASK（GRANT 给工作区 SID），确实没向 world 做 DENY。★★统计口径两次自我纠正：先误说 codex 11,937 行/35 文件（只数 src 顶层），后说 19,134/58（递归）；真相是两者都对只是口径不同，src 下有 bin/conpty/elevated/unified_exec/wfp 五个子目录，已写进 §0.3 口径说明。另修正 easyCode 119→118 文件 30,251→30,202 行、setup_error 32→27 类、行数统一用 wc -l 语义（split 会多 1/文件）。★★正面解决一处内部冲突：v1.3 引入 danger-full-access 而旧文档说\"write_scope 最高是 workspace 没有 fs\"，新增 §6.6 调和——常驻权限范围只有 read-only/read-write 两值（read-write ≡ write_scope:workspace），danger-full-access 只作为逐次升权目标存在且必须 user 审批、只作用于该次调用、同一命令只一次、每次进 approvals.ndjson、类型层根本配不出默认值；并如实说它仍是\"无沙箱运行\"不是\"更宽的沙箱\"。★新增架构：SandboxProvider 多后端抽象、confine(argv)→argv 只包装、full/partial 强制执行完整度（Windows ACL 自认 partial）、FileFence 进程内围栏与沙箱共享 writableRoots、结构化违规事件模型、诊断自修复、错误分类 12 类、三条不变式、§7.8 每种文件操作策略表（含 rename 要查两个路径、硬链接挡不住的解释）、性能三条硬指标+四条实测门槛、例外清单 E1-E13。★三轮分工：一轮覆盖度与一致性、二轮独立事实核查（重新数源码+查系统，抓到 4 处真错误）、三轮覆盖度审计（威胁/机制/操作/异常/v1.2 对比反查，抓到 3 处真缺失并补齐）。★核验脚本本轮误报 6 次，最隐蔽的是块注释里写 **/.env 导致 */ 提前结束注释语法错。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "verify-perm 113 + verify-perm-facts 57 + verify-perm-coverage 152 = 322 条断言全过；文档 2308 行无控制字符；三个脚本保留进仓库；v1.2 备份在 .loop/perm-v12-backup.md",
+      "acceptExit": 0,
+      "approach": "先穷尽盘点四家源码再做设计；三轮核验分工（一致性/事实/覆盖度）；每轮脚本保留；发现缺陷如实标注"
     }
   ],
   "blocked": [],
@@ -1442,7 +1456,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现第 1 步：四层 seam 抽象（provider/policy/confine）",
+  "next": "实现 §17 第 1 步：四层 seam 抽象（SandboxProvider/SandboxPolicy/confine）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1936,12 +1950,6 @@
       "next": "实现并发控制后统计 conflict 发生次数。"
     },
     {
-      "what": "confine() seam 在 Windows 上的形状未验证",
-      "evidence": "DSH 的 confine 是给 bwrap/Landlock/Seatbelt 的 argv 包装；我们的受限令牌方案是\"沙箱 exe 包住命令\"，形状可能不同。",
-      "decision": "架构直接照搬前需先验证能否同样\"只包装不执行\"。",
-      "next": "实现第 1 步时先做个小实验确认。"
-    },
-    {
       "what": "与 codex 的强度差距未量化",
       "evidence": "受限令牌 vs 独立用户账号，只能说\"稍弱\"，说不出差多少。",
       "decision": "文档已如实承认，但没做对比实验。",
@@ -1964,6 +1972,24 @@
       "evidence": "日志里 MXC availability: false，源码里有 mxc-sandbox crate（easyCode 也有）。",
       "decision": "未研究 MXC 是什么机制，可能影响我们的选择。",
       "next": "若要深入，先查 mxc-sandbox 的实现。"
+    },
+    {
+      "what": "沙箱实现仍是 545 行，v1.3 设计目标约 8,400 行",
+      "evidence": "§17 列 31 步实现顺序；设计新增 D1/D2/D3 + 多后端抽象 + FileFence + 违规模型 + 诊断 + 生命周期。",
+      "decision": "本轮只做设计（用户要求先设计全部）。",
+      "next": "按 §17 的 31 步实现，第 1 步是四层 seam 抽象。"
+    },
+    {
+      "what": "D1/D2/D3 是设计里发现的真实漏洞，实现里还没有",
+      "evidence": "main.rs 的 DELETE_CHILD 只在 GRANT 掩码，没向 world 做 DENY；无 Low 完整性；单 SID。",
+      "decision": "已写进 §0.1 和验收 37/38 + 破坏验证 ⑬⑭。",
+      "next": "实现 §17 的第 11/12/13 步。"
+    },
+    {
+      "what": "硬链接逃逸没有真实 PoC",
+      "evidence": "DSH 承认挡不住（硬链接是文件对象别名），我们也标为 E1 例外，但从没构造过可复现的攻击。",
+      "decision": "文档如实标注\"没有构造过真实 PoC\"。",
+      "next": "若要确证，需在测试工作区里实际建 hardlink 指向外部文件再写。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

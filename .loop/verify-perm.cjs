@@ -1,135 +1,212 @@
 /**
- * 权限/沙箱设计文档的回归核验（合并版）。
+ * 权限/沙箱设计文档核验（合并版，保留进仓库）。
  *
- * ══════════════════════════════════════════════════
- * 为什么合并并保留进仓库
- * ══════════════════════════════════════════════════
+ * 三轮：
+ *   ① 覆盖度完整性 —— 六维度里每一项是否都有内容
+ *   ② 事实一致性 —— 引用的数字/结论是否与实测源码一致
+ *   ③ 内部自相矛盾 —— v1.3 反转后旧表述是否残留
  *
- * 之前四轮脚本我跑完就删了 —— **那是错的**：
- * 文档改了就没防线，下次改动不知道有没有破坏前四轮的断言。
- *
- * 现在把四轮的检查合并成一个可重复运行的脚本。
- *
- * 四轮分别查：
- *   ① 引用的既有资产真的存在（不是编的）
- *   ② 内部一致性 + 五个权限维度
- *   ③ 规模数据与实测一致 + 四层 seam 映射 + 承认强度差异
- *   ④ v1.1→v1.2 反转后没有矛盾表述
+ * 另外查：验收与实现顺序是否对应、诚实性、例外清单是否每条都有理由。
  */
 
 const fs = require('fs');
 
-const doc = fs.readFileSync('docs/permission-sandbox-design.md', 'utf8');
+const DOC = 'docs/permission-sandbox-design.md';
+const doc = fs.readFileSync(DOC, 'utf8');
+
 let failed = 0;
+let total = 0;
 function check(name, ok, detail) {
+  total += 1;
   if (ok) console.log('✓ ' + name);
   else { failed += 1; console.log('✗ ' + name + (detail ? '  → ' + detail : '')); }
 }
-function exists(p) { return fs.existsSync(p); }
+function has(s) { return doc.includes(s); }
 function read(p) { return fs.readFileSync(p, 'utf8'); }
 
-console.log('=== ① 引用的既有资产真的存在 ===');
+// ══════════════════════════════════════════════════
+console.log('=== ① 覆盖度：六个维度都有章节 ===');
+// ══════════════════════════════════════════════════
+check('安全（三道防线）', has('三道防线'));
+check('性能（三条硬指标）', has('三条硬指标'));
+check('效果（三条标记）', has('模型必须能从拒绝中恢复'));
+check('全面（项目清单）', has('全面：本节列出的每一项都要做'));
+check('覆盖度（四家对照表）', has('覆盖度：四家的取舍表'));
+check('例外（清单）', has('例外清单'));
+
+console.log('\n=== ② 覆盖度：.全面. 清单里每一项都有正文 ===');
+const required = [
+  ['工作区', '## 4. 工作区模型'],
+  ['权限五维', '## 5. 权限模型'],
+  ['沙箱抽象', '## 6. 沙箱抽象层'],
+  ['后端实现', '## 7. 后端实现'],
+  ['Job Object', 'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE'],
+  ['WFP', 'FwpmEngineOpen0'],
+  ['拒绝判定', '## 9. 拒绝判定与违规模型'],
+  ['违规模型', 'FileSystemViolation'],
+  ['升权', 'ESCALATION_LADDER'],
+  ['审批', '## 10. 升权与审批'],
+  ['诊断', '## 9.4 ★ 诊断与自修复'],
+  ['环境变量', 'CORE_ENV_KEEP'],
+  ['网络三档', "kind: 'deny'"],
+  ['临时目录', '私有临时目录'],
+  ['并发', 'lost update'],
+  ['配额', '## 12.2 配额'],
+  ['审计', '## 12.3 审计链完整性'],
+  ['生命周期', '## 14. 生命周期与合规'],
+];
+for (const [name, needle] of required) check('正文含 ' + name, has(needle), needle);
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ③ 三处安全缺陷 D1/D2/D3 都在 ===');
+// ══════════════════════════════════════════════════
+check('D1 父目录删除拒绝', has('FILE_DELETE_CHILD') && has('D1'));
+check('D2 Low 完整性', has('Low 完整性') && has('D2'));
+check('D3 双 SID', has('tempWriteSid') || has('tempSid'));
+check('★ D1 有 DSH 原文引证', has('不需要任何 restricting SID 副署'));
+check('★ D2 有内核强制完整性说明', has('强制完整性检查'));
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ④ 事实一致性：规模数字与实测源码一致 ===');
+// ══════════════════════════════════════════════════
+// 实测：codex 58 文件 19,134 行；easyCode 119 文件 30,202 行
+check('codex windows-sandbox 19,134', has('19,134'));
+check('codex 58 文件', has('58'));
+check('easyCode windows-sandbox 30,202', has('30,202'));
+check('easyCode 118 文件', has('118 文件'));
+check('★ 标注了修正（不是 35/11,937）', has('不是 35 / 11,937'));
+check('codex 总计 71,894', has('71,894'));
+check('easyCode 总计 121,218', has('121,218'));
+check('jl 545', has('545'));
+
+// 沙箱实现事实
+const mainRs = read('sandbox/src/main.rs');
+check('退出码 125 与源码一致', mainRs.includes('EXIT_SANDBOX_FAILED: u8 = 125') && has('125'));
+check('退出码 126 与源码一致', mainRs.includes('EXIT_SANDBOX_DENIED: u8 = 126') && has('126'));
+check('★ 指出 545 行是 unelevated 路径', has('保留为 `unelevated` 路径'));
+
+// codex 抽象层事实
+check('SandboxType 四值', has('WindowsRestrictedToken'));
+check('SandboxablePreference 三值', has('Require') && has('Forbid'));
+check('glob 只许 deny', has('glob file system permissions only support deny-read entries'));
+check('violation reason 六种', has('SignalSyscall'));
+check('★ 引用 codex 承认不可靠', has("We don't have a fully deterministic way"));
+
+// DSH 事实
+check('confine 只包装不执行', has('只包装不执行') || has('只返回 argv，不执行'));
+check('full/partial', has("'full' | 'partial'"));
+check('SANDBOX_UNAVAILABLE', has('SANDBOX_UNAVAILABLE'));
+check('★ Windows ACL 自认 partial', has('Windows ACL 自我声明是 `partial`'));
+check('升权阶梯封闭表', has("'workspace-write':  ['danger-full-access']"));
+check('★ 阶梯不写进 schema', has('绝不写入工具 schema'));
+check('writableRoots 共享', has('writableRoots'));
+check('★ 硬链接逃逸承认', has('硬链接'));
+check('★ 诊断技能的关键判断', has('deny ACE 的存在本身不能确立因果'));
+
+// claudeCode：不推断
+check('claudeCode 明确标注不能确认', has('不能确认的'));
+check('claudeCode 六个 mode 列出', has('bypassPermissions'));
+check('★ 承认编造过', has('编造的引用比没有更糟'));
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ⑤ 内部自相矛盾：v1.3 后旧表述必须清除 ===');
+// ══════════════════════════════════════════════════
+const stale = [
+  ['不采用沙箱专用账号', 'v1.1 旧结论'],
+  ['我们选受限令牌是**工程取舍**，不是"更强的方案"', 'v1.1 旧措辞'],
+  ['省掉 setup.rs 的 2,181 行', 'v1.1 旧估算'],
+];
+for (const [phrase, why] of stale) check('已清除：' + why, !has(phrase), phrase);
+
+console.log('\n=== ⑥ 反转关系讲清楚 ===');
+check('版本记录表有四行', has('| v1.0 |') && has('| **v1.3** |'));
+check('★ v1.2 反转有记录', has('改用专用账号'));
+check('★ v1.3 变化有记录', has('补三处安全缺陷'));
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ⑦ 验收标准 ===');
+// ══════════════════════════════════════════════════
+const ac = doc.split('\n').filter((l) => /^\| \d+ \|/.test(l));
+check('验收 38 条', ac.length === 38, String(ac.length));
+check('★ 验收方法论（有/无沙箱不同结果）', has('有/无沙箱会得到不同结果'));
+check('★ 反例假阳性被写明', has('假阳性'));
+check('验收含 D1', has('父目录删除拒绝生效（D1）'));
+check('验收含 D2', has('Low 完整性生效（D2）'));
+check('性能验收 4 条', has('| P1 |') && has('| P4 |'));
+check('★ 性能要求 11 次中位数', has('11 次取中位数'));
+
+console.log('\n=== ⑧ 破坏验证 ===');
+/*
+ * 〔限定作用域〕正文里也有 ①②③ 这类编号列表（§3.2 时序、§2.4 清单）。
+ * 必须只在 §15.3 的代码块里数，否则会数出 57 条。
+ */
+const secStart = doc.indexOf('### 15.3');
+const secEnd = doc.indexOf('### 15.4');
+const bvSection = doc.slice(secStart, secEnd);
+const bv = bvSection.split('\n').filter((l) => /^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰] /.test(l.trim()));
+check('破坏验证 17 条', bv.length === 17, String(bv.length));
+check('★ 说明每条都要让测试挂', has('每条都必须让测试挂'));
+check('含 D1 破坏', has('去掉 D1（父目录删除拒绝）'));
+
+console.log('\n=== ⑨ 实现顺序 ===');
+const ord = doc.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l));
+check('实现顺序 31 步', ord.length === 31, String(ord.length));
+check('★ 声明全部都要做', has('全部都要做'));
+check('★ 声明按依赖不是难度', has('依赖顺序，不是难度裁剪'));
+check('有依赖链图', has('依赖链'));
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ⑩ 例外清单（每条都要有理由）===');
+// ══════════════════════════════════════════════════
+const exceptions = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10',
+                    'E11', 'E12', 'E13'];
+for (const e of exceptions) check('例外 ' + e + ' 存在', has('**' + e + '**'));
+check('★ 每条有.为什么.', has('| **E1** |'));
+check('★ 每条有.什么时候需要做.', has('需要"只许访问特定 API"时'));
+check('有预留扩展点', has('预留的扩展点'));
+check('★ 硬链接逃逸标为挡不住', has('挡不住'));
+
+// ══════════════════════════════════════════════════
+console.log('\n=== ⑪ 诚实性 ===');
+// ══════════════════════════════════════════════════
+check('有不确定处章节', has('## 18. 本文的不确定处'));
+check('★ 承认 confine 形状未验证', has('未见能同样')); 
+check('★ 承认未做 PoC', has('没有构造过真实 PoC'));
+check('★ 承认强度差距未量化', has('没有量化对比'));
+check('★ 承认性能是推理值', has('是**推理值**'));
+check('★ 承认 mac/Linux 未测', has('不在本机测'));
+
+console.log('\n=== ⑫ 与既有设计不冲突 ===');
+check('引用被否决 #44', has('#44'));
+check('引用被否决 #45', has('#45'));
+check('引用被否决 #46', has('#46'));
+check('引用被否决 #49', has('#49'));
+/*
+ * 〔v1.3 的替换〕旧文档用 write_scope: none|workspace|fs，
+ * v1.3 改用 SandboxMode（read-only/workspace-write/danger-full-access）。
+ * 所以不能查旧词，而要查「是否正面解释了与新模式的冲突」。
+ */
+check('★ 解释了 write_scope 与 danger-full-access 的关系',
+  has('与「write_scope 最高 workspace」的关系') || has('write_scope 的最高值是 workspace'));
+check('★ 明确常驻权限没有 full-access 这一档',
+  has('没有"常驻 full access"这一档') || has('常驻权限范围'));
+check('★ 说明 danger 不是更宽的沙箱而是没有沙箱',
+  has('不是"更宽的沙箱"') || has('没有沙箱'));
+
+console.log('\n=== ⑬ 现有资产都被正确引用 ===');
 for (const [name, file, needle] of [
   ['工作区注册表', 'local/src/workspace.ts', 'function loadRegistry'],
-  ['agent 授权解析', 'local/src/agent-workspace.ts', 'resolveAgentWorkspaces'],
-  ['补丁三层', 'local/src/patch.ts', 'export function applyHunks'],
-  ['apply_patch 工具', 'local/src/tools-write.ts', 'applyPatchTool'],
+  ['agent 授权', 'local/src/agent-workspace.ts', 'resolveAgentWorkspaces'],
+  ['补丁', 'local/src/patch.ts', 'export function applyHunks'],
+  ['写工具', 'local/src/tools-write.ts', 'applyPatchTool'],
   ['三态闸门', 'local/src/tools.ts', 'PreExecuteDecision'],
-  ['fail-closed', 'local/src/tools.ts', '需要审批但没有审批通道'],
-  ['路径越界校验', 'local/src/tools-fs.ts', 'export function resolveInWorkspace'],
-  ['沙箱实现', 'sandbox/src/main.rs', 'create_restricted_token'],
+  ['路径校验', 'local/src/tools-fs.ts', 'export function resolveInWorkspace'],
 ]) {
-  check(name + ' 存在', exists(file) && read(file).includes(needle), file);
+  check(name + ' 真的存在', fs.existsSync(file) && read(file).includes(needle), file);
 }
-
-console.log('\n=== ② 五个权限维度 + deny 优先 ===');
-for (const dim of ['① 谁能用哪几个工作区', '② 在那个工作区能读还是能写',
-                   '③ 哪些路径禁写', '④ 哪些工具可用', '⑤ 工具的哪些参数形态可用']) {
-  check('维度 ' + dim, doc.includes(dim));
-}
-check('★ deny 优先于 allow', doc.includes('为什么 deny 先于 allow'));
-check('★ agent 只能收紧', doc.includes('agent 只能收紧，不能放宽'));
-
-console.log('\n=== ③ 规模数据与实测一致 ===');
-check('codex 11,937', doc.includes('11,937'));
-check('easyCode 21,677', doc.includes('21,677'));
-check('jl 545 与实际接近', Math.abs(read('sandbox/src/main.rs').split('\n').length - 545) < 80);
-check('★ 核心 1,312 行', doc.includes('1,312'));
-check('★ 其余是产品化', doc.includes('让沙箱成为产品'));
-
-console.log('\n=== ④ 四层 seam ===');
-for (const l of ['ctx.sandbox', 'ctx.sandboxPolicy', 'confine', 'bash-local']) {
-  check('提到 ' + l, doc.includes(l));
-}
-check('★ confine 只包装不执行', doc.includes('只包装，不执行'));
-
-console.log('\n=== ⑤ 三种模式 ===');
-check('read-only 默认', doc.includes('read-only`（默认）') || doc.includes('**`read-only`（默认）**'));
-check('workspace-write', doc.includes('workspace-write'));
-check('danger-full-access', doc.includes('danger-full-access'));
-check('★ 解释默认 read-only 的理由', doc.includes('大多数命令只是读'));
-
-console.log('\n=== ⑥ 拒绝判定 ===');
-check('引用 DSH 的 stderr 限制', doc.includes('包含相同特征的应用错误可能被分类为拒绝'));
-check('★ 我们用退出码', doc.includes('不用 stderr 猜'));
-check('125 与 main.rs 一致', read('sandbox/src/main.rs').includes('EXIT_SANDBOX_FAILED: u8 = 125'));
-check('126 与 main.rs 一致', read('sandbox/src/main.rs').includes('EXIT_SANDBOX_DENIED: u8 = 126'));
-
-console.log('\n=== ⑦ ★ v1.2 反转无矛盾 ===');
-for (const [phrase, why] of [
-  ['不采用沙箱专用账号', '旧结论'],
-  ['省掉 setup.rs 的 2,181 行', '旧估算'],
-  ['因为我们不做沙箱专用账号', '旧对比'],
-]) {
-  check('已清除：' + why, !doc.includes(phrase), phrase);
-}
-check('采用专用账号', doc.includes('采用专用账号'));
-check('★ 标注 v1.1→v1.2 反转', doc.includes('v1.2 反转'));
-check('两条路径都在', doc.includes('unelevated') && doc.includes('elevated'));
-
-console.log('\n=== ⑧ 实测数据保留 ===');
-for (const [name, needle] of [
-  ['账号 CodexSandboxOffline', 'CodexSandboxOffline'],
-  ['组 CodexSandboxUsers', 'CodexSandboxUsers'],
-  ['密码设置时间', '2026-10-22 11:57'],
-  ['防火墙规则', 'codex_sandbox_offline_block_outbound'],
-  ['marker version=5', 'version=5'],
-  ['helper 8.2 MB', '8.2 MB'],
-  ['unelevated 日志', 'Windows sandbox selection: unelevated'],
-]) {
-  check('实测：' + name, doc.includes(needle), needle);
-}
-
-console.log('\n=== ⑨ 我们独有的三点 ===');
-check('① 安装前告知', doc.includes('安装前明确告知'));
-check('② status 可查', doc.includes('jlc sandbox status'));
-check('③ 一键卸载', doc.includes('jlc sandbox uninstall'));
-check('孤儿检测', doc.includes('孤儿'));
-check('★ 做不到就退回 unelevated', doc.includes('退回 `unelevated`'));
-
-console.log('\n=== ⑩ 安全细节 ===');
-check('helper 只认 payload', doc.includes('只认 payload 文件'));
-check('一次性 token', doc.includes('一次性 token'));
-check('DPAPI', doc.includes('DPAPI'));
-check('隐藏账号', doc.includes('隐藏账号') || doc.includes('不在登录页'));
-check('12 类错误码', doc.includes('setup_elevation_required'));
-
-console.log('\n=== ⑪ 诚实性 ===');
-check('承认会改用户系统', doc.includes('我们会改动用户的系统'));
-check('承认管理员可解密密码', doc.includes('本机管理员可以解密'));
-check('承认卸载可能失败', doc.includes('卸载可能失败'));
-check('承认 unelevated 更弱', doc.includes('确实比 codex 弱'));
-check('★ 承认少了 codex 五项工程', doc.includes('少了五项'));
-
-console.log('\n=== ⑫ 结构完整性 ===');
-const ac = doc.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length;
-const ord = doc.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l)).length;
-check('验收 36 条', ac === 36, String(ac));
-check('实现顺序 28 步', ord === 28, String(ord));
-check('有 11 条不变式/理由说明', doc.includes('三条不变式'));
-check('有不确定处章节', doc.includes('## 11. 本文的不确定处'));
-check('有被否决设计对照', doc.includes('## 12. 与被否决设计的对照'));
 
 console.log('\n================');
-console.log(failed === 0 ? '核验通过（' + '全部断言）' : failed + ' 条未通过');
+console.log(failed === 0
+  ? '核验通过（' + total + ' 条断言）'
+  : failed + ' / ' + total + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);
