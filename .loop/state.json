@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 100,
+  "iteration": 101,
   "currentTask": null,
   "completed": [
     "patch",
@@ -92,7 +92,8 @@
     "virtual-scroll-r8",
     "unread-burst-p0p1",
     "write-apply-patch",
-    "permission-design"
+    "permission-design",
+    "sandbox-full-design"
   ],
   "history": [
     {
@@ -1407,6 +1408,19 @@
       "accept": "两轮核验 46+34 条断言全过；文档 848 行无控制字符；四轮渲染核验无回归；沙箱 S1 复验 6/6",
       "acceptExit": 0,
       "approach": "先盘点已有资产避免重造；复验真实二进制；两轮核验含遗漏自查；不确定处如实标注"
+    },
+    {
+      "n": 101,
+      "task": "sandbox-full-design",
+      "title": "沙箱章节按完整规模重写（545 → 目标 5700 行）",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "用户指出\"545 行远远不够，我们是宇宙级大项目，看看 codex dsh claudecode easyCode 怎么设计\"。★实测规模：codex Windows 沙箱 11,937 行/35 文件、easyCode 21,677 行/73 文件、jl 545 行/1 文件（4.6%）。★★最重要发现：codex 那 11,937 行里核心只有 1,312 行（token.rs 510 + acl.rs 802），其余 10,625 行是\"让沙箱成为产品\"——setup.rs 2181（提权helper+沙箱账号+防火墙）、spawn_prep 719（capability SID）、helper_materialization 566、resolved_permissions 489、wfp 422、identity 406、deny_read_resolver 384、allow 380、audit 366、process 356、其余22个约4800。我们 545 行≈那 1312 行的 40%，缺的全是产品化。★从 asar 提取 DSH 四个独立包（dsh-bash-sandbox 6170B / dsh-pwsh-sandbox 10407B / dsh-fs-sandbox 8047B / sandbox-local+policy），核心抽象是 confine(argv)→argv 只包装不执行、继承 bash-local 的进程机制；三种模式 read-only(默认)/workspace-write/danger-full-access；失败关闭 SANDBOX_UNAVAILABLE；三条不变式。★DSH 承认四条限制，其中两条我们完全没想到：①拒绝从 stderr 特征推断——应用打印相同文字会被误判为拒绝 ②异步后台 runner 失败无即时通道。★我们在一处比 DSH 强：DSH 必须兼容 bwrap/Landlock/Seatbelt 只有 stderr，我们有自己的沙箱进程能给独立退出码（125 沙箱失败/126 被拒），三路信号取优先级，不用 stderr 猜；但如实说将来加 Linux 后端限制会回来。★承认强度差异：codex 用独立沙箱用户账号+DPAPI+UAC 提权，我们用当前用户受限令牌——我们更弱但部署简单；文档明确写\"不是更强的方案\"\"不能声称和 codex 一样安全\"。★§8 从 48 行扩到 411 行（14 小节），全文 848→1253 行；验收 18→28 条、破坏验证 10→14 条、实现顺序 11→22 步（含依赖链图）、不确定处 7→13 项。★第三轮核验 58 条，特别查\"不虚报\"：545 与 main.rs 实际行数差<60、所有规模数字来自文件系统实测。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "三轮核验 46+34+58=138 条断言全过；文档 1253 行无控制字符；四轮渲染核验无回归",
+      "acceptExit": 0,
+      "approach": "从 asar 提取 DSH 源码读架构；实测三方规模；承认强度差异不美化；拒绝靠退出码而非 stderr"
     }
   ],
   "blocked": [],
@@ -1414,7 +1428,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现 run_command 工具（沙箱已就绪），然后权限四层",
+  "next": "实现第 1 步：四层 seam 抽象（provider/policy/confine）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1906,6 +1920,24 @@
       "evidence": "设计给了文件锁 + 写前 hash，但多个 agent 同时改同一文件在我们场景里多常见不知道。",
       "decision": "实现后要打点观测。",
       "next": "实现并发控制后统计 conflict 发生次数。"
+    },
+    {
+      "what": "沙箱仍是 545 行，设计目标约 5,700 行",
+      "evidence": "§8.13 列出要补的 12 项（S2 违规上报/WFP/Job Object/就绪检查/错误分类/临时目录/日志/路径规范化/禁止读/capability SID/私有桌面/四层 seam），约 5,150 行新增。",
+      "decision": "本轮只改文档。22 步实现顺序已排好。",
+      "next": "从第 1 步（四层 seam 抽象）开始实现。"
+    },
+    {
+      "what": "confine() seam 在 Windows 上的形状未验证",
+      "evidence": "DSH 的 confine 是给 bwrap/Landlock/Seatbelt 的 argv 包装；我们的受限令牌方案是\"沙箱 exe 包住命令\"，形状可能不同。",
+      "decision": "架构直接照搬前需先验证能否同样\"只包装不执行\"。",
+      "next": "实现第 1 步时先做个小实验确认。"
+    },
+    {
+      "what": "与 codex 的强度差距未量化",
+      "evidence": "受限令牌 vs 独立用户账号，只能说\"稍弱\"，说不出差多少。",
+      "decision": "文档已如实承认，但没做对比实验。",
+      "next": "若要量化，需要设计\"能绕过/不能绕过\"的对照用例。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
