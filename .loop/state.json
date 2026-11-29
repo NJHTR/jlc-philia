@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 112,
+  "iteration": 113,
   "currentTask": null,
   "completed": [
     "patch",
@@ -104,7 +104,8 @@
     "impl-step1-seam",
     "impl-step2-exec",
     "impl-step3-perm",
-    "impl-step4-fence"
+    "impl-step4-fence",
+    "impl-step5-env"
   ],
   "history": [
     {
@@ -1575,6 +1576,19 @@
       "accept": "新增 24 条测试（fence 22 + seam 2）全过；全量 1278/1277/0；六脚本全绿；破坏验证 fence 9/9 + seam 7/7",
       "acceptExit": 0,
       "approach": "共享函数而非复制实现；realpath 双保险验证必要性；测试必须断言前提"
+    },
+    {
+      "n": 113,
+      "task": "impl-step5-env",
+      "title": "第二段第 5 步：环境变量策略（验收 8）+ 修设计文档的 PCRE 语法错",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/env-policy.ts 295 行 + 27 条测试 + 破坏验证 8 条；并修正 docs §11.3。 ★★发现设计文档真错：§11.3 的 DEFAULT_ENV_EXCLUDE 写成 (?i)key —— 那是 PCRE 语法，JavaScript 的 RegExp 不支持内联标志（实测 new RegExp(\"(?i)key\") 抛 Invalid group）。如果照抄，compilePatterns 会在第一条规则就抛错，整个环境变量策略跑不起来；而这是安全策略，\"跑不起来\"最坏是有人注释掉排除规则导致凭证全漏。修法：规则不带标志，编译时统一加 i；理由——环境变量名在 Windows 不区分大小写、凭证变量实际写法多样，统一不区分大小写是安全方向的选择（宁可多排除不可漏排除）。测试「默认排除规则全部能被编译」钉住这条。 ★威胁是真实的：本机 ~/.claude/settings.json 就有明文 ANTHROPIC_AUTH_TOKEN，agent 跑 env 就能拿到。 ★★顺序不能变：inherit → exclude → includeOnly → set。若 exclude 在 inherit 之前，白名单会把变量加回来，\"白名单里名叫 TOKEN 的变量\"就漏了。破坏③顺序错抓到 3 条。set 放最后且不受过滤——它是调用方明确要求注入的值，若也被 exclude 拦掉会因名字有敏感词被误杀，显式>隐式。 ★core 模式的真实代价：我一开始断言 HARMLESS_VAR 被保留，那是测试前提错——core 下只有白名单里的才保留，HARMLESS_VAR 不在白名单，被排除是正确行为。白名单的代价就是\"有用的非标准变量也被排除\"，换来\"不需逐条判断哪个是凭证\"。 ★★破坏⑥三次才抓到：第一次破坏的是 exclude 那一路的 excluded.push(name)，但默认策略走的是白名单那一路，破坏毫无影响；第二次片段写多了几行，而 excluded.push(name) 在源码里出现三处（白名单不命中/exclude命中/includeOnly不命中），多行片段只匹配一处；第三次用 all:true + 只匹配 excluded.push(name); 三处全打，抓到 4 条。教训：破坏无效比测试太弱更常见；判断方法是手动破坏一次直接看运行时数据（我跑诊断脚本，破坏前后 excluded 完全一样，一眼看出没生效）。 ★顺带补强了真测试缺口：原来\"excluded 不带值\"断言太弱，补成三条（每项不含 =、不含任何凭证值、整个 JSON 无 sk- 前缀）。 破坏⑦一开始编译失败：return 插到 catch 开头让后面 throw 成不可达代码，TS 对不可达代码里的 unknown 更严格 → 改成替换整个 catch 体。 全量 1305 tests / 1303 pass / 1 fail；那 1 条是既有 fsx-race.test.ts「并发写同一路径 200 次」1/3 概率偶发，第 99 轮就见过，与本轮 env-policy 改动无关，记为 FLAKY 不是回归。六脚本全绿。",
+      "testsBefore": 1278,
+      "testsAfter": 1305,
+      "accept": "env-policy 27/27；破坏验证 8/8 抓到且还原干净；六脚本全绿；全量 1305/1303/1（那 1 条是既有 fsx-race 偶发 FLAKY）",
+      "acceptExit": 0,
+      "approach": "设计文档先用实测验证语法可用性；顺序敏感的逻辑专门测顺序；破坏无效时看运行时数据而非读代码"
     }
   ],
   "blocked": [],
@@ -1582,7 +1596,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 5 步：环境变量策略（§11），验收 8",
+  "next": "第二段第 6 步：三路退出码判定（§9.1），验收 20、21",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2140,6 +2154,12 @@
       "evidence": "脚本原设计是\"全部跑完统一还原\"，中途被杀就留下坏代码，导致后续在坏文件上打补丁。",
       "decision": "已改成每条破坏后 try/finally 立刻还原。",
       "next": "所有破坏验证脚本都要遵守这个模式。"
+    },
+    {
+      "what": "fsx-race.test.ts「并发写同一路径 200 次」约 1/3 概率偶发失败",
+      "evidence": "本轮 4 次全量跑中 1 次失败；第 99 轮也见过同样现象；失败信息与并发写临时文件有关。",
+      "decision": "记为 FLAKY，不在本轮修（与本轮改动无关）。",
+      "next": "若要修，需要查 fsx.writeFileAtomic 在 Windows 上的 rename 竞争。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

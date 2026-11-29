@@ -2183,6 +2183,17 @@ interface EnvPolicy {
 
 ### 11.3 ★ 默认值
 
+> **★ v1.6 修正：排除规则不能用 `(?i)` 内联标志。**
+>
+> 初稿把这些规则写成 `'(?i)key'` —— 那是 **PCRE** 的语法。
+> **JavaScript 的 RegExp 不支持**（实测 `new RegExp('(?i)key')` 抛
+> "Invalid group"）。
+>
+> 如果照抄，第一条规则就会抛错，整个策略跑不起来。
+>
+> **正确做法**：规则写成不带标志的形式，**编译时统一加 `i` 标志**。
+> 环境变量名在 Windows 上本来就不区分大小写，统一加 `i` 也是对的语义。
+
 ```ts
 const CORE_ENV_KEEP = [
   // 运行必需（缺了命令跑不起来，见 §7.1 的崩溃码教训）
@@ -2197,11 +2208,17 @@ const CORE_ENV_KEEP = [
 ];
 
 const DEFAULT_ENV_EXCLUDE = [
-  '(?i)key', '(?i)token', '(?i)secret', '(?i)password', '(?i)passwd',
-  '(?i)credential', '(?i)auth', '(?i)private', '(?i)session',
-  '(?i)^AWS_', '(?i)^AZURE_', '(?i)^GCP_', '(?i)^GITHUB_', '(?i)^GITLAB_',
+  'key', 'token', 'secret', 'password', 'passwd',
+  'credential', 'auth', 'private', 'session',
+  '^AWS_', '^AZURE_', '^GCP_', '^GITHUB_', '^GITLAB_',
 ];
+// 编译时统一加 i 标志 —— 见上面的修正说明
 ```
+
+**〔为什么统一加 `i` 而不是逐条决定〕**
+环境变量名在 Windows 上不区分大小写；在 POSIX 上区分，但凭证变量的
+实际写法（`AWS_KEY` / `aws_key` / `Aws_Key`）都可能出现。
+**统一不区分大小写是安全方向的选择** —— 宁可多排除，不可漏排除。
 
 ### 11.4 一个反直觉的取舍
 
