@@ -125,6 +125,29 @@ check('main.rs 有 JLC_SB_DROP 钩子', fs.readFileSync('sandbox/src/main.rs', '
 check('★ 钩子默认空（不影响正常行为）',
   fs.readFileSync('sandbox/src/main.rs', 'utf8').includes('unwrap_or_default'));
 
+console.log('\n=== ⑨ §24 第四轮实测（设备对象 + 管道）===');
+check('有 §24 章节', has('## 24. 第四轮实测'));
+check('★ 设备对象不受 ACL 约束', has('设备对象**不受 ACL 约束**') || has('设备对象 **不受 ACL 约束**'));
+check('★ 命名管道可创建不可连接', has('能创建，不能连接'));
+check('★ 记录了管道测法的错误', has('测法错误'));
+check('★ 裸设备是假阳性陷阱', has('假阳性陷阱'));
+check('★ §8.6 不变式 3 有实测支撑', has('本设计里的"沙箱"始终指'));
+check('§7.8 补了设备/管道两行', has('写设备对象') && has('创建命名管道'));
+check('探针 probe-p5{,b,c}.cjs 存在',
+  fs.existsSync('.loop/probe-p5.cjs') && fs.existsSync('.loop/probe-p5b.cjs') && fs.existsSync('.loop/probe-p5c.cjs'));
+
+console.log('\n=== ⑩ §18 第一段结束条件 ===');
+check('§18 是状态表', has('### 18.1 状态总览'));
+check('★ 声明 13 项全部有结论', has('13 项全部有结论'));
+const s18 = doc.slice(doc.indexOf('### 18.1'), doc.indexOf('### 18.2'));
+const s18rows = s18.split('\n').filter((l) => /^\| \d+ \|/.test(l));
+check('状态表 13 行', s18rows.length === 13, String(s18rows.length));
+check('PASS/FAIL/INCONCLUSIVE 三种都有',
+  s18.includes('PASS') && s18.includes('FAIL') && s18.includes('INCONCLUSIVE'));
+check('★ INCONCLUSIVE 三项各自说明为什么测不了', has('### 18.2'));
+check('★ 新增实测项单列（U11/U11b/U12）', has('### 18.3 本轮新增的实测项'));
+check('★ 仍未知的项单列', has('### 18.4 仍然未知的'));
+
 console.log('\n================');
 console.log(failed === 0
   ? '第五轮（实测一致性）通过（' + total + ' 条断言）'

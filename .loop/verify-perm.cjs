@@ -161,7 +161,7 @@ const ordStart = doc.indexOf('## 17. 实现顺序');
 const ordEnd = doc.indexOf('## 18. 本文的不确定处');
 const ordSection = doc.slice(ordStart, ordEnd);
 const ord = ordSection.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l));
-check('实现顺序 31 步', ord.length === 31, String(ord.length));
+check('实现顺序 33 步', ord.length === 33, String(ord.length));
 check('★ 声明全部都要做', has('全部都要做'));
 check('★ 声明按依赖不是难度', has('依赖顺序，不是难度裁剪'));
 check('有依赖链图', has('依赖链'));
@@ -180,12 +180,12 @@ check('★ 硬链接逃逸标为挡不住', has('挡不住'));
 // ══════════════════════════════════════════════════
 console.log('\n=== ⑪ 诚实性 ===');
 // ══════════════════════════════════════════════════
-check('有不确定处章节', has('## 18. 本文的不确定处'));
-check('★ 承认 confine 形状未验证', has('未见能同样')); 
+check('★ §18 已改为状态表（第一段结束条件）', has('## 18. 不确定处') && has('### 18.1 状态总览'));
+check('★ confine 形状已实测 PASS（不再说未见实证）', has('| 1 | `confine()` 在 Windows 上的形状 | **PASS**')); 
 check('★ 硬链接改为实测结论（不再说没有 PoC）',
   has('实测被拒') && !has('没有构造过真实 PoC'));
-check('★ 承认强度差距未量化', has('没有量化对比'));
-check('★ 承认性能是推理值', has('是**推理值**'));
+check('★ 强度差距仍标 INCONCLUSIVE', has('与 codex 的强度差距') && has('没有量化方法'));
+check('★ 性能已实测（不再是推理值）', has('| **U6-P1** | 冷启动') && has('46.2 ms'));
 check('★ 承认 mac/Linux 未测', has('不在本机测'));
 
 console.log('\n=== ⑫ 与既有设计不冲突 ===');

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 107,
+  "iteration": 108,
   "currentTask": null,
   "completed": [
     "patch",
@@ -99,7 +99,8 @@
     "perm-v13-source-table",
     "probe-phase1",
     "probe-acl-wfp",
-    "probe-keepalive"
+    "probe-keepalive",
+    "probe-devices-phase1-done"
   ],
   "history": [
     {
@@ -1505,6 +1506,19 @@
       "accept": "六脚本全绿（perm 135 + facts 57 + coverage 163 + goal 64 + probe 56 + sandbox2 11 = 486）；文档 v1.5 2970 行 25 章；全量测试 1159/1158/0",
       "acceptExit": 0,
       "approach": "诊断钩子做对照实验；测不了就标 INCONCLUSIVE 不包装成 PASS；实测结论落成回归测试"
+    },
+    {
+      "n": 108,
+      "task": "probe-devices-phase1-done",
+      "title": "第一段收尾：设备对象不受 ACL 约束 + 命名管道可创建不可连接 + §18 改状态表",
+      "outcome": "PASS",
+      "strategy": "PROBE",
+      "note": "第一段结束条件达成。★U12 设备对象：read-only 策略 exit=125（未实现），写 \\.\nul 无沙箱与沙箱内都 OK → **设备对象不受工作区 ACL 约束**，因为 ACL 是目录级的、设备走不同对象管理器路径。这是设计缺口：§6.1 说 read-only 只允许 \\.\nul，但 ACL 管不了设备，要在令牌层做。★U11 命名管道：我第一次用 fs.openSync(pipeName) 当客户端得到 EPERM 判成\"沙箱拒绝管道\"——**测法错误**，文件 API 开管道名本来就该失败。修正后用 net.connect：listen OK / connect FAIL EPERM / recv 到不了。准确结论是**管道可创建但不可连接**。★U11b 裸设备假阳性：\\.C: 两侧都 open OK 但 read1 EISDIR（被当目录，不构成绕过），\\.PhysicalDrive0 两侧都 EPERM（未提权导致，不能当作沙箱生效的证据）。★§18 从\"问题列表\"改成\"状态表\"，13 项各有结论：PASS 4 项（confine 形态/WFP 引擎/0xC0000142/性能）、FAIL→已改设计 2 项（Job Object 层级/硬链接部分）、INCONCLUSIVE 3 项（capability SID 单工作区测不了/私有桌面 UI 风险测不了/强度差距没量化方法）、不做或不影响 4 项。★四条断言随设计演进失效并更新：实现顺序 31→33、承认 confine 未验证→已 PASS、强度差距措辞变了、承认性能是推理值→已实测。这不是缺陷是\"文档在进步断言没跟上\"。★第 7 次踩引号坑：把 Markdown 内联进模板字符串被反引号截断，改法是把插入内容写成独立 .md 片段文件。★六脚本 503 条断言全绿。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "六脚本全绿（perm 136 + facts 57 + coverage 163 + goal 64 + probe 72 + sandbox2 11 = 503）；文档 v1.6 3117 行 26 章；§18 状态表 13 项全有结论；全量测试 1159/1158",
+      "acceptExit": 0,
+      "approach": "分步探测避免一步定论；测法错误要能识别并修正；§18 从问题列表改成状态表作为第一段结束条件"
     }
   ],
   "blocked": [],
@@ -1512,7 +1526,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "继续第一段：测 U11（命名管道/设备对象）与 U12（只读模式下的必需 sink）",
+  "next": "第二段开始：按 §17 第 1 步实现四层 seam 抽象",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2054,10 +2068,16 @@
       "next": "实现 §17 第 14/15 步时落地。"
     },
     {
-      "what": "4 项 U 编号仍待测（U8/U9 INCONCLUSIVE + U11 命名管道 + U12 只读 sink + 诊断修复 + WFP 过滤器）",
-      "evidence": "U8 需多工作区授权、U9 需 UI 风险测试能力、U11/U12 需设备对象实验、诊断修复需先实现诊断、WFP 过滤器会改系统状态。",
-      "decision": "第一段未完成。",
-      "next": "下一轮测 U11（命名管道/设备对象）+ U12（只读 sink \\\\.\\nul），这两项能直接测。"
+      "what": "第一段已完成，第二段（实现）未开始",
+      "evidence": "§18 状态表 13 项全有结论；六脚本 503 断言全绿；文档 v1.6。但 sandbox/src/main.rs 仍只有 545 行 + 诊断钩子，local/src 还没跑通 seam。",
+      "decision": "第一段结束条件已达成，可以进第二段。",
+      "next": "第二段第 1 步：四层 seam 抽象（SandboxProvider/SandboxPolicy/confine）。"
+    },
+    {
+      "what": "设备对象不受 ACL 约束 —— read-only 模式的实现缺口",
+      "evidence": "实测 \\.\nul 在沙箱内可写；ACL 是目录级管不了设备。",
+      "decision": "要在令牌层做（去掉设备访问权），不能靠 ACL。",
+      "next": "实现 read-only 模式时必须处理，否则\"只允许 NUL\"这句不成立。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

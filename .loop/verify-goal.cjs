@@ -111,9 +111,9 @@ for (let i = 1; i <= 13; i += 1) {
 check('例外 E1-E13 全在', exCount === 13, String(exCount));
 check('每条既有"为什么"又有"什么时候需要"', has('| **E1** |') && has('什么时候需要'));
 check('有预留扩展点', has('预留的扩展点'));
-check('有不确定处章节', has('## 18. 本文的不确定处'));
-check('不确定处 >= 10 项', doc.slice(doc.indexOf('## 18.'), doc.indexOf('## 19.'))
-  .split('\n').filter((l) => /^\| \*\*/.test(l)).length >= 10);
+check('★ §18 已改为状态表', has('## 18. 不确定处') && has('### 18.1 状态总览'));
+check('§18 状态表 >= 13 行', doc.slice(doc.indexOf('### 18.1'), doc.indexOf('### 18.2'))
+  .split('\n').filter((l) => /^\| \d+ \|/.test(l)).length >= 13);
 
 // ══════════════════════════════════════════════════
 console.log('\n=== ⑥ 核验脚本至少三轮且保留 ===');
