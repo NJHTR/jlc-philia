@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 116,
+  "iteration": 117,
   "currentTask": null,
   "completed": [
     "patch",
@@ -108,7 +108,8 @@
     "impl-step5-env",
     "impl-step6-exit",
     "impl-step78-mode-escalation",
-    "impl-step9-approval"
+    "impl-step9-approval",
+    "impl-step10-violation"
   ],
   "history": [
     {
@@ -1631,6 +1632,19 @@
       "accept": "新增 27 条测试全过；全量 1382/1381/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
       "acceptExit": 0,
       "approach": "fail-closed 落到 isApproved 的单一判断；auto-review 三层保护；测试只声称它真正验证的那一层"
+    },
+    {
+      "n": 117,
+      "task": "impl-step10-violation",
+      "title": "第二段第 10 步：违规事件模型 + 落盘（验收 12、17）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/violation.ts 330 行 + 24 条测试 + 破坏验证 12 条。 ★★为什么必须结构化不是字符串：字符串只能人读；结构化能做统计（summarize 能数出\"被拒最多的路径/命中最多规则\"）、告警、审计（含被拒的）。破坏⑧排序反了抓 2 条、⑨不取 topN 抓 1 条。 ★违规原因六种因为处置不同：policy-denied 改策略或换路径 / permission-denied 真被 OS 挡 / read-only-file-system 模式问题升权 / parent-delete-denied 对应 D1。 ★★NDJSON 而不是 JSON 数组：追加写 O(1) 不需读全量重写、尾部损坏不毁前文、可直接 grep/tail。测试直接模拟\"写两行后截断第二行→第一行仍能读\"。破坏④改成数组格式抓 3 条、⑪让损坏行抛错抓 1 条。 ★序号必须跨实例续接（countExisting+1）：序号是\"谁先谁后\"的依据，重启后从 1 开始会撞号。破坏③抓 1 条。 ★★审计本身不能成为泄漏源：①snippet 必须截断到 512 并加\"…（已截断）\"标记——不加标记读日志的人会以为输出就这么多，这和静默丢弃是同一个问题 ②looksLikeSecret 做写入前自检（识别 sk-/ghp_/AKIA/32位十六进制），诚实说明它靠模式匹配不是真正凭证识别，是\"明显错误的兜底\"不是\"安全保证\"。破坏①②⑩各抓 2/2/1 条。 ★★验收 17：默认路径 <jlcHome>/violations.ndjson，两道防线（路径不在任何工作区→resolveInWorkspace 挡；沙箱 ACL 只授工作区→内核挡），测试验证①。破坏⑥路径相对抓 1 条、⑦文件名不一致抓 2 条。 ★没有持久化时也必须留痕（MemoryViolationSink 降级），降级不等于跳过——否则\"它试过什么\"永远无法回答。 ★★破坏验证第 4 次\"编译失败\"：破坏④用了 writeFileSync 但源文件没 import。改法：破坏同时改两处（补 import + 改写法）。四次\"破坏无效\"谱系：99/112/115 是 if(false) 改变类型推断；116 是字面值与枚举无交集 TS2367；117 是未 import 的函数；111/113 是多行片段只匹配一处/破坏无影响细节。共同点：破坏代码本身也是代码要满足编译约束，且\"破坏生效\"要先验证再拿它验测试。 全量 1406/1405/0；六脚本全绿；破坏验证 12/12 抓到且还原干净。",
+      "testsBefore": 1382,
+      "testsAfter": 1406,
+      "accept": "新增 24 条测试全过；全量 1406/1405/0；六脚本全绿；破坏验证 12/12 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "结构化以便统计；NDJSON 而非数组；审计不能成为泄漏源；破坏本身也要过编译"
     }
   ],
   "blocked": [],
@@ -1638,7 +1652,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 10 步：违规事件模型 + 落盘（§9.2/§9.3），验收 12、17",
+  "next": "第二段第 11 步：Windows D1（父目录 FILE_DELETE_CHILD world deny）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
