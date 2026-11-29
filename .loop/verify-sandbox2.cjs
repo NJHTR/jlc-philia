@@ -386,6 +386,90 @@ try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
   }
 }
 
+// ⑫ ★★ 脚本解析：.cmd/.bat/.ps1 必须由解释器执行
+{
+  const { spawnSync: sp } = require('child_process');
+
+  function setupS() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-script-'));
+    const w = path.join(dir, 'ws');
+    const td = path.join(dir, 'temp');
+    fs.mkdirSync(w, { recursive: true });
+    fs.mkdirSync(td, { recursive: true });
+    const pol = path.join(dir, 'p.json');
+    fs.writeFileSync(pol, JSON.stringify(
+      { write_scope: 'workspace', workspace: w, temp_dir: td }, null, 2));
+    return { dir, w, td, pol };
+  }
+
+  function runIn(pol, argv, env) {
+    const r = sp(EXE, ['--policy', pol, '--', ...argv], {
+      encoding: 'utf8', timeout: 90000,
+      env: { ...process.env, ...(env || {}) },
+    });
+    return { status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+  }
+
+  // ① ★★ npm --version（无扩展名，靠 PATHEXT 解析到 npm.cmd）
+  {
+    const s = setupS();
+    const r = runIn(s.pol, ['npm', '--version']);
+    check('★★ 脚本解析：npm --version 在沙箱内可跑（无扩展名 → PATHEXT）',
+      r.status === 0 && /^\d+\./.test(r.out),
+      'exit=' + r.status + ' out=' + r.out.slice(0, 30) + ' err=' + r.err.split('\n')[0].slice(0, 80));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ② npm.cmd 显式扩展名
+  {
+    const s = setupS();
+    const r = runIn(s.pol, ['npm.cmd', '--version']);
+    check('★ 脚本解析：npm.cmd 显式扩展名可跑', r.status === 0 && /^\d+\./.test(r.out),
+      'exit=' + r.status);
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ③ PE 不被改写（node 仍是 Native）
+  {
+    const s = setupS();
+    const r = runIn(s.pol, [nodeExe, '-e', 'console.log("PE-OK")']);
+    check('★ 脚本解析：PE 不被改写（node -e 正常）',
+      r.status === 0 && r.out === 'PE-OK', 'exit=' + r.status + ' out=' + r.out.slice(0, 30));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ④ 工作区内的 .cmd 文件
+  {
+    const s = setupS();
+    const cmdPath = path.join(s.w, 'test.cmd');
+    fs.writeFileSync(cmdPath, '@echo off\necho CMD-FILE-OK\n', 'utf8');
+    const r = runIn(s.pol, [cmdPath]);
+    check('★ 脚本解析：工作区内 .cmd 可跑', r.status === 0 && r.out.includes('CMD-FILE-OK'),
+      'exit=' + r.status + ' out=' + r.out.slice(0, 30));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ⑤ .ps1 用 -File（不是 -Command）
+  {
+    const s = setupS();
+    const psPath = path.join(s.w, 'test.ps1');
+    fs.writeFileSync(psPath, 'Write-Output "PS-FILE-OK"\n', 'utf8');
+    const r = runIn(s.pol, ['powershell.exe', '-NoProfile', '-File', psPath]);
+    check('★ 脚本解析：.ps1 用 -File 可跑', r.status === 0 && r.out.includes('PS-FILE-OK'),
+      'exit=' + r.status + ' out=' + r.out.slice(0, 30));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ⑥ 不存在的命令仍然失败（不是"什么都放过"）
+  {
+    const s = setupS();
+    const r = runIn(s.pol, ['definitely-not-a-real-command-xyz', '--version']);
+    check('★★ 脚本解析：不存在的命令仍然失败（没有变成"什么都放过"）',
+      r.status !== 0, 'exit=' + r.status + '（不该是 0）');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+}
+
 console.log('\n================');
 console.log(failed === 0 ? '沙箱 S1 回归验收通过' : failed + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);

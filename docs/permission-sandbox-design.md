@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.8
+# 工作区 · 权限 · 沙箱：完整设计 v1.9
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.8**（终态设计 + 六轮实测修正） |
+| 版本 | **v1.9**（终态设计 + 七轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -31,6 +31,7 @@
 | **v1.6** | **设备对象不受 ACL 约束；命名管道可创建不可连接；裸设备实验是假阳性陷阱** | 第四轮探针（见 §24） |
 | **v1.7** | **D2（Low 完整性）实现会破坏工作区写，已默认关闭并钉住缺陷** | 第五轮探针（见 §25） |
 | **v1.8** | **D3（双 SID）是真实功能修复；另发现 .cmd/.ps1 无法 spawn** | 第六轮探针（见 §26） |
+| **v1.9** | **`.cmd`/`.ps1` spawn 失败是 PATHEXT 未解析；已修复，npm 可跑** | 第七轮探针（见 §27） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3462,3 +3463,114 @@ git --version   → 0    正常（git.exe 是 PE）
 
 **这不是 D3 的问题**，但它是"沙箱内跑不了主流工具"的真实缺口，
 优先级高于任何纵深防御。**记录为下一步要处理。**
+---
+
+## 27. 第七轮实测：`.cmd` / `.ps1` 无法 spawn —— 已修复
+
+> 探针：`.loop/probe-cmd.cjs` / `probe-script.cjs`
+> 可重复运行：`node .loop/probe-script.cjs`
+
+### 27.1 现象
+
+```text
+npm --version   → 125  CreateProcessAsUserW 失败，错误码 2147942402
+tsc --version   → 125  同上
+git --version   → 0    正常
+```
+
+`2147942402` = `ERROR_BAD_EXE_FORMAT`。
+
+### 27.2 根因（实测确认）
+
+```text
+where npm  →  C:\nvm4w\nodejs\npm
+              C:\nvm4w\nodejs\npm.cmd
+```
+
+**`npm` 不是可执行映像，是 `.cmd` 批处理脚本。**
+
+`CreateProcessAsUserW` 的 PE 加载器只能直接执行**可执行映像**。
+`.cmd` / `.bat` 是批处理文本、`.ps1` 是 PowerShell 脚本 ——
+必须由解释器读进去。
+
+**这不是权限问题**（沙箱内 `cmd.exe` / `powershell.exe` 都跑得动）。
+
+### 27.3 修复：spawn 前重写 argv
+
+```text
+npm --version
+  → cmd.exe /d /c "npm --version"
+
+foo.ps1 a b
+  → powershell.exe -NoProfile -NonInteractive -File foo.ps1 a b
+```
+
+**四个设计细节：**
+
+| 细节 | 为什么 |
+|---|---|
+| `cmd /d` | 关掉 AutoRun —— 用户注册的 AutoRun 会污染输出、拖慢启动、改变行为 |
+| `cmd /c` 接**一整条字符串** | `/c` 只取一个命令字符串；拆成多参数会让 cmd 把后面的当它自己的开关 |
+| `.ps1` 用 `-File` 而非 `-Command` | `-Command` 会把后续文本当 PowerShell 代码解析，参数里的引号/分号语义会变。**文件名可信、参数不可信** |
+| `ComSpec` 而不是硬编码路径 | 精简系统或重定向环境下硬编码会失败 |
+
+### 27.4 ★★ 第一版修复不完整：`npm` 仍然失败
+
+**第一版只按扩展名字符串判断** → `npm`（无扩展名）被判成 `Native` → 仍走 PE 加载器 → 125。
+
+**实测对比：**
+
+```text
+✗ npm --version        → 125   （argv[0] 无扩展名）
+✓ npm.cmd --version    → 10.9.2
+```
+
+**Windows 的 PATHEXT 机制会把 `npm` 解析到 `npm.cmd`，但分类器只看原始字符串。**
+
+### 27.5 第二版：按 PATHEXT 探测
+
+```rust
+fn probe_with_pathext(program: &str) -> Option<PathBuf> {
+    // 已有扩展名 → 直接返回
+    // 否则按 PATHEXT（.COM;.EXE;.BAT;.CMD）在"当前目录 + PATH"里找
+}
+```
+
+**两个要点：**
+
+1. **必须同时看当前目录** —— Windows 的搜索顺序是"当前目录 → PATH"，
+   工作区里的 `npm.cmd` 应该能跑
+2. **用 `Path::extension()` 而不是 `contains('.')`** ——
+   文件名里可能有点（如 `node.js` 目录）
+
+### 27.6 修复后的实测
+
+```text
+✓ npm --version（.cmd）              → 10.9.2
+✓ npm.cmd --version（显式扩展名）    → 10.9.2
+✓ npx --version（.cmd）              → 10.9.2
+✓ node -e（PE 对照）                 → PE-OK
+✓ cmd /c echo（解释器对照）          → CMD-OK
+✓ powershell -Command（解释器对照）  → PS-OK
+✓ .ps1 用 -File 执行                 → PS-FILE-OK
+✓ 工作区内的 .cmd 文件               → CMD-FILE-OK
+```
+
+**全部通过。**
+
+### 27.7 ★ 一条"没有变宽松"的断言
+
+```text
+definitely-not-a-real-command-xyz --version  → 仍然失败
+```
+
+**脚本解析不应该把"找不到的命令"变成"放过"。**
+这条断言防止"解析逻辑过度兜底"这种回归。
+
+### 27.8 剩余限制（如实标注）
+
+| 限制 | 说明 |
+|---|---|
+| `pwsh` 不支持 | 本机只装 Windows PowerShell 5.1。用 `powershell.exe` 是唯一可靠选择；若要支持 pwsh 应在 policy 里配置而不是猜 |
+| `.vbs` / `.js`（WSH）不支持 | 未实测需求，暂不处理 |
+| 探测失败的兜底 | `probe_with_pathext` 返回 `None` 时原样交给 `CreateProcessAsUserW`，由它报错 —— 错误信息仍来自系统 |

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 120,
+  "iteration": 121,
   "currentTask": null,
   "completed": [
     "patch",
@@ -112,7 +112,8 @@
     "impl-step10-violation",
     "impl-step11-d1",
     "impl-step12-d2",
-    "impl-step13-d3"
+    "impl-step13-d3",
+    "fix-cmd-ps1-spawn"
   ],
   "history": [
     {
@@ -1687,6 +1688,19 @@
       "accept": "main.rs 编译通过；verify-sandbox2 25 条全过（含 D3 七条）；六脚本全绿；全量 1406/1405/0；D3 实测为真实功能修复（不传 temp_dir 不可写、传了可写、剥离 SID 又不可写）",
       "acceptExit": 0,
       "approach": "先探针证明是真实需求再实现；ACE 写成功但仍失败时查令牌侧；Path == 是词法比较要 canonicalize"
+    },
+    {
+      "n": 121,
+      "task": "fix-cmd-ps1-spawn",
+      "title": "修复 .cmd/.ps1 无法 spawn（npm/tsc 跑不了）—— 根因是 PATHEXT 未解析",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出：main.rs 1037→1238 行（classify_script + resolve_script_command + probe_with_pathext）；docs 升 v1.9 新增 §27；两个探针；verify-sandbox2 加到 31 条（+6 条脚本解析）。 ★根因实测：where npm 给出 C:\\nvm4w\\nodejs\\npm 与 npm.cmd —— npm 不是可执行映像而是 .cmd 批处理脚本。CreateProcessAsUserW 的 PE 加载器只能执行可执行映像，2147942402 = ERROR_BAD_EXE_FORMAT。这不是权限问题（沙箱内 cmd.exe/powershell.exe 都能跑）。 ★修复：spawn 前重写 argv —— npm --version → cmd.exe /d /c \"npm --version\"；foo.ps1 a b → powershell.exe -NoProfile -NonInteractive -File foo.ps1 a b。四个设计细节：①cmd /d 关 AutoRun（用户注册的 AutoRun 会污染输出拖慢启动改变行为）②/c 接一整条字符串（/c 只取一个命令字符串，拆成多参数会让 cmd 把后面的当它自己的开关）③.ps1 用 -File 而非 -Command（-Command 会把后续文本当代码解析，参数里引号分号语义会变；文件名可信参数不可信）④用 ComSpec 而非硬编码（精简系统或重定向环境会失败）。 ★★第一版修复不完整：只按扩展名字符串判断 → npm（无扩展名）被判成 Native → 仍走 PE 加载器 → 125。实测对比 npm --version 125 但 npm.cmd --version 10.9.2。Windows 的 PATHEXT 会把 npm 解析到 npm.cmd，但分类器只看原始字符串。这个发现只有靠实测才能得到——代码\"看起来对\"、.cmd 分支也确实生效，唯独最常见的用法（不带扩展名）失败。 ★第二版：按 PATHEXT 探测。两个要点：①必须同时看当前目录（Windows 搜索顺序是\"当前目录→PATH\"，工作区里的 npm.cmd 应该能跑）②用 Path::extension() 而不是 contains(\".\")（文件名里可能有点，如 node.js 目录）。 ★修复后实测全过：npm/npm.cmd/npx/node -e/cmd /c echo/powershell -Command/.ps1 -File/工作区内.cmd 都正常；且 definitely-not-a-real-command 仍然失败——脚本解析不应该把\"找不到的命令\"变成\"放过\"，这条断言防止解析逻辑过度兜底。 ★第 11 次踩反引号陷阱：在生成脚本里写 Rust 注释时，`where npm` 的反引号提前结束了模板字符串。改法：把那段改成数组 join（L.push(...)），全程不用模板字符串。规律：写生成脚本时植入的文本里不能有反引号，用数组+单引号字符串最稳。 ★剩余限制如实标注（§27.8）：pwsh 不支持（本机只装 PowerShell 5.1）、.vbs/.js(WSH) 不支持（未实测需求）、探测失败时原样交给 CreateProcessAsUserW 由它报错。 全量 1406/1405/0；verify-sandbox2 31 条全过；六脚本全绿。",
+      "testsBefore": 1406,
+      "testsAfter": 1406,
+      "accept": "main.rs 编译通过；verify-sandbox2 31 条全过（含脚本解析六条）；六脚本全绿；全量 1406/1405/0；npm/npx 在沙箱内实测可跑（10.9.2）",
+      "acceptExit": 0,
+      "approach": "先实测根因（不是权限是 PE 加载器）；第一版不完整就用对比实测发现 PATHEXT 缺口；断言\"没有变宽松\"防止过度兜底"
     }
   ],
   "blocked": [],
@@ -1694,7 +1708,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "修 .cmd/.ps1 无法 spawn（§26.7）—— 这挡住\"沙箱内能跑 npm/tsc\"，优先级高于 §17 剩余步骤",
+  "next": "第二段第 14 步：PID 树清理（§8.1，Job Object 实测失效后的替代）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2282,12 +2296,6 @@
       "evidence": "表格行数 31 但最大编号 32。",
       "decision": "不影响内容，断言按实际行数 31。",
       "next": "可把 32 改成 31 修编号。"
-    },
-    {
-      "what": ".cmd / .ps1 无法在沙箱内 spawn（npm/tsc 跑不了）",
-      "evidence": "npm --version 与 tsc --version 返回 125，CreateProcessAsUserW 错误码 2147942402 (ERROR_BAD_EXE_FORMAT)；git.exe (PE) 正常。",
-      "decision": "本轮未修（与 D3 无关），记录为下一步优先项。",
-      "next": "需要在沙箱内通过 cmd.exe /c 或解析 .cmd 的垫片目标来 spawn。优先级高于 §17 剩余纵深防御步骤。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

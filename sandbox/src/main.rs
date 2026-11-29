@@ -958,10 +958,197 @@ unsafe fn deny_delete_child_for_world(path: &Path) -> Res<()> {
 /// 本函数不改变行为，只是把这个事实显式记下来供后续调整。
 const _DELETE_CHILD_NOTE: () = ();
 
+/// 脚本类型（由扩展名决定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptKind {
+    /// 可执行映像（PE）：直接 spawn。
+    Native,
+    /// 批处理：需要 cmd.exe。
+    Batch,
+    /// PowerShell：需要 powershell.exe。
+    PowerShell,
+}
+
+/// 按 PATHEXT 在 PATH 里探测一个无扩展名的程序。
+///
+/// 〔为什么需要〕实测：npm --version 失败（125），但 npm.cmd --version 成功。
+/// 因为 argv[0] 是 "npm"（无扩展名），我的分类器看不到 PATHEXT 解析。
+///
+/// 〔返回什么〕
+///   Some(实际路径)  —— 找到了
+///   None            —— 没找到（交给 CreateProcessAsUserW 自己报错）
+///
+/// 〔为什么返回路径而不是只返回扩展名〕
+/// 拿到路径就能直接当 lpApplicationName 用，省掉一次搜索；
+/// 也便于诊断输出"实际跑的是哪个文件"。
+fn probe_with_pathext(program: &str) -> Option<PathBuf> {
+    let p = Path::new(program);
+    /*
+     * 已有扩展名 → 不用探测。
+     * 〔为什么用 extension 而不是 contains(".")〕
+     * 文件名里可能有点（如 node.js 目录），extension 才准确。
+     */
+    if p.extension().is_some() {
+        return Some(p.to_path_buf());
+    }
+
+    let pathext = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    let path_var = std::env::var("PATH").unwrap_or_default();
+
+    /*
+     * 〔为什么要同时看当前目录〕
+     * Windows 的搜索顺序是"当前目录 → PATH"。
+     * 工作区里的 npm.cmd 应该能跑。
+     */
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd);
+    }
+    for d in path_var.split(';') {
+        if !d.trim().is_empty() {
+            dirs.push(PathBuf::from(d));
+        }
+    }
+
+    for ext in pathext.split(';') {
+        let ext = ext.trim();
+        if ext.is_empty() {
+            continue;
+        }
+        for dir in &dirs {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// 由 argv[0] 的扩展名判断脚本类型。
+///
+/// 〔为什么看扩展名而不是看文件内容〕
+/// ① 扩展名是 Windows 的约定，where 命令给出的就是 npm.cmd
+/// ② 读文件内容要处理编码、BOM、目录不可读等一堆边界情况
+/// ③ 扩展名错的文件本来就跑不了（PE 加载器也会拒）
+///
+/// 〔为什么不搜索 PATH〕
+/// CreateProcessAsUserW 自己会按 PATH 搜索（lpApplicationName 为 null 时）。
+/// 我们只需要**改写**，不需要解析成绝对路径。
+fn classify_script(program: &str) -> ScriptKind {
+    /*
+     * 〔为什么要小写比较〕Windows 路径不区分大小写，
+     * 实际文件可能是 NPM.CMD。
+     */
+    let lower = program.to_ascii_lowercase();
+    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        ScriptKind::Batch
+    } else if lower.ends_with(".ps1") {
+        ScriptKind::PowerShell
+    } else {
+        ScriptKind::Native
+    }
+}
+
+/// 把一条 argv 重写成"解释器 + 脚本 + 参数"。
+///
+/// 〔返回什么〕可直接交给 CreateProcessAsUserW 的 argv。
+///
+/// 〔为什么不在这里拼命令行字符串〕
+/// 拼命令行是 spawn_with_token 的职责（它需要知道引号规则）。
+/// 这里只做**结构改写** —— 让两个关注点分开。
+fn resolve_script_command(command: &[String]) -> Vec<String> {
+    let Some(program) = command.first() else {
+        return command.to_vec();
+    };
+
+    /*
+     * 〔★ 关键：先按 PATHEXT 探测实际文件〕
+     * 实测：npm --version 失败（argv[0] 无扩展名 → 被判 Native），
+     *       npm.cmd --version 成功。
+     * 所以必须探测到真实文件，才能判断"是否需要解释器"。
+     */
+    let probed = probe_with_pathext(program);
+    let effective = match probed.as_ref() {
+        Some(p) => p.to_string_lossy().to_string(),
+        None => program.clone(),
+    };
+
+    match classify_script(&effective) {
+        ScriptKind::Native => command.to_vec(),
+        ScriptKind::Batch => {
+            /*
+             * 〔为什么把原始 argv 拼成一条命令行再传〕
+             * cmd /c 取**一个**命令字符串。若拆成多个参数，
+             * cmd 会把第一个当命令、后面的当它自己的开关。
+             *
+             * 实测（probe-cmd ②）用的是 cmd.exe /c "npm --version" ——
+             * 即一整条字符串作为单个参数。
+             */
+            let mut out = vec![cmd_exe(), "/d".into(), "/c".into()];
+            /*
+             * 〔为什么用探测到的绝对路径替换 argv[0]〕
+             * 相对名会被 cmd 再搜索一次，两次搜索的 PATH 可能不同
+             * （cmd 会重新读环境）。用绝对路径消除这个不确定性。
+             */
+            let mut rewritten: Vec<String> = vec![effective.clone()];
+            rewritten.extend(command.iter().skip(1).cloned());
+            out.push(build_batch_command_line(&rewritten));
+            out
+        }
+        ScriptKind::PowerShell => {
+            /*
+             * -File 直接执行脚本；参数按脚本位置参数传。
+             * 为什么不用 -Command：参数会被 PowerShell 解析，
+             * 引号与分号的语义会变。文件名可信、参数不可信。
+             */
+            let mut out = vec![
+                powershell_exe(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-File".into(),
+                effective.clone(),
+            ];
+            out.extend(command.iter().skip(1).cloned());
+            out
+        }
+    }
+}
+
+/// 拼出给 cmd /c 的一条命令行。
+fn build_batch_command_line(command: &[String]) -> String {
+    command.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ")
+}
+
+/// cmd.exe 的路径。
+///
+/// 〔为什么用 ComSpec 而不是硬编码〕
+/// ComSpec 是 Windows 的标准约定；硬编码 System32 路径在
+/// 精简系统或重定向环境下会失败。
+fn cmd_exe() -> String {
+    std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_string())
+}
+
+/// powershell.exe 的路径。
+///
+/// 〔为什么不用 pwsh〕实测本机**没有** pwsh（只有 Windows PowerShell 5.1）。
+/// 用 powershell.exe 是这台机器上唯一可靠的选择。
+/// 若将来要支持 pwsh，应在 policy 里配置而不是猜。
+fn powershell_exe() -> String {
+    "powershell.exe".to_string()
+}
+
 unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
     unsafe {
+        /*
+         * ★ 先解析脚本类型 —— .cmd/.bat/.ps1 必须由解释器执行。
+         * 见 classify_script / resolve_script_command 的注释。
+         */
+        let resolved = resolve_script_command(command);
+
         // Windows 只接受单一命令行，参数要自己拼
-        let cmdline = command
+        let cmdline = resolved
             .iter()
             .map(|p| quote(p))
             .collect::<Vec<_>>()
