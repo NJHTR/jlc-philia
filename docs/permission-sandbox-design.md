@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.11
+# 工作区 · 权限 · 沙箱：完整设计 v1.12
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.11**（终态设计 + 九轮实测） |
+| 版本 | **v1.12**（终态设计 + 十轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -34,6 +34,7 @@
 | **v1.9** | **`.cmd`/`.ps1` spawn 失败是 PATHEXT 未解析；已修复，npm 可跑** | 第七轮探针（见 §27） |
 | **v1.10** | **PID 树清理落地；验收 39/40/41 全过，后台进程不再残留** | 第八轮探针（见 §28） |
 | **v1.11** | **私有临时目录会话生命周期落地；路径注入防护 + 三个环境变量** | 第九轮（见 §29） |
+| **v1.12** | **apply_patch 能绕开禁写规则（改 .git/config / .env）—— 已修复** | 第十轮探针（见 §30） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3809,4 +3810,99 @@ session-temp 测试   24/24
                      （跑三次都是 0；偶发失败是既有的 fsx-race）
 破坏验证            9/9 抓到且还原干净
 六脚本              全绿
+```
+---
+
+## 30. 第十轮实测：apply_patch 能绕开禁写规则 —— 已修复（真实安全缺口）
+
+> 探针：`.loop/probe-fence-gap.cjs` / `probe-fence2.cjs`
+> 破坏验证：`.loop/destroy-fence-wire.cjs`
+
+### 30.1 ★★ 实测确认的缺口
+
+**接 FileFence 之前：**
+
+```text
+[②] apply_patch 改 .env        → ok=true，内容变成 "SECRET=stolen"
+[①] apply_patch 改 .git/config → ok=true，内容变成 "PWNED\nline2"
+[④] 越界路径                    → forbidden（已有检查生效）
+```
+
+**`DEFAULT_DENY_WRITE` 明确禁止这两类路径，但 `tools-write.ts` 从来没调用 `FileFence`。**
+
+### 30.2 后果（不是理论风险）
+
+| 路径 | 后果 |
+|---|---|
+| `.git/config` | 改 `hooksPath` 能让 **git 执行任意命令** —— 提权路径 |
+| `.env` | 写进去等于**种凭证** |
+| `.github/workflows/*` | 改 CI 定义 = **让别人的 PR 在你的仓库跑代码** |
+
+### 30.3 根因：两道检查只做了一道
+
+```text
+resolveInWorkspace()  三重检查：① 有授权 ② 非绝对路径 ③ 在根内
+                      ✗ 不知道 denyWrite 规则
+                      ✗ 不做 realpath（符号链接逃逸）
+FileFence             补的正是这两点 —— 但没被调用
+```
+
+### 30.4 修复后实测
+
+```text
+.git/config → forbidden  deny-write-rule：.git/**    内容未变 ✅
+.env        → forbidden  deny-write-rule：**/.env    内容未变 ✅
+app.ts      → ok=true                                正常可写 ✅
+```
+
+### 30.5 三个设计细节
+
+**① 为什么抛 `forbidden` 而不是 `invalid`**
+
+这是**策略拒绝**，不是模型写错了补丁格式。
+归到 `invalid` 会让模型反复"修正"一个根本不该做的操作。
+
+**② 为什么用 `workspace-write` 而不是 `policy.mode`**
+
+`apply_patch` 本身就是写操作 —— 它出现在这里就说明调用方允许写。
+真正"能不能写"由 `executeTool` 的闸门与审批决定（第 16 步）。
+若这里再用 `read-only` 挡，会让「审批通过后仍写不了」——**语义错**。
+
+**破坏 ⑤（改成 read-only）抓到 2 条**，正是这个错误的证据。
+
+**③ 为什么检查发生在「解析之后、写盘之前」**
+
+补丁的约定是**要么全成，要么不做**。
+检查必须在计算阶段与写盘之前 —— 否则会出现「半应用」状态。
+
+**测试 `补丁里有一个禁写路径 → 整批都不写`** 直接钉住这条。
+
+### 30.6 破坏验证：5 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 忽略 fence 的拒绝（缺口回归） | **6 条** |
+| ② | deny 时仍然继续写 | **6 条** |
+| ③ | 把 `forbidden` 改成 `invalid` | **6 条** |
+| ④ | 不传 `workspaceRoot`（过度封锁） | 2 条 |
+| ⑤ | 用 `read-only` 模式 | 2 条 |
+
+**④⑤ 抓到的是「过度封锁」** —— 它们证明测试**同时**覆盖了
+「该拒的拒」与「该放的放」两个方向。
+
+### 30.7 ★ 一条删掉的破坏 —— 不可观测
+
+| 破坏 | 为什么不可观测 |
+|---|---|
+| ⑥ 只对 `update` 检查，跳过 `add` | `op` 是 `'create'` 还是 `'write'`，`FileFence` 实现里**两者走同一条 deny 检查**（都命中 `DEFAULT_DENY_WRITE`）→ 互换行为完全不变 |
+
+**按诚实原则删掉**（与第 119/122/124 轮同样处理）。
+
+### 30.8 验证
+
+```text
+tools-write-fence 测试   10/10
+全量测试                 1,453 tests / 1,452 pass / 0 fail
+破坏验证                 5/5 抓到且还原干净
+六脚本                   全绿
 ```

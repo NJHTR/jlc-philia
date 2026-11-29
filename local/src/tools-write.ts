@@ -44,6 +44,8 @@ import {
   type PatchFile,
 } from './patch.js';
 import { ToolError, type ToolDefinition, type ToolRunContext } from './tools.js';
+import { createFileFence, fencePolicyOf, type FileFence } from './file-fence.js';
+import { DEFAULT_SANDBOX_MODE, type SandboxPolicy } from './sandbox-seam.js';
 import { resolveInWorkspace } from './tools-fs.js';
 
 export interface ApplyPatchArgs {
@@ -134,6 +136,27 @@ export function applyPatchTool(): ToolDefinition<ApplyPatchArgs, ApplyPatchOutpu
     kind: 'edit',
     isConcurrencySafe: () => false,
     async execute(args, ctx) {
+      /*
+       * ★ 第 17 步：造 FileFence。
+       *
+       * 〔为什么每次 execute 都新建〕FileFence 无状态（只有可写根与 deny 规则），
+       * 每次新建成本极低（实测 ACL 授权 0.137 ms，而这里是纯计算）。
+       * 缓存它反而会引入"策略改了但 fence 没更新"的隐患。
+       *
+       * 〔为什么要 workspace-write 而不是 policy.mode〕
+       * apply_patch 本身就是写操作 —— 它出现在这里就说明调用方允许写。
+       * 真正的"能不能写"由 executeTool 的 preExecute 闸门与审批决定（第 16 步）。
+       * 若这里再用 read-only 挡，会让"审批通过后仍写不了"——语义错。
+       */
+      const fencePolicy: SandboxPolicy = fencePolicyOf(
+        {
+          mode: DEFAULT_SANDBOX_MODE === 'read-only' ? 'workspace-write' : DEFAULT_SANDBOX_MODE,
+          workspaceRoot: ctx.workspaceRoot ?? '',
+        },
+        { defaultAccess: 'read-write' },
+      );
+      const fence: FileFence = createFileFence();
+
       // ① 解析补丁（形状错 → invalid，模型能自己纠正）
       let parsed;
       try {
@@ -163,6 +186,41 @@ export function applyPatchTool(): ToolDefinition<ApplyPatchArgs, ApplyPatchOutpu
           throw new ToolError('invalid', `路径里混进了补丁标记：${file.path}`);
         }
         const abs = resolveInWorkspace(ctx, file.path);
+
+        /*
+         * ★ 第 17 步：FileFence 检查（实测确认这是真缺口）。
+         *
+         * 〔实测（probe-fence-gap.cjs / probe-fence2.cjs）〕
+         * 接 FileFence 之前：
+         *   apply_patch 改 .env        → ok=true，"SECRET=stolen"
+         *   apply_patch 改 .git/config → ok=true，"PWNED\nline2"
+         * 而 DEFAULT_DENY_WRITE 明确禁止这两类路径 ——
+         * 说明 FileFence（第 4 步写的）根本没被调用。
+         *
+         * 〔后果〕改 .git/config 的 hooksPath 能让 git 执行任意命令；
+         * 改 .env 能种凭证。这是真实的提权路径，不是理论风险。
+         *
+         * 〔为什么在这里而不是更早〕
+         * resolveInWorkspace 只做三重检查（授权/非绝对/在根内），
+         * 它不知道 denyWrite 规则，也不做 realpath。
+         * FileFence 补的正是这两点 —— 必须在拿到规范化路径之后调用。
+         */
+        const fenceResult = fence.check(
+          { op: file.kind === 'add' ? 'create' : 'write', target: abs },
+          fencePolicy,
+        );
+        if (fenceResult.kind === 'deny') {
+          /*
+           * 〔为什么抛 forbidden 而不是 invalid〕
+           * 这是**策略拒绝**，不是模型写错了补丁格式。
+           * 归到 invalid 会让模型反复"修正"一个根本不该做的操作。
+           */
+          throw new ToolError(
+            'forbidden',
+            `路径被禁写规则拒绝（${fenceResult.reason}${fenceResult.rule !== undefined ? `：${fenceResult.rule}` : ''}）：${file.path}`,
+          );
+        }
+
         resolved.push({ file, abs });
       }
 
