@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 127,
+  "iteration": 128,
   "currentTask": null,
   "completed": [
     "patch",
@@ -119,7 +119,8 @@
     "impl-step16-tools-audit",
     "impl-step17-fence-wire",
     "impl-step18-env-wire",
-    "impl-step19-exec-class"
+    "impl-step19-exec-class",
+    "impl-step20-mode-gate"
   ],
   "history": [
     {
@@ -1785,6 +1786,19 @@
       "accept": "新增 14 条测试全过；全量 1478/1477/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；实测 7/7 分类正确",
       "acceptExit": 0,
       "approach": "接上模块才能看见设计冲突；多层保护要打穿全部；修正断言时加反向前提"
+    },
+    {
+      "n": 128,
+      "task": "impl-step20-mode-gate",
+      "title": "第二段第 20 步：sandbox-mode 接进真实路径 —— 第五次\"模块存在但不生效\"",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/mode-gate.ts 约 230 行 + 14 条测试 + 破坏验证 5 条；docs 升 v1.15 新增 §33。 ★★实测确认的缺口：扫描 local/src 全部 .ts 文件，sandbox-mode.ts 的调用者数 = 0。resolveMode/checkEscalation/EscalationLedger 三样都没人用，所以\"不指定模式→read-only\"（验收19）、升权阶梯校验、一条命令只能升权一次，三样都未生效。该模块有 25 条测试全绿——但它们只测模块自身。 ★新增 mode-gate.ts 把三样串成一道闸门：gateMode({current,requested?,justification?,argv?},{ledger?}) → use|deny。五种拒绝码 invalid-mode/narrower/not-in-ladder/missing-justification/already-escalated。 ★★与审批的分工：模式闸门判断\"这条命令能不能用这个模式\"（快、纯逻辑），审批判断\"要不要人批、批不批\"。串联不是替代；顺序反过来会让非法的升权请求也去打扰人。 ★★两个顺序细节：①同模式必须在一次限制之前（若反过来，重复用当前模式会被误拒——而那不是升权；测试跑5次断言 ledger.size===0）②被拒的升权不消耗额度（否则\"补上理由再试一次\"就会失败）。 ★破坏验证 5/5：②升权不需要 justification 抓 2 条，其余各 1 条。 ★三条踩坑：①②第一次没抓到——我只加了 const forced 但没传给 checkEscalation，那是\"加了个变量\"不是破坏，改成真的替换 justification 才抓到 ②③编译失败——if (false && ...) 让 TS 收窄 opts.ledger 报 TS18048，改用 && Date.now() < 0 ③④不可观测——同模式本来 escalated:false，挪动判断顺序对返回值没影响（checkEscalation 也返回 same-mode），按诚实原则删掉。 ★★五次\"模块存在但不生效\"完整谱系：16 approval/violation(27)→审批审计完全没生效；17 file-fence(22)→apply_patch 能改 .git/config 与 .env；18 env-policy(27)→凭证明文泄漏；19 exit-classify(25)→成功被判成沙箱失败；20 sandbox-mode(25)→默认 read-only 与升权阶梯都未生效。累计 126 条测试在测\"没人调用的模块\"。这不是测试写错了——是缺少\"接进真实路径\"这一步。已固化的规则：每写完一个安全模块，下一步必须问\"它被谁调用？如果答案是没人，那就是没做完\"。 全量 1492/1491/0；破坏验证 5/5 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1478,
+      "testsAfter": 1492,
+      "accept": "新增 14 条测试全过；全量 1492/1491/0；破坏验证 5/5 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "用扫描证明零调用者；模式闸门与审批串联而非替代；顺序细节（同模式先于一次限制、被拒不消耗额度）"
     }
   ],
   "blocked": [],
@@ -1792,7 +1806,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 20 步：sandbox-mode / 升权接进工具层 preExecute 闸门（第五次\"模块存在但不生效\"）",
+  "next": "第二段第 21 步：把 mode-gate 与 approval 串进 executeTool 的真实闸门（让 executeTool 自己完成整条链）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
