@@ -161,7 +161,12 @@ export function writableRoots(policy: SandboxPolicy): readonly string[] {
   // danger-full-access：不限制，用空数组表示"不需要包含检查"
   if (policy.mode === 'danger-full-access') return out;
 
-  out.push(base);
+  /*
+   * 〔空根必须过滤〕否则 `resolve('')` 得到 cwd 或空串，
+   * 前者会把 cwd 悄悄变成可写根，后者会产出一个"空字符串根"。
+   * 两种都不是调用方的意图。**策略里没给根，就不该有根。**
+   */
+  if (base !== '') out.push(base);
   for (const extra of policy.extraWritableRoots ?? []) {
     const n = normalizeRoot(extra);
     if (n !== '' && !out.includes(n)) out.push(n);

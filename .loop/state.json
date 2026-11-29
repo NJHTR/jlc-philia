@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 111,
+  "iteration": 112,
   "currentTask": null,
   "completed": [
     "patch",
@@ -103,7 +103,8 @@
     "probe-devices-phase1-done",
     "impl-step1-seam",
     "impl-step2-exec",
-    "impl-step3-perm"
+    "impl-step3-perm",
+    "impl-step4-fence"
   ],
   "history": [
     {
@@ -1561,6 +1562,19 @@
       "accept": "新增 46 条权限测试全过；全量 1254/1253/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
       "acceptExit": 0,
       "approach": "两条铁律各有专门测试；语义相反的两处显式区分；破坏无效时先检查破坏本身"
+    },
+    {
+      "n": 112,
+      "task": "impl-step4-fence",
+      "title": "第二段第 4 步：FileFence 与沙箱共享规则（验收 18）+ 修空根真 bug",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/file-fence.ts 292 行 + 22 条测试 + 破坏验证 9 条（支持 edits[]）。 ★★验收 18 怎么落到代码：file-fence.ts 不自己算可写根也不自己写 glob 匹配，直接 import writableRoots / isUnderWritableRoot / DEFAULT_DENY_WRITE / matchesAny —— 让\"漂移\"在类型层面就不可能，没有第二份实现也就没有第二份会被改错的实现。四条测试证明真的共享（结论一致/规则名来自常量/根来自 writableRoots/glob 命中一致）；破坏④不共享 DEFAULT_DENY_WRITE 抓到 4 条。 ★符号链接逃逸：词法比较看不出符号链接，必须 realpath。双保险验证——开启 realpath 时拒绝；关掉 realpath 时确实拦不住（证明 realpath 是必需而非额外保险）。realpath 失败时（新建文件）对父目录做 realpath 再拼文件名。 ★rename 必须检查两个路径：rename = 删除源 + 创建目标，只查目标等于允许把工作区外文件搬进来（读+写两个越界）。五条测试覆盖缺 from/源在根外/目标在根外/两边都在根内/源命中 deny。 ★★真 bug：writableRoots({workspaceRoot:\"\"}) 返回 [\"\"]，列表里有空字符串根。后果：isUnderWritableRoot 里 if (root===) continue 兜住了所以\"碰巧\"没错，但那是两个缺陷互相掩盖——一旦有人去掉跳过逻辑，空根会变成匹配一切或什么都不匹配。修法：在 writableRoots 里过滤空根，返回值语义干净（要么真实路径要么空列表）。新增 2 条测试钉住。 ★一处测试前提错误（不是实现问题）：破坏⑥抓不到，查下来是测试前提错了——我用 workspaceRoot:\"\" 想造\"没有可写根\"，但 resolve(\"\") 返回 cwd，可写根变成 cwd 不是空，那条分支根本没走到。修法是先修实现让场景成立，再在测试里显式断言前提 assert.deepEqual(writableRoots(policy), [])。教训：测试必须断言自己的前提，否则前提变了测试会假通过。 ★破坏验证三次\"破坏无效\"：①if(false) 让 TS 把变量推断成 never 导致编译失败(破坏必须能编译)；⑥只破坏一层另一层顶上；⑦包含检查有两处只去一处不够。规律：一处逻辑有多层保护时破坏必须打穿全部。 破坏验证 fence 9/9 + seam 7/7 全过且还原干净；全量 1278/1277/0；六脚本全绿。",
+      "testsBefore": 1254,
+      "testsAfter": 1278,
+      "accept": "新增 24 条测试（fence 22 + seam 2）全过；全量 1278/1277/0；六脚本全绿；破坏验证 fence 9/9 + seam 7/7",
+      "acceptExit": 0,
+      "approach": "共享函数而非复制实现；realpath 双保险验证必要性；测试必须断言前提"
     }
   ],
   "blocked": [],
@@ -1568,7 +1582,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 4 步：FileFence + 与沙箱共享 writableRoots/denyWrite，验收 18",
+  "next": "第二段第 5 步：环境变量策略（§11），验收 8",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

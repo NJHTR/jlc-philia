@@ -97,6 +97,31 @@ test('★★ 重复的可写根被去重', () => {
   assert.equal(roots.length, 1, '同一目录的三种写法必须去重成一个');
 });
 
+test('★★ 空根被过滤（不产出空字符串根）', () => {
+  /*
+   * 〔这是一个真 bug，本轮修掉〕
+   * 原来 `writableRoots({ workspaceRoot: '' })` 返回 `['']` ——
+   * 列表里有个空字符串根。
+   *
+   * 后果：`isUnderWritableRoot` 里靠 `if (root === '') continue` 兜住了，
+   * 所以"碰巧"没错。但那是**两个缺陷互相掩盖**：
+   * 一旦有人去掉那个跳过，空根会变成"匹配一切"或"什么都不匹配"，
+   * 取决于实现细节 —— 两种都危险。
+   *
+   * 修法：在 writableRoots 里就过滤，返回值语义干净：
+   * 要么真实路径，要么空列表。
+   */
+  assert.deepEqual(writableRoots(policy({ workspaceRoot: '' })), []);
+});
+
+test('★ 额外可写根里的空串也被过滤', () => {
+  const roots = writableRoots(
+    policy({ extraWritableRoots: ['', p('tmp')] }),
+  );
+  assert.ok(!roots.includes(''), '不能有空根');
+  assert.equal(roots.length, 2, '工作区根 + tmp');
+});
+
 test('★ 尾斜杠被规范化', () => {
   const roots = writableRoots(policy({ workspaceRoot: p('work', 'proj') + sep }));
   assert.deepEqual(roots, [p('work', 'proj')]);
