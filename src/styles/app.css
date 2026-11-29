@@ -965,6 +965,78 @@
     .bubble-sender { display: block; margin-bottom: 3px; color: #5c7c91; font-size: 8px; font-weight: 650; }
     /* 〔为什么也要定位 + 层级〕它在 DOM 里排在 .composer 之前，
    不加层级会被后面出现的消息条目盖住。 */
+/**
+ * ★ 新消息提示条（P0）。
+ *
+ * 〔它解决什么问题〕用户往上读历史时，agent 的新回答到达。
+ * 现行实现"不打扰"是对的，但**没有任何提示** —— 用户会错过。
+ *
+ * 〔为什么悬浮而不是插入消息流〕
+ * 插入消息流会改变内容位置，等于把用户正在读的东西推走。
+ * 悬浮层不动任何内容，只是一句"有新的，点这里"。
+ *
+ * 〔为什么在 composer 上方〕
+ * 那是视口的"注意力落点"：用户的视线从消息区往下，会经过这里；
+ * 而且 composer 是永远在屏幕上的元素，贴着它不会遮住正文。
+ * 位置用 var(--composer-reserve)，与消息区底部留白**同一个来源**，
+ * 这样输入框变高时提示条会自动跟着上移。
+ *
+ * 〔为什么用暖色而非蓝色〕蓝色在这个界面里是"可点链接"（.md-link / md-ref）。
+ * 提示条是"有新内容"，不是链接语义 —— 用暖橙区分。
+ */
+.unread-pill {
+  position: absolute;
+  left: 50%;
+  /* composer 的底部 12px + 它的高度 + 一点空隙 */
+  bottom: calc(var(--composer-reserve, 116px) + 4px);
+  transform: translateX(-50%);
+  z-index: 3;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border: 1px solid rgba(196, 148, 88, 0.42);
+  border-radius: 999px;
+  background: rgba(253, 246, 236, 0.96);
+  box-shadow:
+    inset 0 1px rgba(255, 255, 255, 0.9),
+    0 4px 14px rgba(112, 78, 40, 0.14);
+
+  font-size: 10px;
+  color: #8a5a00;
+  cursor: pointer;
+
+  /* 出现时轻微上浮，不弹跳——弹跳会分神 */
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.unread-pill:hover {
+  background: rgba(255, 249, 240, 0.99);
+  border-color: rgba(196, 148, 88, 0.6);
+}
+.unread-pill:focus-visible {
+  outline: 2px solid rgba(138, 90, 0, 0.5);
+  outline-offset: 2px;
+}
+.unread-count {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.unread-text {
+  color: #8a5a00;
+}
+.unread-arrow {
+  color: #a5762a;
+  /* 箭头稍往下压一点，表示"在下方" */
+  transform: translateY(0.5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unread-pill {
+    transition: none;
+  }
+}
+
 .composer-error {
   position: relative;
   z-index: 3;

@@ -13,6 +13,7 @@ import { formatExactDateTime, formatRelativeDateTime } from '../utils/format';
 import AgentMessage from '../components/AgentMessage.vue';
 import MarkdownBody from '../components/MarkdownBody.vue';
 import MessageAttachments from '../components/MessageAttachments.vue';
+import { createUnreadState, updateUnread, type UnreadState } from '../../local/src/unread-burst.js';
 import { subscribeStream, type StreamEvent } from '../api/stream';
 import { applySquircle, OUTER_RADIUS, INNER_RADIUS } from '../lib/squircle-apply';
 
@@ -47,6 +48,18 @@ const streamStatus = ref<'connected' | 'reconnecting' | 'closed' | 'error'>('clo
 
 /** 用户是否在底部附近。不在底部时收到新消息不强行拉下去。 */
 const atBottom = ref(true);
+
+/**
+ * 未读 burst（P1）。
+ *
+ * 〔为什么是 burst 而不是条数〕agent 一轮回答会拆成多条消息（同 burstId）。
+ * 实测 seq 445–449 是同一轮的 5 条碎片 —— 按条计数会说"5 条新消息"，
+ * 但实际只有 1 个回答。那个数字会骗人。
+ *
+ * 〔为什么不用服务端未读标记〕消息可能被全量刷新，我们没有"已读游标"。
+ * 这里维护一个"已见过的 burst 键"集合：新出现的键才算未读。
+ */
+const unread = ref<UnreadState>(createUnreadState());
 
 let unsubscribe: (() => void) | null = null;
 
@@ -210,6 +223,12 @@ async function selectConversation(id: string, updateRoute = true) {
       await router.replace({ name: 'messages', query: { ...route.query, conversation: String(id) } });
     }
     atBottom.value = true;
+    /*
+     * 切换会话：未读状态要**重新开始**。
+     * 〔为什么不能保留〕"已见过的 burst 键"属于上一个会话，
+     * 混在一起会让新会话的第一批消息被当成"已见过"。
+     */
+    unread.value = createUnreadState();
     await scrollToBottom(true);
     connectStream();
   } catch (cause) {
@@ -258,6 +277,26 @@ function applyPanelSquircle(): void {
   };
 }
 
+/**
+ * 用当前消息列表重算未读（P1）。
+ *
+ * 〔为什么单独一个函数〕两条路径都要调用：
+ *   ① `refreshDetail`（消息落盘）
+ *   ② 切换会话 / 首屏
+ * 集中一处避免两边的判断不一致。
+ */
+function syncUnread(messages: Array<{ id: string; burstId?: string | null; senderId?: string }>): void {
+  const next = updateUnread(unread.value, messages, atBottom.value);
+  if (next !== unread.value) unread.value = next;
+}
+
+/** 滚到最新并清未读（点击提示条时调）。 */
+async function jumpToLatest(): Promise<void> {
+  atBottom.value = true;
+  unread.value = { ...unread.value, unread: 0 };
+  await scrollToBottom(true);
+}
+
 async function scrollToBottom(force = false): Promise<void> {
   await nextTick();
   const el = messageList.value;
@@ -282,7 +321,17 @@ function onMessageScroll(): void {
   if (el === null) return;
   markScrolling(el);
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const wasAtBottom = atBottom.value;
   atBottom.value = distance <= BOTTOM_TOLERANCE;
+  /*
+   * ★ 用户自己滚回底部 → 未读清零（P1）。
+   * 〔为什么在这里而不是等下一次 refreshDetail〕
+   * 用户滚到底的瞬间就应该看到提示条消失，
+   * 而不是等下一轮消息到达才消失。
+   */
+  if (atBottom.value && !wasAtBottom) {
+    syncUnread(detail.value?.messages ?? []);
+  }
 }
 
 /** 鼠标移入也让滚动条露出来——不然不知道还能滚。 */
@@ -407,6 +456,16 @@ async function refreshDetail(): Promise<void> {
       );
       if (landed) live.value = null;
     }
+
+    /*
+     * ★ 先更新未读（P1），再决定是否滚到底。
+     *
+     * 〔为什么要先更新〕`scrollToBottom` 会读 `atBottom`；
+     * 而"新消息算不算未读"也依赖 `atBottom`。
+     * 两者必须在**同一时刻**判断，否则会出现
+     * "滚到底了但未读没清零"或"离开底部却没收未读"。
+     */
+    syncUnread(next.messages);
 
     if (next.messages.length > previousCount) await scrollToBottom();
   } catch {
@@ -686,6 +745,26 @@ watch(() => route.query.conversation, (value) => {
           </div>
           <div v-if="!detailLoading && !detail.messages.length && live === null" class="inline-empty">还没有消息，发一条开始协作吧。</div>
         </div>
+        <!--
+          ★ 新消息提示条（P0）。
+          〔为什么要有〕你往上读的时候新回答来了，现在的实现**完全不打扰**
+          —— 但也不告诉你。你会错过它。
+          〔为什么不直接滚到底〕那会把你的阅读位置推走。§8.6「注意力可折叠」
+          说的是"要不要推到你面前"，不是"替你决定看哪条"。
+          〔为什么用 z-index 3〕它悬在消息区之上，与 composer 同层（第 78 轮的层级模型）。
+        -->
+        <button
+          v-if="unread.unread > 0 && !atBottom"
+          type="button"
+          class="unread-pill"
+          :aria-label="`有 ${unread.unread} 条新回复，点击跳到最新`"
+          @click="jumpToLatest"
+        >
+          <span class="unread-count">{{ unread.unread }}</span>
+          <span class="unread-text">{{ unread.unread === 1 ? '条新回复' : '条新回复' }}</span>
+          <span class="unread-arrow" aria-hidden="true">↓</span>
+        </button>
+
         <p v-if="messageError" class="composer-error" role="alert">{{ messageError }}</p>
         <!--
           ★ DOM 顺序 = 视觉顺序 = Tab 顺序。

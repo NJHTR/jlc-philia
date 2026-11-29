@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 97,
+  "iteration": 98,
   "currentTask": null,
   "completed": [
     "patch",
@@ -89,7 +89,8 @@
     "attachments-r5",
     "image-policy-r6",
     "stream-cache-r7",
-    "virtual-scroll-r8"
+    "virtual-scroll-r8",
+    "unread-burst-p0p1"
   ],
   "history": [
     {
@@ -1365,6 +1366,19 @@
       "accept": "check-r8-threshold exit 0（三项全过）+ 全量 1109/1108 + 四轮核验 123 条全绿；本轮不新增代码",
       "acceptExit": 0,
       "approach": "先实测再决定；多次测量取中位数；把\"不做\"的理由变成可执行检查"
+    },
+    {
+      "n": 98,
+      "task": "unread-burst-p0p1",
+      "title": "P0+P1：新消息提示条 + 未读按 burst 计数",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户问\"消息应放视口哪里\"，讨论后确立：放哪里不是一个问题是四个问题（流式新消息/用户跳转/用户上读/切会话），中心是\"跳转\"的锚点、底部是\"最新\"的锚点，两者不能混。本轮落地 P0 提示条 + P1 burst 计数。★P1 按 burst 不按条：实测 seq 445-449 是同一轮 5 条碎片，按条会说\"5 条新消息\"但实际 1 个回答，虚高数字会骗人。用\"已见过的 burst 键集合\"而非已读游标（消息可能全量刷新，没有服务端游标），重复刷新不重复计数（有测试）。无 burstId 时用消息 id 做键，否则所有单条会被合并成一个导致计数严重偏小。★P0 提示条悬浮不插入消息流（插入会推走用户正在读的内容），位置用 bottom: calc(var(--composer-reserve,116px)+4px) 与消息区底部留白同源，输入框变高自动上移；用暖橙不用蓝（蓝色在这个界面是\"可点链接\"语义）。★三条接入路径：refreshDetail 里必须先 syncUnread 再 scrollToBottom（两者都依赖 atBottom，必须同一时刻判断）、滚动事件里用户自己滚回底部立即清零不等下一轮消息、切会话必须重置 seen 集合（否则新会话第一批被当已见过，提示条永不出现）。★破坏验证三处（不合并 burst/底部也计数/不清零）9 条精确命中。",
+      "testsBefore": 1109,
+      "testsAfter": 1127,
+      "accept": "unread-burst 18/18 + 全量 1127/1126 + vue-tsc 0 + vite build 1.39s + 产物含 unread-pill/unread-count/unread-arrow + 破坏验证 9 条命中",
+      "acceptExit": 0,
+      "approach": "按 burst 计数用已见键集合；提示条悬浮不推内容；三条路径同一时刻判断 atBottom"
     }
   ],
   "blocked": [],
@@ -1372,7 +1386,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "渲染 R1–R8 已完成；下一阶段可考虑把设计反向写进 docs/、或处理遗留的未实测项",
+  "next": "P2 长回复锚头（或先实机验证 P0/P1 效果）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1798,6 +1812,30 @@
       "evidence": "当前 4561 元素无感，不需要；但它是将来真卡时的第一步。",
       "decision": "留作将来第一步，零改造只要一行 CSS。",
       "next": "消息数涨到门槛检查报警时再考虑。"
+    },
+    {
+      "what": "提示条未在浏览器实测",
+      "evidence": "18 条纯函数测试 + 产物检查通过，但位置、与 composer 间距、出现时机需人工看。",
+      "decision": "重点要验证输入框变高时提示条是否真的跟着上移。",
+      "next": "往上滚动后让 agent 回复，看提示条是否出现且位置正确。"
+    },
+    {
+      "what": "P2 长回复锚头未做（本轮讨论里最有价值的一条）",
+      "evidence": "流式长回复钉在底部会让人永远看不到开头（3000 字回答，头 3 段在读到前已滚出）。",
+      "decision": "方案是\"消息高度 > 视口 60% 时锚头\"，但 60% 是推理值不是实测值。",
+      "next": "实现后需实机调阈值。"
+    },
+    {
+      "what": "unreadCount 与 unread 是两套计数未同步",
+      "evidence": "会话列表 unreadCount 是服务端字段（切会话清零），unread 是界面内未读 burst。",
+      "decision": "本轮没动 unreadCount 以免影响会话列表。",
+      "next": "若要让会话列表也反映 burst 数，需要统一。"
+    },
+    {
+      "what": "P3 回到原处未做",
+      "evidence": "跳到最新后没有\"回到刚才位置\"的入口。",
+      "decision": "优先级最低。",
+      "next": "若用户频繁需要回看再考虑。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
