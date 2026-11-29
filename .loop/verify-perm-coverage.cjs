@@ -219,6 +219,27 @@ const reasonCount = (doc.match(/〔为什么/g) || []).length;
 check('「〔为什么」>= 26 次（不退化）', reasonCount >= 26, String(reasonCount));
 console.log('   实际次数: ' + reasonCount);
 
+console.log('\n=== H. ★ 来源完整性审计 ===');
+const srcStart2 = doc.indexOf('### 1.5');
+const srcEnd2 = doc.indexOf('### 1.6');
+const srcSec = doc.slice(srcStart2, srcEnd2);
+const rows2 = srcSec.split('\n').filter((l) => /^\| \d+ \|/.test(l));
+// 每条都要有"来源"列和"理由"列（表格必须有 4 列）
+const fourCols = rows2.filter((l) => l.split('|').length >= 6);
+check('来源表每行都是 4 列（含来源与理由）', fourCols.length === rows2.length,
+  fourCols.length + '/' + rows2.length);
+// 编号必须连续
+const nums = rows2.map((l) => Number(l.split('|')[1].trim()));
+const consecutive = nums.every((n, i) => n === i + 1);
+check('来源表编号连续 1..N', consecutive, nums.slice(0, 5).join(',') + '...');
+// 九个分组都存在
+for (const g of ['1.5.1 架构与抽象', '1.5.2 权限模型', '1.5.3 Windows 后端安全细节',
+                 '1.5.4 拒绝判定与违规', '1.5.5 升权与审批',
+                 '1.5.6 围栏、并发、配额、审计', '1.5.7 环境变量、网络、临时目录',
+                 '1.5.8 生命周期与合规', '1.5.9 明确不做的']) {
+  check('来源表有分组：' + g, doc.includes(g), g);
+}
+
 console.log('\n================');
 console.log(failed === 0
   ? '第三轮核验通过（' + total + ' 条断言）'

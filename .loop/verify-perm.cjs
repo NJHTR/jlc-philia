@@ -126,7 +126,14 @@ check('★ v1.3 变化有记录', has('补三处安全缺陷'));
 // ══════════════════════════════════════════════════
 console.log('\n=== ⑦ 验收标准 ===');
 // ══════════════════════════════════════════════════
-const ac = doc.split('\n').filter((l) => /^\| \d+ \|/.test(l));
+/*
+ * 〔限定作用域〕§1.5 来源总表也有 | 1 | ... 这种行，会污染计数。
+ * 只在 §15.2 的验收表里数。
+ */
+const acStart = doc.indexOf('### 15.2 逐条验收');
+const acEnd = doc.indexOf('### 15.3');
+const acSection = doc.slice(acStart, acEnd);
+const ac = acSection.split('\n').filter((l) => /^\| \d+ \|/.test(l));
 check('验收 38 条', ac.length === 38, String(ac.length));
 check('★ 验收方法论（有/无沙箱不同结果）', has('有/无沙箱会得到不同结果'));
 check('★ 反例假阳性被写明', has('假阳性'));
@@ -149,7 +156,10 @@ check('★ 说明每条都要让测试挂', has('每条都必须让测试挂'));
 check('含 D1 破坏', has('去掉 D1（父目录删除拒绝）'));
 
 console.log('\n=== ⑨ 实现顺序 ===');
-const ord = doc.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l));
+const ordStart = doc.indexOf('## 17. 实现顺序');
+const ordEnd = doc.indexOf('## 18. 本文的不确定处');
+const ordSection = doc.slice(ordStart, ordEnd);
+const ord = ordSection.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l));
 check('实现顺序 31 步', ord.length === 31, String(ord.length));
 check('★ 声明全部都要做', has('全部都要做'));
 check('★ 声明按依赖不是难度', has('依赖顺序，不是难度裁剪'));
@@ -204,6 +214,43 @@ for (const [name, file, needle] of [
 ]) {
   check(name + ' 真的存在', fs.existsSync(file) && read(file).includes(needle), file);
 }
+
+console.log('\n=== ⑭ ★ 来源总表（目标②的要求）===');
+check('有 §1.5 来源总表', has('### 1.5 ★★ 设计点来源总表'));
+check('有 §1.6 未读到清单', has("### 1.6 ★ 我们\"未读到\"的东西"));
+const srcStart = doc.indexOf('### 1.5');
+const srcEnd = doc.indexOf('### 1.6');
+const srcSection = doc.slice(srcStart, srcEnd);
+const srcRows = srcSection.split('\n').filter((l) => /^\| \d+ \|/.test(l));
+check('来源表至少 80 个设计点', srcRows.length >= 80, String(srcRows.length));
+// 每一行必须有来源标记
+const withSource = srcRows.filter((l) => /\*\*(C|E|D|CC|自)\*\*|\*\*(C)\*\*\/\*\*(D)\*\*/.test(l));
+check('每行都有来源标记', withSource.length === srcRows.length,
+  String(withSource.length) + '/' + String(srcRows.length));
+// 来源分布：四家都必须被引用
+check('引用了 codex（C）', srcSection.includes('**C**'));
+check('引用了 easyCode（E）', srcSection.includes('**E**'));
+check('引用了 DSH（D）', srcSection.includes('**D**'));
+check('引用了 claudeCode（CC）', srcSection.includes('**CC**'));
+check('引用了我方推理（自）', srcSection.includes('**自**'));
+console.log('   来源表行数=' + srcRows.length + '，带来源=' + withSource.length);
+
+console.log('\n=== ⑮ 未读到清单 ===');
+for (const item of ['claudeCode 的六个 mode 语义', 'claudeCode 是否有 OS 级沙箱',
+                    'DSH 的 subsystem 文档', 'MXC 到底是什么']) {
+  check('未读到清单含：' + item, doc.includes(item), item);
+}
+check('★ 明确说明"编造比没有更糟"', has('编造的引用比没有更糟'));
+
+console.log('\n=== ⑯ 三口径对照 ===');
+check('有口径 A（顶层）', has('口径 A：顶层'));
+check('有口径 B（递归 wc-l，本文）', has('口径 B：递归'));
+check('有口径 C（递归 split）', has('口径 C：递归'));
+check('★ 解释了 11,937 与 19,134 的关系', has('11,937') && has('19,134'));
+check('★ 解释了 7,046 与 7,033 的关系', has('7,046') && has('7,033'));
+check('★ 解释了 6,898 与 6,882 的关系', has('6,898') && has('6,882'));
+check('★ 解释了 8,534 与 8,514 的关系', has('8,534') && has('8,514'));
+check('★ 说明 split 多 1 行/文件', has('多 **1 行/文件**') || has('多 1 行/文件'));
 
 console.log('\n================');
 console.log(failed === 0

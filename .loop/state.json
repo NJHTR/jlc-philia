@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 103,
+  "iteration": 104,
   "currentTask": null,
   "completed": [
     "patch",
@@ -95,7 +95,8 @@
     "permission-design",
     "sandbox-full-design",
     "sandbox-account-design",
-    "perm-design-v13"
+    "perm-design-v13",
+    "perm-v13-source-table"
   ],
   "history": [
     {
@@ -1449,6 +1450,19 @@
       "accept": "verify-perm 113 + verify-perm-facts 57 + verify-perm-coverage 152 = 322 条断言全过；文档 2308 行无控制字符；三个脚本保留进仓库；v1.2 备份在 .loop/perm-v12-backup.md",
       "acceptExit": 0,
       "approach": "先穷尽盘点四家源码再做设计；三轮核验分工（一致性/事实/覆盖度）；每轮脚本保留；发现缺陷如实标注"
+    },
+    {
+      "n": 104,
+      "task": "perm-v13-source-table",
+      "title": "v1.3 补齐来源总表（88 个设计点）+ 未读到清单 + 三口径对照 + 第四轮目标核验",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "目标轮自动续跑，补齐目标要求②「每个设计点注明来源与理由」与「无法证实明确标注未读到」。★新增 §1.5 设计点来源总表 88 个设计点分九组（架构/权限/Windows后端/拒绝判定/升权审批/围栏并发配额审计/env网络临时目录/生命周期合规/例外），每行标来源（C/E/D/CC/自）+理由；来源分布约 D 30、C 25、自 28、E 3、CC 1。★一个关键观察：DSH 教我们安全细节的精确性（FILE_DELETE_CHILD/Low完整性/双SID/常驻授权/pass-2检查），codex 教我们工程完整性（多后端枚举/违规模型/专用账号/DPAPI/隐藏账号/WFP/Job Object）。★新增 §1.6 未读到清单 8 项：claudeCode 六个 mode 语义、是否有 OS 沙箱、权限数据结构（255MB 二进制只有 --help）、codex Granular 何时用、DSH subsystem 文档不在 asar 里、dsh-win32-process 实现、MXC 到底是什么、0xC0000142 精确触发条件（DSH 说缺 logonSid 会崩而我们实测是外部 exe 无法执行，两种说法未对齐）。★新增 §0.3 三口径对照解决数字歧义：目标里 11,937/21,677 是口径A（顶层+wc-l）、7,046/6,898/8,534 是口径C（递归+split）、本文统一口径B（递归+wc-l）；split 比 wc-l 多 1 行/文件，所以差异恰好等于文件数。★新增第四轮脚本 verify-goal.cjs 64 条，直接对着 create_goal 六条要求逐条核验——前四轮查文档内部对不对，这一轮查文档是否满足目标，两者不同。★本轮修三处：来源表 #86/#87 缺来源标记（写的是文档章节不是四家，补 **自**）、验收条数被来源表污染数出126条（两个计数限定作用域）、三口径不完整（加口径C）。★作用域问题第四次出现。四轮合计 419 条断言全过。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "verify-perm 135 + verify-perm-facts 57 + verify-perm-coverage 163 + verify-goal 64 = 419 条断言全过；文档 2496 行 22 章 83 小节无控制字符；四个脚本保留进仓库",
+      "acceptExit": 0,
+      "approach": "对着目标逐条落地（来源表/未读到/三口径/目标核验脚本），而不是泛泛加内容"
     }
   ],
   "blocked": [],
@@ -1456,7 +1470,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现 §17 第 1 步：四层 seam 抽象（SandboxProvider/SandboxPolicy/confine）",
+  "next": "目标已完成（设计交付）；下一轮若是实现轮，从 §17 第 1 步四层 seam 抽象开始",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
