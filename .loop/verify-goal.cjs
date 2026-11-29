@@ -94,9 +94,9 @@ console.log('\n=== ④ 验收方法论 + 破坏验证 ===');
 check('★ 方法论：有/无沙箱结果不同', has('有/无沙箱会得到不同结果'));
 check('★ 假阳性反例被写明', has('假阳性'));
 check('验收表 38 条', doc.slice(doc.indexOf('### 15.2'), doc.indexOf('### 15.3'))
-  .split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 42);
+  .split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 44);
 const bvSec = doc.slice(doc.indexOf('### 15.3'), doc.indexOf('### 15.4'));
-check('破坏验证 20 条', bvSec.split('\n').filter((l) => /^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳] /.test(l.trim())).length === 20);
+check('破坏验证 20 条', bvSec.split('\n').filter((l) => /^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳㉑㉒] /.test(l.trim())).length === 22);
 check('★ 每条破坏验证都要让测试挂', has('每条都必须让测试挂'));
 check('性能验收保留 P1/P2/P4（P3 已删）', has('| P1 |') && has('| P4 |'));
 

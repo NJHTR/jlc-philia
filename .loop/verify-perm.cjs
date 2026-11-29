@@ -122,6 +122,7 @@ console.log('\n=== ⑥ 反转关系讲清楚 ===');
 check('版本记录表有四行', has('| v1.0 |') && has('| **v1.3** |'));
 check('★ v1.2 反转有记录', has('改用专用账号'));
 check('★ v1.3 变化有记录', has('补三处安全缺陷'));
+check('★ v1.5 变化有记录', has('保活组拆解为'));
 
 // ══════════════════════════════════════════════════
 console.log('\n=== ⑦ 验收标准 ===');
@@ -134,7 +135,7 @@ const acStart = doc.indexOf('### 15.2 逐条验收');
 const acEnd = doc.indexOf('### 15.3');
 const acSection = doc.slice(acStart, acEnd);
 const ac = acSection.split('\n').filter((l) => /^\| \d+ \|/.test(l));
-check('验收 42 条', ac.length === 42, String(ac.length));
+check('验收 44 条', ac.length === 44, String(ac.length));
 check('★ 验收方法论（有/无沙箱不同结果）', has('有/无沙箱会得到不同结果'));
 check('★ 反例假阳性被写明', has('假阳性'));
 check('验收含 D1', has('父目录删除拒绝生效（D1）'));

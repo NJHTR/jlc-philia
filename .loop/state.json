@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 106,
+  "iteration": 107,
   "currentTask": null,
   "completed": [
     "patch",
@@ -98,7 +98,8 @@
     "perm-design-v13",
     "perm-v13-source-table",
     "probe-phase1",
-    "probe-acl-wfp"
+    "probe-acl-wfp",
+    "probe-keepalive"
   ],
   "history": [
     {
@@ -1491,6 +1492,19 @@
       "accept": "五轮核验全绿（verify-perm 135 + facts 57 + coverage 163 + goal 64 + probe 45 = 464）；文档 2845 行 24 章；探针 probe_acl_wfp.rs + probe-p3.cjs 保留",
       "acceptExit": 0,
       "approach": "真实测量代替估算；错误码要读懂不能默认解释为权限不足；API 签名照项目已有用法"
+    },
+    {
+      "n": 107,
+      "task": "probe-keepalive",
+      "title": "第一段续：保活组拆解为\"两个缺一不可\" + U8/U9 标 INCONCLUSIVE + 重建沙箱回归验收",
+      "outcome": "PASS",
+      "strategy": "PROBE",
+      "note": "★U10 用诊断钩子 JLC_SB_DROP（环境变量，默认为空=三个SID全保留）逐项剥离 restricting SID 测：基线 exit=0 OK；去 logonSid exit=1 FAIL；去 Everyone exit=1 **FAIL（原文档没说清缺一不可）**；去 workspaceSid exit=0 仍能启动但失去写权限；三个全去 exit=1 FAIL。结论：保活组不是\"logonSid为主Everyone为辅\"而是两个都必须给，这条要写死否则实现时可能为最小化 SID 列表去掉 Everyone。已改 §7.1 补实测表、追加 §23、新增验收 43/44、破坏验证 ㉑㉒。★U9 私有桌面 INCONCLUSIVE：现状传 winsta0\\default 能跑证明\"默认桌面足够运行\"，但不能证明\"不需要私有桌面\"（私有桌面防 UI 泄漏/剪贴板串扰，探针测不了），说 PASS 会把没测包装成已解决。★U8 capability SID INCONCLUSIVE：现有实现只有单工作区根（pickWorkspaceRoot 取第一个），\"多工作区是否需要 capability SID\"在当前代码里测不了，不能拿\"单工作区能跑\"当\"双 SID 够用\"的证据。★诊断钩子纪律：JLC_SB_DROP 默认空不影响正常行为、只在剥离时打 stderr、不进生产配置不暴露给模型不写 policy.json——如果这类\"能削弱隔离的开关\"变成配置项就成绕过沙箱的正规入口，必须是环境变量+默认关闭。★重建沙箱回归验收 verify-sandbox2.cjs（11 条，第 98 轮我把原脚本删了导致沙箱行为没有回归防线），与文档核验分开：verify-perm* 查文档对不对，verify-sandbox2 查二进制对不对。11 条全过含新加的两组（保活组三态、跨边界硬链接 EPERM），把 §21/§23 实测结论变成可复现回归。★六脚本合计 486 条断言全绿。全量测试 1159/1158。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "六脚本全绿（perm 135 + facts 57 + coverage 163 + goal 64 + probe 56 + sandbox2 11 = 486）；文档 v1.5 2970 行 25 章；全量测试 1159/1158/0",
+      "acceptExit": 0,
+      "approach": "诊断钩子做对照实验；测不了就标 INCONCLUSIVE 不包装成 PASS；实测结论落成回归测试"
     }
   ],
   "blocked": [],
@@ -1498,7 +1512,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "继续第一段：测 U8（capability SID）、U9（私有桌面）、U10（0xC0000142 触发条件）",
+  "next": "继续第一段：测 U11（命名管道/设备对象）与 U12（只读模式下的必需 sink）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2040,10 +2054,10 @@
       "next": "实现 §17 第 14/15 步时落地。"
     },
     {
-      "what": "7 项 U 编号仍待测（U8/U9/U10/U11/U12/U13/U7b-c）",
-      "evidence": "capability SID 是否必需、私有桌面是否必需、0xC0000142 触发条件、命名管道/设备对象、只读 sink、诊断修复、WFP 装过滤器。",
+      "what": "4 项 U 编号仍待测（U8/U9 INCONCLUSIVE + U11 命名管道 + U12 只读 sink + 诊断修复 + WFP 过滤器）",
+      "evidence": "U8 需多工作区授权、U9 需 UI 风险测试能力、U11/U12 需设备对象实验、诊断修复需先实现诊断、WFP 过滤器会改系统状态。",
       "decision": "第一段未完成。",
-      "next": "下一轮测 U8/U9/U10（不需要完整实现就能测）。"
+      "next": "下一轮测 U11（命名管道/设备对象）+ U12（只读 sink \\\\.\\nul），这两项能直接测。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

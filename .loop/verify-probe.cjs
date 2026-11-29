@@ -110,6 +110,21 @@ check('★ 常驻授权理由改为正确性', has('正确性/幂等'));
 check('探针 probe_acl_wfp.rs 存在', fs.existsSync('sandbox/src/bin/probe_acl_wfp.rs'));
 check('Cargo.toml 注册 probe_acl_wfp', fs.readFileSync('sandbox/Cargo.toml', 'utf8').includes('probe_acl_wfp'));
 
+console.log('\n=== ⑧ §23 第三轮实测（保活组拆解）===');
+check('有 §23 章节', has('## 23. 第三轮实测'));
+check('★ 记录去掉 Everyone 也失败', has('去掉 **Everyone**') && has('原文档没写这条'));
+check('★ 结论"两个缺一不可"', has('两个 SID 缺一不可'));
+check('★ workspaceSid 可去掉但要写清代价', has('唯一"只影响写、不影响启动"'));
+check('★ U8 标 INCONCLUSIVE 并说明理由', has('capability SID 是否必需') && has('单工作区根'));
+check('★ U9 标 INCONCLUSIVE 并说明理由', has('私有桌面') && has('UI 泄漏'));
+check('★ 诊断钩子纪律被写明', has('JLC_SB_DROP') && has('诊断钩子必须是环境变量'));
+check('验收 43/44 存在', has('| 43 |') && has('| 44 |'));
+check('破坏验证 ㉑㉒ 存在', has('㉑ 去掉 Everyone') && has('㉒ 去掉 workspaceSid'));
+check('探针 probe-p4.cjs 存在', fs.existsSync('.loop/probe-p4.cjs'));
+check('main.rs 有 JLC_SB_DROP 钩子', fs.readFileSync('sandbox/src/main.rs', 'utf8').includes('JLC_SB_DROP'));
+check('★ 钩子默认空（不影响正常行为）',
+  fs.readFileSync('sandbox/src/main.rs', 'utf8').includes('unwrap_or_default'));
+
 console.log('\n================');
 console.log(failed === 0
   ? '第五轮（实测一致性）通过（' + total + ' 条断言）'

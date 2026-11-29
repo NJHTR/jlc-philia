@@ -154,11 +154,38 @@ fn run() -> Res<u8> {
     }
 
     // ④ 创建受限令牌：restricting = [logonSid, Everyone, workspaceSid]
-    let entries = [
-        SID_AND_ATTRIBUTES { Sid: logon_sid, Attributes: 0 },
-        SID_AND_ATTRIBUTES { Sid: psid_everyone, Attributes: 0 },
-        SID_AND_ATTRIBUTES { Sid: ws_sid, Attributes: 0 },
-    ];
+    //
+    // 〔诊断钩子 JLC_SB_DROP〕
+    // 用于可行性实验 U10：定位"缺哪个 SID 会导致子进程起不来"。
+    // 可取值：logon / everyone / ws（逗号分隔，可组合）
+    // **默认空 = 三个都保留**，正常行为不受影响。
+    //
+    // 〔为什么这是诊断而不是功能〕
+    // 去掉任何一个 SID 都会削弱隔离。它只用于对照实验，
+    // 不进生产配置，也不对外暴露。
+    let drop_list = std::env::var("JLC_SB_DROP").unwrap_or_default();
+    let drop_logon = drop_list.split(',').any(|s| s.trim() == "logon");
+    let drop_everyone = drop_list.split(',').any(|s| s.trim() == "everyone");
+    let drop_ws = drop_list.split(',').any(|s| s.trim() == "ws");
+    if drop_logon || drop_everyone || drop_ws {
+        eprintln!(
+            "jlc-sandbox: 诊断模式 —— 剥离 SID: logon={} everyone={} ws={}",
+            drop_logon, drop_everyone, drop_ws
+        );
+    }
+
+    let mut entries_vec: Vec<SID_AND_ATTRIBUTES> = Vec::new();
+    if !drop_logon {
+        entries_vec.push(SID_AND_ATTRIBUTES { Sid: logon_sid, Attributes: 0 });
+    }
+    if !drop_everyone {
+        entries_vec.push(SID_AND_ATTRIBUTES { Sid: psid_everyone, Attributes: 0 });
+    }
+    if !drop_ws {
+        entries_vec.push(SID_AND_ATTRIBUTES { Sid: ws_sid, Attributes: 0 });
+    }
+    let entries = entries_vec;
+
     let mut token = HANDLE::default();
     unsafe {
         CreateRestrictedToken(
@@ -166,7 +193,7 @@ fn run() -> Res<u8> {
             DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
             None,
             None,
-            Some(&entries),
+            if entries.is_empty() { None } else { Some(&entries[..]) },
             &mut token,
         )
         .map_err(|e| format!("CreateRestrictedToken: {e}"))?;
