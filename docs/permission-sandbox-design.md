@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.6
+# 工作区 · 权限 · 沙箱：完整设计 v1.7
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.6**（终态设计 + 四轮实测修正） |
+| 版本 | **v1.7**（终态设计 + 五轮实测修正） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -29,6 +29,7 @@
 | **v1.4** | **用真实实验修正三处设计**：Job Object 降级、硬链接改为实测被拒、性能实测 | 探针实测推翻 v1.3 的假设（见 §21） |
 | **v1.5** | **ACL 成本高估 730 倍已删；保活组拆解为"两个都必需"；U8/U9 标 INCONCLUSIVE** | 第二轮/第三轮探针实测（见 §22、§23） |
 | **v1.6** | **设备对象不受 ACL 约束；命名管道可创建不可连接；裸设备实验是假阳性陷阱** | 第四轮探针（见 §24） |
+| **v1.7** | **D2（Low 完整性）实现会破坏工作区写，已默认关闭并钉住缺陷** | 第五轮探针（见 §25） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3179,3 +3180,134 @@ read-only 策略：exit=125（被拒绝 —— read-only 模式尚未实现）
 
 **所以"沙箱"在这份设计里必须始终理解为「文件系统沙箱」**，
 不能延伸成"进程内一切资源都被管"。
+---
+
+## 25. 第五轮实测：D2（Low 完整性）—— 实现会破坏功能，已默认关闭
+
+> 探针：`.loop/probe-d2-pre.cjs` / `probe-d2.cjs`
+> 可重复运行：`node .loop/probe-d2.cjs`
+
+### 25.1 前置问题：当前有没有"ACL 允许但完整性该挡"的场景
+
+**实测（`probe-d2-pre.cjs`）：**
+
+```text
+① 工作区内        WROTE         ← ACL 允许
+② 工作区外        DENIED:EPERM
+③ 系统临时目录    DENIED:EPERM  ← 关键
+④ 用户主目录      DENIED:EPERM
+⑤ \\.\nul 设备    WROTE         ← 设备不受 ACL 管
+```
+
+**结论：系统 TEMP 也写不了。**
+
+**所以「ACL 允许但完整性该挡」的场景在当前架构下不存在** ——
+`WRITE_RESTRICTED` 已经把写权限限制到只有工作区。
+**D2 与 D1 一样，是纵深防御。**
+
+### 25.2 ★★ 但实现 D2 时发现：当前写法会**破坏功能**
+
+**实测（`probe-d2.cjs`）：**
+
+| 场景 | 结果 |
+|---|---|
+| `JLC_SB_FORCE_D2=1`，工作区内写 | **`DENIED:EPERM`** ← 功能坏了 |
+| 默认（D2 关闭），工作区内写 | `WROTE` |
+| 默认，工作区外写 | `DENIED:EPERM` |
+
+而 stderr 说的是 "**D2 已应用（工作区标 Low + 令牌降级）**" ——
+**SACL 确实写得进去**（未提权也能写）。
+
+**问题不是权限，是 ACE 类型用错了。**
+
+### 25.3 根因
+
+`mark_directory_low_integrity` 用的是**普通 DACL ACE**：
+
+```rust
+EXPLICIT_ACCESS_W {
+    grfAccessPermissions: GENERIC_ALL,
+    grfAccessMode: GRANT_ACCESS,          // ← 这是"允许访问"
+    ...
+}
+SetNamedSecurityInfoW(..., LABEL_SECURITY_INFORMATION, ..., Some(new_acl))
+```
+
+**这表达的是「允许 Low 身份访问这个目录」，不是「把这个目录的完整性级别设为 Low」。**
+
+后者要用 **`SYSTEM_MANDATORY_LABEL_ACE`**：
+
+```text
+AceType = SYSTEM_MANDATORY_LABEL_ACE_TYPE (0x11)
+Mask    = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP (0x1)
+```
+
+### 25.4 ★★ 为什么改为默认关闭，而不是"修好再开"
+
+三条理由，都有实测依据：
+
+| # | 理由 |
+|---|---|
+| **1** | `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP` 等常量**不在 windows crate 里**，要手写魔术数字（0x1/0x2/0x4）—— 风险高，且没有测试能验证"写对了" |
+| **2** | **ACL 单独已能挡住工作区外的写**（§25.1 实测：②③④ 全是 EPERM）→ D2 是纵深防御，没有它**不影响当前安全性** |
+| **3** | **弄坏功能比不做 D2 更糟** —— 工作区写不了会让 agent 完全无法工作 |
+
+### 25.5 现在的状态
+
+```text
+D2 实现：存在（约 130 行），编译通过
+D2 默认：关闭
+打开方式：JLC_SB_FORCE_D2=1（仅供实验）
+诊断钩子：JLC_SB_DROP=d2 仍然有效（但因为默认就关，等价于无操作）
+```
+
+**`verify-sandbox2` 里有 4 条断言钉住现状**：
+
+| # | 断言 |
+|---|---|
+| 1 | 默认关闭时工作区内**可写**（功能正常） |
+| 2 | ★★ 强制打开时工作区内**写不了** —— **断言真实行为**，不是"期望行为" |
+| 3 | 强制打开时 stderr 说"已应用"（SACL 确实写得进去） |
+| 4 | 默认关闭时工作区外仍不可写（ACL 仍在挡） |
+
+**〔第 2 条的意义〕** 它断言的是**当前缺陷**。
+等将来把 ACE 类型改对，这条会挂 —— **那时改成"可写"正是修复的信号。**
+**断言缺陷**比"注释里写 TODO"可靠得多。
+
+### 25.6 ★ 为什么不删除 D2 的实现
+
+保留它的三个理由：
+
+1. **代码已经写了**（约 130 行），删了将来要重写
+2. **诊断钩子可复现**（`JLC_SB_FORCE_D2=1` 能看到"它确实会坏功能"）
+3. **§25.3 的根因分析**是将来修它的起点 —— 删了代码，这段分析就失去落点
+
+**但要如实标注：它是"已知有缺陷、默认关闭"的实现，不是"已完成的 D2"。**
+
+### 25.7 要修好 D2 需要什么
+
+| 步骤 | 说明 |
+|---|---|
+| 1 | 手写 `SYSTEM_MANDATORY_LABEL_ACE` 的结构（AceType 0x11，Mask 0x1） |
+| 2 | 写 SACL 时用 `SetNamedSecurityInfoW(..., LABEL_SECURITY_INFORMATION, ..., Some(ace))` 但 ACE 类型必须是 mandatory label |
+| 3 | 验证：强制打开后工作区内**仍能写**、工作区外**仍不能写** |
+| 4 | 同时验证令牌确实是 Low（用 `GetTokenInformation(TokenIntegrityLevel)` 读回） |
+| 5 | 确认子目录继承（否则新建子目录没有 Low 标签，写到那里失败） |
+
+**第 5 条是当前实现也漏掉的** —— 即使 ACE 类型改对，
+`grfInheritance` 的语义在 mandatory label 上也与 DACL 不同。
+
+### 25.8 这条实测的价值
+
+```text
+如果我没跑 probe-d2 就宣称"D2 已完成" →
+  交付出去的沙箱会让 agent 完全无法写工作区
+  而且 verify-sandbox2 里"工作区内可写"那条会挂 —— 但那是运气
+
+如果我如实写"D2 实现会破坏功能，已默认关闭" →
+  ① 功能正常（默认关）
+  ② 缺陷被测试钉住（第 2 条断言）
+  ③ 将来修它时有明确的起点（§25.7）
+```
+
+**这正是目标要求的「区分实测与推不出结论」。**

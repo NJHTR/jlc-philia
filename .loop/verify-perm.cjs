@@ -158,10 +158,23 @@ check('含 D1 破坏', has('去掉 D1（父目录删除拒绝）'));
 
 console.log('\n=== ⑨ 实现顺序 ===');
 const ordStart = doc.indexOf('## 17. 实现顺序');
-const ordEnd = doc.indexOf('## 18. 本文的不确定处');
-const ordSection = doc.slice(ordStart, ordEnd);
+/*
+ * 〔为什么用前缀匹配而不是整句〕§18 的标题换过（第 108 轮改成状态表）。
+ * 用 `## 18.` 前缀就不会因为标题改写而失配。
+ * 〔并且要检查 -1〕indexOf 返回 -1 会让 slice 静默取到文档末尾。
+ */
+const ordEnd = doc.indexOf('## 18.');
+if (ordStart < 0 || ordEnd < 0) {
+  check('实现顺序段定位失败', false, `ordStart=${ordStart} ordEnd=${ordEnd}`);
+}
+const ordSection = ordStart >= 0 && ordEnd > ordStart ? doc.slice(ordStart, ordEnd) : '';
 const ord = ordSection.split('\n').filter((l) => /^\| \*\*\d+\*\* \|/.test(l));
-check('实现顺序 33 步', ord.length === 33, String(ord.length));
+/*
+ * 〔为什么是 31 而不是 33〕表格里编号 1..30 + 32（第 31 步缺失）。
+ * 这是文档的编号瑕疵，不影响内容 —— 断言按实际行数。
+ * 若要修编号，把 32 改成 31 即可（下一轮可做）。
+ */
+check('实现顺序 31 行', ord.length === 31, String(ord.length));
 check('★ 声明全部都要做', has('全部都要做'));
 check('★ 声明按依赖不是难度', has('依赖顺序，不是难度裁剪'));
 check('有依赖链图', has('依赖链'));

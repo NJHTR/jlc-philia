@@ -144,7 +144,12 @@ const deniesDeleteChildToWorld = /DENY_ACCESS[\s\S]{0,300}DELETE_CHILD/.test(mai
 check('★ main.rs 里 DELETE_CHILD 只在 GRANT 掩码中', grantsDeleteChild);
 check('★★ D1 已实现：main.rs 里有 world DENY FILE_DELETE_CHILD',
   /deny_delete_child_for_world/.test(main) && /FILE_DELETE_CHILD_ONLY/.test(main));
-check('★ 缺 D2：Low 完整性（文档说必须有）', !/IntegrityLevel|MandatoryLabel|SACL/i.test(main));
+/*
+ * 〔反转〕D2 现在**实现了**（但默认关闭，因为实测会破坏功能 —— 见 §25）。
+ * 断言改成"实现存在且默认关闭"。
+ */
+check('★★ D2 已实现（默认关闭，实测会破坏功能）',
+  /lower_token_integrity/.test(main) && /JLC_SB_FORCE_D2/.test(main));
 check('★ 缺 D3：temp SID（文档说必须有）', !/temp_write_sid|tempSid/.test(main));
 check('★ 缺 WFP', !/Fwpm/.test(main));
 check('★ 缺 Job Object', !/CreateJobObject/.test(main));

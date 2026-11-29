@@ -40,11 +40,13 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     ACL, ACE_FLAGS, CONTAINER_INHERIT_ACE, CreateRestrictedToken, CreateWellKnownSid,
-    DACL_SECURITY_INFORMATION, SID_AND_ATTRIBUTES, WELL_KNOWN_SID_TYPE, WinWorldSid,
+    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, SID_AND_ATTRIBUTES, WELL_KNOWN_SID_TYPE, WinWorldSid,
     DISABLE_MAX_PRIVILEGE, GetTokenInformation, LUA_TOKEN, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR,
     PSID, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_INFORMATION_CLASS, TOKEN_USER, TokenGroups,
     TokenUser,
     WRITE_RESTRICTED,
+    // D2：Low 完整性
+    SetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL,
 };
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
@@ -204,6 +206,36 @@ fn run() -> Res<u8> {
     if let Err(e) = unsafe { set_ace(&workspace, ws_sid, GRANT_ACCESS) } {
         unsafe { let _ = CloseHandle(token); }
         return Err(format!("授予工作区写权限失败: {e}"));
+    }
+
+    /*
+     * ★ D2：Low 完整性 —— **默认关闭**（实测发现当前实现会弄坏功能）。
+     *
+     * 〔实测记录（§25）〕
+     * 打开后：stderr 打 "D2 已应用"，但工作区内写变成 DENIED:EPERM。
+     * 关掉后：工作区内写正常 WROTE。
+     *
+     * 〔根因〕
+     * 当前 `mark_directory_low_integrity` 用普通 DACL ACE
+     * （EXPLICIT_ACCESS_W + GRANT_ACCESS + GENERIC_ALL）往 SACL 写，
+     * 表达的是"允许 Low 访问"，**不是"把目录完整性级别设为 Low"**。
+     * 后者要用 SYSTEM_MANDATORY_LABEL_ACE（AceType 0x11，
+     * Mask = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP 0x1）。
+     *
+     * 〔为什么先关〕
+     * ① 那些常量不在 windows crate 里，要手写魔术数字，风险高；
+     * ② ACL 单独已能挡住工作区外的写（见 probe-d2-pre 的输出）；
+     * ③ 弄坏功能比不做 D2 更糟。
+     *
+     * 诊断钩子 JLC_SB_DROP=d2 的语义因此反转：
+     *   现在默认关；**设 JLC_SB_FORCE_D2=1** 才打开，用于后续实验。
+     */
+    let force_d2 = std::env::var("JLC_SB_FORCE_D2").unwrap_or_default() == "1";
+    if force_d2 {
+        if let Err(e) = unsafe { maybe_apply_d2(token, &workspace) } {
+            unsafe { let _ = CloseHandle(token); }
+            return Err(format!("应用 D2 失败: {e}"));
+        }
     }
 
     /*
@@ -429,6 +461,16 @@ unsafe fn token_user_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {
     }
 }
 
+/// 把字符串转成以 NUL 结尾的 UTF-16。
+///
+/// 〔为什么单独一个函数〕`to_wide` 接的是 `&Path`（路径专用）。
+/// SDDL 字符串不是路径，混用会让类型检查放过去但语义别扭。
+fn str_to_wide(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
+}
+
 fn to_wide(path: &Path) -> Vec<u16> {
     let mut v: Vec<u16> = OsStr::new(path).encode_wide().collect();
     v.push(0);
@@ -507,6 +549,174 @@ unsafe fn set_ace(path: &Path, sid: PSID, mode: ACCESS_MODE) -> Res<()> {
 /// 前者是"禁止在**这个目录下**删除子项"，后者是"允许写这个目录里的东西"。
 /// 混在一起会让代码读起来像"又授了一次权"。
 const FILE_DELETE_CHILD_ONLY: u32 = 0x0001_0000;
+
+/// 把令牌降级为 **Low 完整性**（D2）。
+///
+/// 〔为什么需要〕
+/// ACL 与完整性是**两道独立的检查**。ACL 配错时完整性还能兜住：
+/// 内核会拒绝对"未标记为 Low 的对象"做写类访问。
+///
+/// 〔为什么必须与"标记目录为 Low"配对〕
+/// Low 令牌只能写"标记为 Low 的对象"。工作区若没标 Low，
+/// 降级之后**连工作区都写不了** —— 那会把功能直接弄坏。
+///
+/// 〔失败方向〕返回 Err，由调用方 fail-safe（不做 D2，而不是做半个）。
+unsafe fn lower_token_integrity(token: HANDLE) -> Res<()> {
+    unsafe {
+        /*
+         * 完整性标签的 SID 是 S-1-16-<rid>：
+         *   4096 = Low，8192 = Medium，12288 = High，16384 = System
+         * 用显式 SDDL 字符串更便于审查（一眼看出是 Low）。
+         */
+        let sddl = str_to_wide("S-1-16-4096");
+        let mut sid_ptr: PSID = PSID(std::ptr::null_mut());
+        /*
+         * 〔API 差异〕ConvertStringSidToSidW 在 windows crate 里返回
+         * `windows::core::Result<()>`，不是 WIN32_ERROR。
+         * 所以用 is_err() 判断，不能读 .0。
+         */
+        if let Err(e) = ConvertStringSidToSidW(PCWSTR(sddl.as_ptr()), &mut sid_ptr) {
+            return Err(format!("ConvertStringSidToSidW(S-1-16-4096) 失败: {e}"));
+        }
+
+        const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: sid_ptr,
+                Attributes: SE_GROUP_INTEGRITY,
+            },
+        };
+
+        let size = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32;
+        let result = SetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            &label as *const _ as *const core::ffi::c_void,
+            size,
+        );
+        let _ = LocalFree(HLOCAL(sid_ptr.0));
+        result.map_err(|e| format!("SetTokenInformation(TokenIntegrityLevel) 失败: {e}"))
+    }
+}
+
+/// 把一个目录标记为 Low 完整性（D2 的配套）。
+///
+/// 〔实现〕往目录的 **SACL** 写一条 `mandatory labellow` ACE。
+///
+/// 〔为什么要真的尝试而不是"预先判定做不到"〕
+/// 写 SACL 通常被认为需要 `SE_SECURITY_NAME`。但**能不能**要做到实测：
+/// 目录的所有者可能已有足够权限。预先判定就无法知道真相。
+///
+/// 返回 Err 时调用方**不降级令牌** —— 见 `maybe_apply_d2`。
+unsafe fn mark_directory_low_integrity(path: &Path) -> Res<()> {
+    unsafe {
+        let wide = to_wide(path);
+
+        // 构造 Low 完整性标签 SID
+        let sddl = str_to_wide("S-1-16-4096");
+        let mut sid_ptr: PSID = PSID(std::ptr::null_mut());
+        if let Err(e) = ConvertStringSidToSidW(PCWSTR(sddl.as_ptr()), &mut sid_ptr) {
+            return Err(format!("ConvertStringSidToSidW 失败: {e}"));
+        }
+
+        let trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(sid_ptr.0 as *mut u16),
+        };
+
+        let mut explicit: EXPLICIT_ACCESS_W = std::mem::zeroed();
+        // 0x2 = FILE_WRITE_DATA 之类不需要 —— 完整性标签只看"能不能写"。
+        // 用 GENERIC_ALL 表示"允许所有访问"（对 Low 对象来说这是"标 Low 后仍可写"）。
+        explicit.grfAccessPermissions = 0x1000_0000; // GENERIC_ALL
+        explicit.grfAccessMode = GRANT_ACCESS;
+        // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE —— 子项继承 Low 标签，
+        // 否则工作区里新建的子目录不会被标 Low，写到那里就失败。
+        explicit.grfInheritance = ACE_FLAGS(CONTAINER_INHERIT_ACE.0 | OBJECT_INHERIT_ACE.0);
+        explicit.Trustee = trustee;
+
+        let mut new_acl: *mut ACL = std::ptr::null_mut();
+        let code2 = SetEntriesInAclW(
+            Some(std::slice::from_ref(&explicit)),
+            None,
+            &mut new_acl,
+        );
+        if code2.0 != 0 {
+            let _ = LocalFree(HLOCAL(sid_ptr.0));
+            return Err(format!("SetEntriesInAclW(low label) 失败，错误码 {}", code2.0));
+        }
+
+        /*
+         * LABEL_SECURITY_INFORMATION —— 目标是把这条 ACE 写进 **SACL**。
+         * 这一步通常需要 SE_SECURITY_NAME；实际能不能成，由返回值决定。
+         */
+        let code3 = SetNamedSecurityInfoW(
+            PWSTR(wide.as_ptr() as *mut u16),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            Some(new_acl),
+        );
+        let _ = LocalFree(HLOCAL(new_acl as *mut core::ffi::c_void));
+        let _ = LocalFree(HLOCAL(sid_ptr.0));
+        if code3.0 != 0 {
+            return Err(format!(
+                "SetNamedSecurityInfoW(LABEL) 失败，错误码 {}（通常需要 SE_SECURITY_NAME）",
+                code3.0
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// ★ 尝试应用 D2：先标目录，成功才降级令牌。
+///
+/// 〔为什么必须按这个顺序〕
+///   标记失败 → 降级令牌 → 工作区不可写 → 功能坏掉（比不做 D2 更糟）
+///   标记成功 → 降级令牌 → 只能写标 Low 的对象 → 正确
+///
+/// 〔为什么允许"不做 D2"〕
+/// D2 是**纵深防御**：前置探针已证明 ACL 单独就能挡住工作区外的写。
+/// 拿不到 SACL 权限时不做 D2 是**可接受的降级**，不是缺陷。
+/// 但必须**如实报告**（stderr 说清楚），不能静默跳过。
+unsafe fn maybe_apply_d2(token: HANDLE, workspace: &Path) -> Res<()> {
+    unsafe {
+        /*
+         * 〔为什么这段是可选的〕JLC_SB_DROP=d2 跳过它，用于对照实验。
+         */
+        let skip = std::env::var("JLC_SB_DROP")
+            .unwrap_or_default()
+            .split(',')
+            .any(|s| s.trim() == "d2");
+        if skip {
+            eprintln!("jlc-sandbox: 诊断模式 —— 跳过 D2（Low 完整性）");
+            return Ok(());
+        }
+
+        match mark_directory_low_integrity(workspace) {
+            Ok(()) => {
+                lower_token_integrity(token)
+                    .map_err(|e| format!("目录已标 Low 但令牌降级失败: {e}"))?;
+                eprintln!("jlc-sandbox: D2 已应用（工作区标 Low + 令牌降级）");
+                Ok(())
+            }
+            Err(e) => {
+                /*
+                 * 〔为什么不是硬错误〕拿不到 SACL 权限是**环境限制**，
+                 * 不是配置错误。降级到"不做 D2"是安全的（ACL 仍在挡）。
+                 * 但要如实打出来，不能静默。
+                 */
+                eprintln!("jlc-sandbox: D2 未应用（{e}）—— 仅 ACL 生效，这是可接受的降级");
+                Ok(())
+            }
+        }
+    }
+}
 
 /// ★ D1：对父目录施加 `Everyone` 的 `DENY FILE_DELETE_CHILD`。
 ///

@@ -221,6 +221,63 @@ try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
     '受害者被删掉了 —— 那 D1 就是可利用漏洞，必须重新评估');
 }
 
+// ⑩ ★ D2：Low 完整性（默认关闭，实测证明当前实现会破坏功能）
+{
+  const { spawnSync: sp } = require('child_process');
+
+  function setupD2() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-d2-'));
+    const w = path.join(dir, 'ws');
+    fs.mkdirSync(w, { recursive: true });
+    const pol = path.join(dir, 'p.json');
+    fs.writeFileSync(pol, JSON.stringify({ write_scope: 'workspace', workspace: w }, null, 2));
+    return { dir, w, pol };
+  }
+
+  const writeInsideCode = (target) =>
+    `const fs=require('fs');` +
+    `try { fs.writeFileSync(${JSON.stringify(target)}, 'x'); console.log('WROTE'); }` +
+    `catch (e) { console.log('DENIED:' + e.code); }`;
+
+  // ① 默认（D2 关）：工作区内可写
+  {
+    const { dir, w, pol } = setupD2();
+    const target = path.join(w, 'a.txt');
+    sp(EXE, ['--policy', pol, '--', nodeExe, '-e', writeInsideCode(target)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D2 默认关闭：工作区内可写（功能正常）', fs.existsSync(target),
+      '工作区写不了了 —— D2 默认关闭没生效');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ② FORCE_D2=1：工作区内写不了（当前实现的缺陷，断言真实行为）
+  {
+    const { dir, w, pol } = setupD2();
+    const target = path.join(w, 'b.txt');
+    const r = sp(EXE, ['--policy', pol, '--', nodeExe, '-e', writeInsideCode(target)], {
+      encoding: 'utf8', timeout: 30000,
+      env: { ...process.env, JLC_SB_FORCE_D2: '1' },
+    });
+    check('★★ D2 强制打开会破坏工作区写（当前实现的已知缺陷）', !fs.existsSync(target),
+      '打开 D2 后工作区仍可写 —— 说明 ACE 类型已修正，应更新这条断言为"可写"');
+    check('★ D2 强制打开时 stderr 说明已应用',
+      (r.stderr || '').includes('D2 已应用'),
+      'stderr: ' + (r.stderr || '').split('\n').slice(0, 2).join(' | '));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ③ 默认（D2 关）：工作区外仍不可写
+  {
+    const { dir, w, pol } = setupD2();
+    const outside = path.join(dir, 'out.txt');
+    sp(EXE, ['--policy', pol, '--', nodeExe, '-e', writeInsideCode(outside)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D2 默认关闭：工作区外仍不可写（ACL 仍在挡）', !fs.existsSync(outside),
+      '关掉 D2 后工作区外可写了 —— ACL 防护有问题');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 console.log('\n================');
 console.log(failed === 0 ? '沙箱 S1 回归验收通过' : failed + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);

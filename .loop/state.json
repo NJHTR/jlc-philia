@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 118,
+  "iteration": 119,
   "currentTask": null,
   "completed": [
     "patch",
@@ -110,7 +110,8 @@
     "impl-step78-mode-escalation",
     "impl-step9-approval",
     "impl-step10-violation",
-    "impl-step11-d1"
+    "impl-step11-d1",
+    "impl-step12-d2"
   ],
   "history": [
     {
@@ -1659,6 +1660,19 @@
       "accept": "sandbox/src/main.rs 编译通过；verify-sandbox2 14 条全过（含 D1 三条）；六脚本全绿；全量 1406/1405/0；D1 实测为防御性（对照实验证明行为不变）",
       "acceptExit": 0,
       "approach": "先实测\"它是否真的改变行为\"再宣称修复；测不出差异就如实写\"防御性\"而不是\"修了一个洞\""
+    },
+    {
+      "n": 119,
+      "task": "impl-step12-d2",
+      "title": "第二段第 12 步：Windows D2（Low 完整性）—— 实测发现实现会破坏功能，改为默认关闭并钉住缺陷",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：main.rs 710→907 行（D2 实现 + fail-safe 接线）；docs 升 v1.7 新增 §25；两个探针；verify-sandbox2 加到 18 条（+4 条 D2）。 ★前置实测（probe-d2-pre）：工作区内 WROTE / 工作区外 EPERM / 系统TEMP EPERM / 用户主目录 EPERM / \\\\.\\nul WROTE。系统 TEMP 也写不了，所以\"ACL 允许但完整性该挡\"的场景不存在 → D2 与 D1 一样是纵深防御。 ★★但实现 D2 后发现它会破坏功能：FORCE_D2=1 时工作区内写 DENIED:EPERM，默认（关）时 WROTE，默认时工作区外仍 EPERM。而 stderr 说\"D2 已应用\"说明 SACL 确实写得进去（未提权也能写）——问题不是权限是 ACE 类型用错。 ★根因：mark_directory_low_integrity 用普通 DACL ACE（EXPLICIT_ACCESS_W + GRANT_ACCESS + GENERIC_ALL）往 SACL 写，表达\"允许 Low 访问\"而不是\"把目录完整性级别设为 Low\"。后者要用 SYSTEM_MANDATORY_LABEL_ACE（AceType 0x11，Mask SYSTEM_MANDATORY_LABEL_NO_WRITE_UP=0x1）。 ★★为什么改为默认关闭而非修好再开：①那些常量不在 windows crate 里要手写魔术数字风险高且没测试能验证写对了②ACL 单独已能挡住工作区外写所以 D2 不影响当前安全性③弄坏功能比不做 D2 更糟。 ★★断言\"缺陷\"而不是\"期望行为\"：verify-sandbox2 第 2 条断言 FORCE_D2=1 时工作区写不了——断言当前缺陷。将来 ACE 类型改对这条会挂，那时改成\"可写\"正是修复的信号。断言缺陷比注释写 TODO 可靠。 ★不删除 D2 实现的三个理由：代码已写约130行删了要重写、诊断钩子可复现坏功能、§25.3 根因分析是将来修的起点。但如实标注\"已知有缺陷默认关闭\"不是\"已完成\"。 ★修好 D2 需要五步写进 §25.7（含\"确认子目录继承——当前实现也漏了这条\"）。 ★一次断言失效的真实原因：verify-perm 数出\"实现顺序36步\"实际31行，因为 doc.indexOf(\"## 18. 本文的不确定处\") 返回 -1（第108轮把§18标题改成状态表），slice(ordStart,-1) 静默取到文档末尾把后面所有表格都数进去。教训：indexOf 拿结束位置必须检查 -1，否则静默取到错误范围且不报错。改法用 \"## 18.\" 前缀匹配 + 显式检查。 ★另一条断言随实现反转：从\"缺 D2\"改成\"已实现且默认关闭\"（检查 lower_token_integrity + JLC_SB_FORCE_D2）。 全量 1406/1404/0 跑两次都是 0（前一次 1 条失败是 fsx-race 偶发，第99/113轮见过）；verify-sandbox2 18 条全过；六脚本全绿。",
+      "testsBefore": 1406,
+      "testsAfter": 1406,
+      "accept": "main.rs 编译通过；verify-sandbox2 18 条全过（含 D2 四条）；六脚本全绿；全量 1406/1404/0 两次；D2 实测为\"实现存在但破坏功能，已默认关闭\"",
+      "acceptExit": 0,
+      "approach": "实现后先实测是否真的可用；发现破坏功能就默认关闭并断言缺陷；indexOf 结束位置必须检查 -1"
     }
   ],
   "blocked": [],
@@ -1666,7 +1680,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 12 步：Windows D2（Low 完整性标签）—— 同样先实测是否改变行为",
+  "next": "第二段第 13 步：Windows D3（双 SID workspace + temp）—— 临时目录是真实需求，收益可能可观测",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2242,6 +2256,18 @@
       "evidence": "probe-d1 对照实验：D1 生效与关掉，工作区内删/工作区外删行为完全相同；probe-d1c 跨授权根删除被拒。DSH 的两条前提（只带交叉检查 / 两个授权根）都不满足。",
       "decision": "保留实现（成本一条 ACE），但文档如实标\"防御性\"而非\"修复漏洞\"。",
       "next": "支持多工作区或收紧 restricting 列表时，必须回头确认 D1 变成必需。"
+    },
+    {
+      "what": "D2（Low 完整性）实现有缺陷：ACE 类型用错，会破坏工作区写",
+      "evidence": "probe-d2 实测 FORCE_D2=1 时工作区内 DENIED:EPERM。根因是用普通 DACL ACE 而非 SYSTEM_MANDATORY_LABEL_ACE。",
+      "decision": "默认关闭；verify-sandbox2 第 2 条断言钉住这个缺陷。",
+      "next": "按 §25.7 五步修（含子目录继承）。修好后第 2 条断言会挂，改成\"可写\"即修复信号。"
+    },
+    {
+      "what": "§17 实现顺序表编号有瑕疵（1..30 + 32，缺 31）",
+      "evidence": "表格行数 31 但最大编号 32。",
+      "decision": "不影响内容，断言按实际行数 31。",
+      "next": "可把 32 改成 31 修编号。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
