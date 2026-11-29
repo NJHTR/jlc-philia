@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 99,
+  "iteration": 100,
   "currentTask": null,
   "completed": [
     "patch",
@@ -91,7 +91,8 @@
     "stream-cache-r7",
     "virtual-scroll-r8",
     "unread-burst-p0p1",
-    "write-apply-patch"
+    "write-apply-patch",
+    "permission-design"
   ],
   "history": [
     {
@@ -1393,6 +1394,19 @@
       "accept": "tools-write 23/23 + patch-regression 7/7 + write-scope-default 4/4 + 全量 1159/1158 + vue-tsc 0 + 实测四种场景（正常多文件全改、三种失败全原样）+ 破坏验证 3 种组合证明掩护关系",
       "acceptExit": 0,
       "approach": "补丁是唯一写路径；两阶段保证原子性；默认 writeScope=none；两个 bug 互相掩护的事实用破坏验证量化证明"
+    },
+    {
+      "n": 100,
+      "task": "permission-design",
+      "title": "工作区/权限/沙箱/run_command 完整设计",
+      "outcome": "PASS",
+      "strategy": "DESIGN",
+      "note": "用户要\"先写文档\"。★最重要的自我纠正：上一轮我说\"沙箱要几千行 Rust、代价大\"，实际 docs/ 下已有三份沙箱文档（feasibility 344行、language-choice 275行 Rust 已实测跑通、s1-measurements 161行 S1 已通过）和 sandbox/src/main.rs 545 行实现。犯错原因是回答\"沙箱怎么做\"之前没读 docs/sandbox-*.md——正是用户反复强调的\"写代码前先看文档\"。★本轮复验跑真实二进制：沙箱内能跑 node、无沙箱能写工作区外、有沙箱被拒 EPERM、工作区内可写、能读工作区、拒绝 write_scope=fs，6 条全过（照 audit-response.md:114 的方法论：必须用\"有/无沙箱不同结果\"的用例，用 C:\\Windows 测是假阳性）。★产出 docs/permission-sandbox-design.md 848 行 12 节 + 两个核验脚本（46+34 条断言）。★设计核心：①五个正交权限维度（agent×workspace / workspace级读写 / 路径deny / 工具三态 / 参数模式），依据被否决设计 #44\"一维阶梯压掉了正交性\"②deny 优先于 allow、agent 只能收紧不能放宽（有效权限=交集）③默认 denyWrite 含 .git/** .github/workflows/** **/.env 等，每条给了理由，用 deny-list 不用 allow-list 因为小且稳定 ④run_command 用 argv 数组不用命令行字符串（管道会让白名单失去意义）⑤环境变量策略我们完全没有必须加，默认排除 key/token/secret，保留 SYSTEMROOT/COMSPEC（沙箱实测教训）⑥网络做两档不做 allow-hosts，因为 DNS 解析位置/IP 漂移/WFP 提权三个问题未解决，做出来会让人误以为安全——明确写\"不是砍能力\"⑦审批四态+auto-review 不能做高风险裁决（\"没人管\"不等于\"允许\"）。★自查发现四个遗漏并补齐：并发写同一文件（lost update，用文件锁+写前hash双保险，新增 conflict 失败码）、配额、审计链完整性（论证不做链式哈希，威胁模型下无收益）、apply_patch 与沙箱必须共享同一 denyWrite 判定函数防裂缝。★如实标注 7 项不确定。★实现顺序 10 步全部要做，按依赖排不是按难度裁剪。",
+      "testsBefore": 1159,
+      "testsAfter": 1159,
+      "accept": "两轮核验 46+34 条断言全过；文档 848 行无控制字符；四轮渲染核验无回归；沙箱 S1 复验 6/6",
+      "acceptExit": 0,
+      "approach": "先盘点已有资产避免重造；复验真实二进制；两轮核验含遗漏自查；不确定处如实标注"
     }
   ],
   "blocked": [],
@@ -1400,7 +1414,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "B：create_task（agent 自己建任务），或补 apply_patch 的审批链",
+  "next": "实现 run_command 工具（沙箱已就绪），然后权限四层",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1874,6 +1888,24 @@
       "evidence": "只加了 writeScope 单字段，没有预设名入口。",
       "decision": "文档说预设名是\"给人用的入口\"，三个旋钮是\"给系统用的表达\"。",
       "next": "需要时说加。"
+    },
+    {
+      "what": "权限/沙箱设计未实现（本轮只出文档）",
+      "evidence": "docs/permission-sandbox-design.md 848 行是设计；run_command 工具、权限四层、审批连接、网络过滤、违规上报、并发控制都没写。",
+      "decision": "用户要求先写文档。",
+      "next": "按 §10 的 10 步依赖顺序实现，第一步是 run_command 工具（沙箱已就绪）。"
+    },
+    {
+      "what": "allow-hosts 网络策略未实现且技术风险未验证",
+      "evidence": "DNS 解析位置、IP 漂移、WFP 是否需提权三个问题都没验证。",
+      "decision": "只实现 deny / allow-all 两档，避免做出来让人误以为安全。",
+      "next": "要做得先解决这三个问题。"
+    },
+    {
+      "what": "并发写同一文件的实际冲突频率未测",
+      "evidence": "设计给了文件锁 + 写前 hash，但多个 agent 同时改同一文件在我们场景里多常见不知道。",
+      "decision": "实现后要打点观测。",
+      "next": "实现并发控制后统计 conflict 发生次数。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
