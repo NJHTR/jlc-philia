@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 115,
+  "iteration": 116,
   "currentTask": null,
   "completed": [
     "patch",
@@ -107,7 +107,8 @@
     "impl-step4-fence",
     "impl-step5-env",
     "impl-step6-exit",
-    "impl-step78-mode-escalation"
+    "impl-step78-mode-escalation",
+    "impl-step9-approval"
   ],
   "history": [
     {
@@ -1617,6 +1618,19 @@
       "accept": "新增 25 条测试全过；全量 1355/1354/0；六脚本全绿；破坏验证 9/9 抓到且还原干净",
       "acceptExit": 0,
       "approach": "验收 19 端到端串三模块；阶梯自动校验而非靠人眼；if (false) 破坏会改变类型推断"
+    },
+    {
+      "n": 116,
+      "task": "impl-step9-approval",
+      "title": "第二段第 9 步：审批四态 + fail-closed + 路由（验收 9）；auto-review 不得批高风险",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/approval.ts 372 行 + 27 条测试 + 破坏验证 10 条。 ★★fail-closed 是核心：依据被否决设计 #45（审批用布尔错，\"不能做\"和\"要问一下\"是两件事）/#46（审批不可用放行错，\"没人管\"不等于\"允许\"）。isApproved 只有 allow 返回 true；timeout/unavailable 全按 deny。验收 9 四条测试：人没给结局/unavailable、超时、审批方不可用、人明确拒绝。 ★★★auto-review 的权力边界是本轮最重要的设计决定：codex 的 auto_review 是\"prompted subagent + risk-based framework\"，照抄会得到\"AI 批准 AI\"回路。我们收窄为只能做两件事——快速放行低风险 / 升级给人，不能代替人做高风险决定。三层保护：路由层（high 强制 user 即使配了 autoReviewer）/ 裁决层（checkAutoReviewAuthority 拦 high+allow）/ 结局层（越权返回 unavailable 而非 allow，fail-closed）。破坏⑤⑥各抓 4 条。 ★escalate 不产生结局（返回 null 表示转给人）：AutoReviewVerdict 只有 allow/escalate 两个选项没有 deny——auto-review 不该替人做否定判断（可能误杀），拿不准就升级让人来拒。破坏⑨抓到 2 条。 ★审批必须落盘（接口 ApprovalSink 在类型里可见，让\"必须落盘\"这件事在类型上呈现），记录含被拒的；破坏⑩抓到 1 条。 ★★两种\"破坏无效\"原因不同：上一轮/99/112 是 if (false) 改变类型推断；本轮 ⑤⑥ 是 risk === \"impossible\" 与 RiskLevel 无交集报 TS2367——这其实是好事说明类型够严。改法：⑤用 risk === \"low\"（类型合法语义反了），⑥保留 high 判断但把路由目标换成 auto-review（这正是 AI 批准 AI），两条都抓到 4 条。教训：类型太严时破坏要用\"语义错\"而非\"值不存在\"。 ★一条诚实的说明：测试\"高风险+auto-review 试图放行→闸门仍拒绝\"实际验证的是路由层不是裁决层（高风险先被路由到人，autoReviewVerdict 根本到不了裁决层），裁决层由 checkAutoReviewAuthority 的独立测试验证。不把它写成\"裁决层生效\"因为那是假话。 全量 1382/1381/0；六脚本全绿；破坏验证 10/10 抓到且还原干净。",
+      "testsBefore": 1355,
+      "testsAfter": 1382,
+      "accept": "新增 27 条测试全过；全量 1382/1381/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "fail-closed 落到 isApproved 的单一判断；auto-review 三层保护；测试只声称它真正验证的那一层"
     }
   ],
   "blocked": [],
@@ -1624,7 +1638,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 9 步：审批四态 + fail-closed + 路由（§10.3/§10.4），验收 9",
+  "next": "第二段第 10 步：违规事件模型 + 落盘（§9.2/§9.3），验收 12、17",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
