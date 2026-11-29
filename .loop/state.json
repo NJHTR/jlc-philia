@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 110,
+  "iteration": 111,
   "currentTask": null,
   "completed": [
     "patch",
@@ -102,7 +102,8 @@
     "probe-keepalive",
     "probe-devices-phase1-done",
     "impl-step1-seam",
-    "impl-step2-exec"
+    "impl-step2-exec",
+    "impl-step3-perm"
   ],
   "history": [
     {
@@ -1547,6 +1548,19 @@
       "accept": "新增 21 条执行层测试全过；全量 1208/1207/0；六脚本全绿；破坏验证 8/8 抓到且还原干净",
       "acceptExit": 0,
       "approach": "用最小复现定位而不是猜；破坏验证逼出两个真 bug；兜底必须独立于被兜底的那段代码"
+    },
+    {
+      "n": 111,
+      "task": "impl-step3-perm",
+      "title": "第二段第 3 步：权限五维判定（deny 优先 + 只能收紧）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/permission-check.ts 492 行 + 46 条测试 + 破坏验证 10 条。 五维：agent×workspace 授权 / 访问级别 / 路径 deny / 工具三态 / 参数模式。依据被否决设计 #44（一维阶梯压掉正交性）。 ★两条铁律：①deny 优先于 allow（若 allow 能盖住 deny，\"禁写 .env\"形同虚设；关键测试是即使工作区配成 read-write 且没配 denyWrite，DEFAULT_DENY_WRITE 仍必须挡住 .env）②agent 只能收紧（read-only 工作区 + read-write agent 仍只读）。 ★★两处语义相反的设计容易写错：allowTools 空数组=不限制（工具是有限集合，没配就跟随工作区）；allowCommandRules 空数组=全部拒绝（命令是无限集合，没配就拒）。如果命令白名单空数组表示全开，那\"忘了配\"就变成裸奔——最糟的默认。 ★默认 deny 清单 12 条每条有理由：.git/**（改 HEAD/config 能执行任意 hook）、.github/workflows/**（改 CI = 仓库执行权）、.env/*.pem/*.key（写进去等于种凭证比读更危险）、.npmrc（可改 registry 指向恶意源）、.gitmodules（可指向任意仓库）。 ★命令匹配四条精确规则：命令名大小写不敏感去 .exe/.cmd/.bat/.com 只比 basename；参数逐项精确相等；* 只在末位匹配零个或多个；不匹配即拒绝。* 不能出现在中间因为 git * push 语义模糊——模糊的白名单比没有更危险。validateCommandRule 加载时拒绝非法规则。 破坏验证 10/10 抓到，①清空默认 deny 清单抓到 7 条说明覆盖充分。 ★一次\"破坏无效\"不是测试弱：破坏①第一次没抓到，因为我只往数组开头插了注释没删元素——那是破坏脚本的错。改成真替换成空数组后立刻抓到 7 条。破坏验证失败时先确认\"破坏本身真的生效了\"。 ★第 9 次踩注释陷阱：注释里写 **/.env 时它的前两字符正好构成块注释结束符，注释提前闭合后面被当代码，编译报一堆声明缺失。本轮踩了两次（实现文件+测试文件）。修法：注释里不写字面的 **/xxx 模式。 全量 1254/1253/0，六脚本全绿。",
+      "testsBefore": 1208,
+      "testsAfter": 1254,
+      "accept": "新增 46 条权限测试全过；全量 1254/1253/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "两条铁律各有专门测试；语义相反的两处显式区分；破坏无效时先检查破坏本身"
     }
   ],
   "blocked": [],
@@ -1554,7 +1568,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 3 步：权限五维判定（§5.2 七步），验收 4、6、7、14",
+  "next": "第二段第 4 步：FileFence + 与沙箱共享 writableRoots/denyWrite，验收 18",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
