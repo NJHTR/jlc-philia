@@ -95,6 +95,21 @@ check('probe-p1b.cjs 存在', fs.existsSync('.loop/probe-p1b.cjs'));
 check('probe-p1c.cjs 存在', fs.existsSync('.loop/probe-p1c.cjs'));
 check('Cargo.toml 注册了 probe_job', fs.readFileSync('sandbox/Cargo.toml', 'utf8').includes('probe_job'));
 
+console.log('\n=== ⑦ §22 第二轮实测（ACL 成本 + WFP）===');
+check('有 §22 章节', has('## 22. 第二轮实测'));
+check('★ U5 实测值 0.137 ms 在文档里', has('0.137 ms'));
+check('★ 承认高估 730 倍', has('730 倍'));
+check('★ 删除了"省 100–300 ms"的错误论断',
+  has('这个数字是错的') && !has('每次多 100–300 ms。一轮 10 条命令'));
+check('★ P3 门槛已删除并说明原因', has('已删除') && has('授权本身 0.137 ms'));
+check('★ U7 记录了错误码 50 的误读', has('ERROR_NOT_SUPPORTED') && has('不要把 50 解释成权限问题'));
+check('★ U7 结论：开引擎不需管理员',
+  has('打开 WFP 引擎需要管理员吗') && has('FwpmEngineOpen0                     成功'));
+check('★ U7 诚实标注装过滤器未测', has('未测') && has('FwpmFilterAdd0'));
+check('★ 常驻授权理由改为正确性', has('正确性/幂等'));
+check('探针 probe_acl_wfp.rs 存在', fs.existsSync('sandbox/src/bin/probe_acl_wfp.rs'));
+check('Cargo.toml 注册 probe_acl_wfp', fs.readFileSync('sandbox/Cargo.toml', 'utf8').includes('probe_acl_wfp'));
+
 console.log('\n================');
 console.log(failed === 0
   ? '第五轮（实测一致性）通过（' + total + ' 条断言）'

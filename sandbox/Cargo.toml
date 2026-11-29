@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "probe_job"
 path = "src/bin/probe_job.rs"
 
+[[bin]]
+name = "probe_acl_wfp"
+path = "src/bin/probe_acl_wfp.rs"
+
 [dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
@@ -25,6 +29,10 @@ windows = { version = "0.58", features = [
     "Win32_System_JobObjects",
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
+    # U7：网络过滤平台。只是**探测**能不能开引擎，不装规则。
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    # WFP 的 FwpmEngineOpen0 签名里带 SEC_WINNT_AUTH_IDENTITY_W，需要这个 feature
+    "Win32_System_Rpc",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
