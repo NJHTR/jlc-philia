@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 130,
+  "iteration": 131,
   "currentTask": null,
   "completed": [
     "patch",
@@ -122,7 +122,8 @@
     "impl-step19-exec-class",
     "impl-step20-mode-gate",
     "impl-step21-tools-mg",
-    "impl-step22-run-command"
+    "impl-step22-run-command",
+    "impl-step23-provider"
   ],
   "history": [
     {
@@ -1827,6 +1828,19 @@
       "accept": "新增 13 条测试全过；全量 1515/1514/0；破坏验证 3/3 抓到且还原干净；六脚本全绿；端到端实测整条链跑通",
       "acceptExit": 0,
       "approach": "扩查发现终点缺失而非接线缺失；端到端实测而非单元测试；诚实标注架构限制与未完成清单"
+    },
+    {
+      "n": 131,
+      "task": "impl-step23-provider",
+      "title": "第二段第 23 步：SandboxProvider 实现 + policy.json 生成；整条链第一次真正闭合（端到端实测）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/sandbox-provider.ts 约 300 行 + 18 条测试 + 破坏验证 10 条；docs 升 v1.18 新增 §36。 ★★★跨语言契约风险：TS 侧 workspaceRoot/mode/extraWritableRoots 与 Rust 侧 workspace/write_scope/temp_dir 字段名不同。Rust 侧 #[serde(default)] 会静默用默认值、serde 默认忽略未知字段——写错字段名=策略静默失效。所以把 RustPolicy 写成 TS 类型。实测证明有效：想直接改字段名会编译失败 TS2561/TS2353，类型把跨语言契约错误拦在编译期。 ★mode→write_scope 映射：read-only→none（沙箱值域是 none/workspace/fs，语义是\"允许写到哪\"）、workspace-write→workspace、danger-full-access→抛错（返回 fs 是最宽松的值=危险的默认）。 ★两个\"宁可报错也不静默\"：①多个额外可写根抛错（Rust 只认一个 temp_dir，静默丢弃会让\"我以为授权了三个目录\"变成\"只授权了一个\"且无提示）②danger-full-access 的映射抛错让误用立刻暴露。 ★★policy.json 必须放在工作区外（policyDir = jlcHome/run 而不是 ws）——因为 agent 能写工作区，于是它就能改 policy.json，那是把安全策略交给被约束者。 ★并发 confine 不共用 policy 文件名（pid-时间戳-计数器），否则并发命令会互相覆盖 policy→一个命令用另一个的策略跑。 ★★★端到端实测整条链第一次真正闭合：会话临时目录创建→provider.probe()=true→confine 产物 program=jlc-sandbox.exe backend=windows-restricted-token→policy.json 落在 jlcHome/run→[A]成功 succeeded E2E-OK→[B]写工作区外实际写入false（沙箱挡住）→[C]写临时目录实际写入true（session-temp+D3）→[D]凭证 NOT-VISIBLE（env裁剪）→[E]npm 10.9.2（PATHEXT解析）→清理成功。 ★破坏验证 10/10：①②直接改字段名会编译失败（类型挡住了），所以要绕过类型——用 JSON.stringify().replace() 改键名，模拟\"有人绕过了类型系统\"。其余各抓 1 条。 ★一个接口摩擦点如实标注：SandboxProvider.confine 是 async，而 run_command 的 confine 回调是同步签名，两者不匹配。当前绕过方式是调用方预先 await confine 一次拿到模板再用同步闭包改 argv。这是接口设计问题不是实现问题，记录为待改进项。 ★★仍未完成：serve.ts 里的真实装配未做——端到端是在探针里手工装配的，产品入口还没接。这是第130轮教训的延续：端到端在探针里跑通 ≠ 产品里跑通。 全量 1533/1532/0；破坏验证 10/10 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1515,
+      "testsAfter": 1533,
+      "accept": "新增 18 条测试全过；全量 1533/1532/0；破坏验证 10/10 抓到且还原干净；六脚本全绿；端到端实测整条链闭合",
+      "acceptExit": 0,
+      "approach": "跨语言契约用类型约束；policy.json 放工作区外；端到端在探针跑通不等于产品跑通"
     }
   ],
   "blocked": [],
@@ -1834,7 +1848,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 23 步：写 SandboxProvider 真实实现（含 policy.json 生成）+ 把 session-temp 接进去",
+  "next": "第二段第 24 步：把沙箱链接进 serve.ts 的真实工作流（端到端在探针跑通 ≠ 产品跑通）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2448,16 +2462,22 @@
       "next": "若要强制，可让 ExecuteOptions.currentMode 必填——但那会破坏现有调用方。"
     },
     {
-      "what": "SandboxProvider 无实现，policy.json 由手工写，session-temp 未接线",
-      "evidence": "run_command 接受 confine 回调与 tempDir，但没有任何代码提供真实实现。",
-      "decision": "本轮只做了\"终点工具\"，中间的 provider 仍是缺口。",
-      "next": "写 SandboxProvider 真实实现（含 policy.json 生成），把 session-temp 接进去。"
-    },
-    {
       "what": "沙箱无法把\"命令内部权限错误\"映射成 126",
       "evidence": "写工作区外时 Node 抛 EPERM 进程退出 1，沙箱只接管 exe 退出码，分类成 command-failed 而非 denied。",
       "decision": "架构限制，如实标注；分类对这类错误无效。",
       "next": "若要修需沙箱侧 hook（ETW/procmon 类），超出当前范围。"
+    },
+    {
+      "what": "serve.ts 里还没有真实装配，端到端只在探针里手工跑通",
+      "evidence": "本轮的端到端实测是 .loop/probe-e2e.cjs 手工组装 provider+session-temp+run_command。",
+      "decision": "组件齐了但产品入口未接。",
+      "next": "把这条链接进 serve.ts 的真实工作流。"
+    },
+    {
+      "what": "SandboxProvider.confine 是 async 但 run_command 的 confine 回调是同步",
+      "evidence": "端到端探针里要先 await confine 一次拿模板，再用同步闭包改 argv。",
+      "decision": "接口摩擦点，记录待改进。",
+      "next": "把 run_command 的 confine 改成 async，或加 preConfined 参数。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

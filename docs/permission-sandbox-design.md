@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.17
+# 工作区 · 权限 · 沙箱：完整设计 v1.18
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.17**（终态设计 + 十五轮实测） |
+| 版本 | **v1.18**（终态设计 + 十六轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -40,6 +40,7 @@
 | **v1.15** | **sandbox-mode 零调用者：默认 read-only 与升权阶梯都未生效 —— 新增 mode-gate 接线** | 第十三轮（见 §33） |
 | **v1.16** | **executeTool 自己完成「模式闸门→审批」；发现 needsEscalation 未推导导致危险模式判成 low** | 第十四轮（见 §34） |
 | **v1.17** | **★★ 整条沙箱链在真实路径上没有入口（run_command 不存在）；已实现并端到端跑通** | 第十五轮（见 §35） |
+| **v1.18** | **SandboxProvider 实现 + policy.json 生成；整条链第一次真正闭合（端到端实测）** | 第十六轮（见 §36） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -4609,3 +4610,160 @@ tools-run 测试   13/13
 
 **下一步应当是：写 `SandboxProvider` 的真实实现（含 policy.json 生成），
 然后把 `session-temp` 接进它。** 那才是把整条链真正闭合。
+---
+
+## 36. 第十六轮：`SandboxProvider` 实现 —— 整条链第一次真正闭合
+
+> 产出：`local/src/sandbox-provider.ts`（约 300 行）+ 18 条测试 + 破坏验证 10 条
+
+### 36.1 补上第 130 轮发现的缺口
+
+第 130 轮发现 `SandboxProvider` **无实现** —— `run_command` 接受一个
+`confine` 回调，但没人提供。**本文件就是那个实现。**
+
+它做三件事：
+
+```text
+① 探测      —— 沙箱 exe 是否存在
+② 生成 policy.json —— 把 SandboxPolicy 翻译成 Rust 侧认识的 JSON
+③ 包装 argv —— [exe, --policy, policy.json, --, ...argv]
+```
+
+### 36.2 ★★★ 跨语言契约：字段名不同，写错不会报错
+
+| TS 侧 | Rust 侧 | 说明 |
+|---|---|---|
+| `workspaceRoot` | `workspace` | 沙箱只认一个工作区 |
+| `mode` | `write_scope` | 需要翻译 |
+| `extraWritableRoots` | `temp_dir` | Rust 只认一个 |
+
+**这个翻译层是 bug 的高发区** —— 写错字段名不会报错：
+
+```text
+Rust 侧 #[serde(default)] 会静默用默认值 → 策略失效
+Rust 侧 serde 默认忽略未知字段  → workspace 缺失 → 反序列化失败
+```
+
+**所以本文件把 `RustPolicy` 写成一个 TS 类型。**
+
+**实测证明这个类型有效**：破坏验证里想直接改字段名 →
+**编译失败**（TS2561 / TS2353）：
+
+```text
+error TS2561: Object literal may only specify known properties,
+  but 'workspaceRoot' does not exist in type 'RustPolicy'.
+  Did you mean to write 'workspace'?
+```
+
+**类型把跨语言契约错误拦在编译期。**
+
+### 36.3 ★ `mode` → `write_scope` 的映射
+
+| mode | write_scope | 为什么 |
+|---|---|---|
+| `read-only` | `'none'` | 沙箱侧值域是 `none`/`workspace`/`fs`，语义是「允许写到哪」 |
+| `workspace-write` | `'workspace'` | —— |
+| `danger-full-access` | **抛错** | 它不应被包装；返回 `'fs'` 是最宽松的值 = 危险的默认 |
+
+### 36.4 ★ 两个"宁可报错也不静默"的决定
+
+**① 多个额外可写根 → 抛错**
+
+Rust 侧只有 `temp_dir: Option<PathBuf>`（单个）。
+**静默丢弃会让「我以为授权了三个目录」变成「只授权了一个」，且无提示。**
+
+**② `danger-full-access` 的 `modeToWriteScope` 抛错**
+
+返回 `'fs'` 会让误用变成全盘可写。**抛错能让误用立刻暴露。**
+
+### 36.5 ★★ policy.json 必须放在工作区外
+
+```ts
+policyDir: path.join(jlcHome, 'run')   // 不是 ws
+```
+
+**因为 agent 能写工作区 —— 于是它就能改 policy.json。**
+**那是把安全策略交给被约束者。**
+
+**测试 `policy.json 存在且字段名正确`** 直接验证落盘内容。
+
+### 36.6 ★ 并发 confine 不共用 policy 文件名
+
+```ts
+return `${process.pid}-${Date.now()}-${this.counter}`;
+```
+
+**若共用**：并发命令会互相覆盖 policy → 一个命令用另一个的策略跑。
+**破坏 ⑦ 抓到这条。**
+
+### 36.7 ★★★ 端到端实测：整条链第一次真正闭合
+
+用**真实 provider + 真实 session-temp + 真实运行**：
+
+```text
+会话临时目录: <jlcHome>/sandbox-tmp/a-code-sess1
+provider.probe() = true
+confine 产物: program=jlc-sandbox.exe  backend=windows-restricted-token
+policy.json = <jlcHome>/run/policy-<pid>-<ts>-1.json
+
+[A] 成功        → exit=0, class=succeeded, "E2E-OK"     ✅
+[B] 写工作区外  → 实际写入=false                         ✅ 沙箱挡住
+[C] 写临时目录  → 实际写入=true                          ✅ session-temp + D3
+[D] 凭证        → NOT-VISIBLE                            ✅ env 裁剪
+[E] npm         → exit=0, "10.9.2"                       ✅ PATHEXT 解析
+清理临时目录    → 成功                                   ✅
+```
+
+**这是第一次把**
+**`session-temp → provider → confine → sandbox → run_command`**
+**全部串起来跑通。**
+
+### 36.8 破坏验证：10 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 序列化时把 `workspace` 改成 `workspaceRoot`（绕类型） | 2 条 |
+| ② | 序列化时把 `write_scope` 改成 `mode`（绕类型） | 1 条 |
+| ③ | `read-only` 映射成 `read-only`（值域错） | 1 条 |
+| ④ | `danger-full-access` 返回 `fs` | 1 条 |
+| ⑤ | 多个额外根静默丢弃 | 1 条 |
+| ⑥ | exe 不存在时不抛错（静默无隔离） | 1 条 |
+| ⑦ | 并发共用 policy 文件名 | 1 条 |
+| ⑧ | `danger-full-access` 也包装 | 1 条 |
+| ⑨ | `probe` 恒为 true | 1 条 |
+| ⑩ | `policyWithTemp` 覆盖已有根 | 1 条 |
+
+**①② 的写法值得记**：直接改字段名会编译失败（类型挡住了），
+所以要**绕过类型** —— 用 `JSON.stringify(...).replace()` 改键名。
+那模拟的是"有人绕过了类型系统"。
+
+### 36.9 ★ 一个接口摩擦点（如实标注）
+
+`SandboxProvider.confine` 是 **async**，而 `run_command` 的 `confine` 回调
+是**同步签名**。两者不匹配。
+
+**当前怎么绕过**：调用方预先 `await confine` 一次，拿到模板，
+再用同步闭包改 argv。
+
+**这是接口设计的问题**，不是实现问题。**记录为待改进项**：
+`run_command` 的 `confine` 应改成 async，或加一个 `preConfined` 参数。
+
+### 36.10 验证
+
+```text
+sandbox-provider 测试   18/18
+全量测试                1,533 tests / 1,532 pass / 0 fail
+破坏验证                10/10 抓到且还原干净
+六脚本                  全绿
+```
+
+### 36.11 仍未完成（更新后的诚实清单）
+
+| 缺口 | 状态 |
+|---|---|
+| `SandboxProvider` 实现 | **✅ 已完成（本步）** |
+| policy.json 生成 | **✅ 已完成（本步）** |
+| `session-temp` 接线 | **✅ 已完成（端到端实测过）** |
+| `run_command` 的 confine 同步/异步不匹配 | **待改进**（§36.9） |
+| 「被拒」映射成 126 | **架构限制** |
+| `serve.ts` 里的真实装配 | **未做** —— 端到端是在探针里手工装配的，产品入口还没接 |
