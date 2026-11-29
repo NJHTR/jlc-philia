@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 113,
+  "iteration": 114,
   "currentTask": null,
   "completed": [
     "patch",
@@ -105,7 +105,8 @@
     "impl-step2-exec",
     "impl-step3-perm",
     "impl-step4-fence",
-    "impl-step5-env"
+    "impl-step5-env",
+    "impl-step6-exit"
   ],
   "history": [
     {
@@ -1589,6 +1590,19 @@
       "accept": "env-policy 27/27；破坏验证 8/8 抓到且还原干净；六脚本全绿；全量 1305/1303/1（那 1 条是既有 fsx-race 偶发 FLAKY）",
       "acceptExit": 0,
       "approach": "设计文档先用实测验证语法可用性；顺序敏感的逻辑专门测顺序；破坏无效时看运行时数据而非读代码"
+    },
+    {
+      "n": 114,
+      "task": "impl-step6-exit",
+      "title": "第二段第 6 步：三路退出码判定（验收 20、21）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/exit-classify.ts 183 行 + 25 条测试 + 破坏验证 10 条。 ★解决三种失败的区分：沙箱坏了（命令没跑，重试无意义）/ 被拒（可升权重试）/ 命令自己失败（看输出）。混在一个信号里上层只能靠文案猜，那是 codex 的路子且它自己承认不可靠。 ★★我们的做法：独立退出码 125/126（与 sandbox/src/main.rs 一致），不用 stderr 猜。验收 20 的核心测试：命令自己打印 Access denied/Operation not permitted/sandbox: 时仍是 command-failed——codex 用关键词判会把这类输出误判成拒绝。破坏③改用关键词猜抓到 6 条。 ★三路优先级不能反：退出码（离散信号，我们控制）> stderr 前缀（文本，可能被伪造）> 命令退出码。破坏⑩优先级反转抓到 4 条。 ★★前缀检查必须在退出码 0 之前：沙箱可能在\"命令成功但收尾失败\"时返回 0 并打前缀（如 ACL 撤销失败），那时必须报沙箱问题而不是成功，否则用户以为正常但沙箱已不确定。破坏⑤抓到 1 条。 ★★前缀只认行首：命令可能 cat 我们的日志或 echo 出包含前缀的内容，只看行首大幅降低误判。破坏⑥只看整体 startsWith 抓到 1 条。 ★exitCode===null 归 sandbox-failed（spawn 失败/被信号杀），归到 command-failed 会让模型读空输出找原因。诚实标注：超时归类为 sandbox-failed 有点粗糙，它是执行层问题而非沙箱坏了，等有第五类 timeout 时再细分。 ★工具失败码映射各有理由：denied→forbidden（策略决定，重试同一条没用，出路是升权）/ sandbox-failed→transient（环境问题可能可重试）/ command-failed→invalid（模型该改命令）。 ★恢复提示三条：denied 给\"可以升权重试\"，sandbox-failed 必须说\"命令没有运行、这不是命令失败\"（否则模型会反复重试永远不可能成功的命令），succeeded/command-failed 不加标记。保留英文 [sandbox: 前缀供机器解析。 ★★一次破坏无效（我的错不是测试缺）：破坏⑦写的是\"去掉 \r 清理\"，但 \r 在行尾而判定用 startsWith（只看行首），行首有没有 \r 完全不影响匹配——语义上就是无效的破坏。换成前缀常量拼错后抓到 5 条。顺带发现 \r 清理在当前实现里其实是冗余的（只用 startsWith），但保留它让语义明确、将来改成比较整行仍正确。教训：破坏一个无影响的细节不是有效验证，先确认验证手段本身有效。 全量 1330/1329/0（上轮 fsx-race 偶发这次没出现）；六脚本全绿；破坏验证 10/10 抓到且还原干净。",
+      "testsBefore": 1305,
+      "testsAfter": 1330,
+      "accept": "新增 25 条测试全过；全量 1330/1329/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "离散信号优先于文本信号；前缀检查在成功判定之前；破坏无效时先确认破坏本身有意义"
     }
   ],
   "blocked": [],
@@ -1596,7 +1610,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 6 步：三路退出码判定（§9.1），验收 20、21",
+  "next": "第二段第 7 步：三模式 + 默认 read-only（§6.1），验收 19",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
