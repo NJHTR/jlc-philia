@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 114,
+  "iteration": 115,
   "currentTask": null,
   "completed": [
     "patch",
@@ -106,7 +106,8 @@
     "impl-step3-perm",
     "impl-step4-fence",
     "impl-step5-env",
-    "impl-step6-exit"
+    "impl-step6-exit",
+    "impl-step78-mode-escalation"
   ],
   "history": [
     {
@@ -1603,6 +1604,19 @@
       "accept": "新增 25 条测试全过；全量 1330/1329/0；六脚本全绿；破坏验证 10/10 抓到且还原干净",
       "acceptExit": 0,
       "approach": "离散信号优先于文本信号；前缀检查在成功判定之前；破坏无效时先确认破坏本身有意义"
+    },
+    {
+      "n": 115,
+      "task": "impl-step78-mode-escalation",
+      "title": "第二段第 7+8 步：模式解析（默认 read-only，验收 19）+ 升权阶梯 + 一次限制",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "第 7 步与第 8 步合并做——\"默认 read-only\"与\"可以升权\"是同一机制的两端，分开会重复\"目标是否更宽\"的判断。产出 local/src/sandbox-mode.ts 215 行 + 25 条测试 + 破坏验证 9 条。 ★★验收 19 用一条测试端到端串三个模块：resolveMode(undefined) → read-only；writableRoots(read-only) → []；FileFence.check(write) → deny(read-only-mode)。任何一环把\"默认\"当成\"可写\"这条就挂；破坏①默认改 workspace-write 抓到 3 条。 ★★升权阶梯是封闭表但手写容易写错（比如写成 workspace-write 能升到 read-only 那是更窄），所以测试用 modeWidth 自动校验\"每条出边都指向更宽的模式\"，不靠人眼；破坏③加了更窄出边抓到 2 条。 ★升权校验五条规则（顺序即优先级）：①目标==当前→same-mode 无需审批（不需要更多权限就没有可批准的事）②更窄→narrower 拒绝（更窄应直接用更窄模式不是升权）③不在阶梯→not-in-ladder ④缺 justification→missing-justification（审批人没理由无法判断）⑤needs-approval。 ★一次限制两个细节：①argv 键用 NUL 分隔——用空格会让 [a b, c] 与 [a, b c] 撞键，意味给一条命令升权后另一条拼接相同命令也被视为已升权（破坏⑧抓到 1 条）②失败时不登记，已升过的命令不该再消耗额度。 ★非法模式名必须抛错不能静默回落：用户把 workspace-write 拼成 workspace_write，若静默变 read-only，用户以为配了可写但实际不可写——最难排查的一类问题。 ★语义陷阱已写进测试：read-only 与 danger-full-access 的 writableRoots 都返回空数组但含义相反（前者什么都不能写，后者不检查），调用方必须同时看 mode 不能只看 roots.length。 ★破坏验证 9/9 抓到，⑨modeWidth 顺序反转抓到 7 条。 ★★又一次\"破坏后编译失败\"（第 99/112 轮同一坑）：破坏⑥第一次写 if (false)，TS 据此把 justification 收窄成 string|undefined，后面 to: justification 报 TS2322，破坏后编译失败测不到运行时。改法：不删分支只去掉 trim 校验（保留 undefined 检查），类型不变但空白理由会被当成合法→测试照常挂。规律：if (false) 这个破坏手法会改变类型推断，用之前先想会不会让某个变量收窄成 never/undefined。 全量 1355/1354/0；六脚本全绿；破坏验证 9/9 抓到且还原干净。",
+      "testsBefore": 1330,
+      "testsAfter": 1355,
+      "accept": "新增 25 条测试全过；全量 1355/1354/0；六脚本全绿；破坏验证 9/9 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "验收 19 端到端串三模块；阶梯自动校验而非靠人眼；if (false) 破坏会改变类型推断"
     }
   ],
   "blocked": [],
@@ -1610,7 +1624,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 7 步：三模式 + 默认 read-only（§6.1），验收 19",
+  "next": "第二段第 9 步：审批四态 + fail-closed + 路由（§10.3/§10.4），验收 9",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2174,6 +2188,12 @@
       "evidence": "本轮 4 次全量跑中 1 次失败；第 99 轮也见过同样现象；失败信息与并发写临时文件有关。",
       "decision": "记为 FLAKY，不在本轮修（与本轮改动无关）。",
       "next": "若要修，需要查 fsx.writeFileAtomic 在 Windows 上的 rename 竞争。"
+    },
+    {
+      "what": "danger-full-access 与 read-only 的 writableRoots 都返回空数组",
+      "evidence": "两者语义相反（前者不检查、后者禁写），但返回值相同。",
+      "decision": "已写进测试记录陷阱，调用方必须同时看 mode。",
+      "next": "若将来这个 API 被外部调用，考虑改成返回 undefined 表示\"不限制\"以消除歧义。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
