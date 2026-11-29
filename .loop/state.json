@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 132,
+  "iteration": 133,
   "currentTask": null,
   "completed": [
     "patch",
@@ -124,7 +124,8 @@
     "impl-step21-tools-mg",
     "impl-step22-run-command",
     "impl-step23-provider",
-    "impl-step24-worker-factory"
+    "impl-step24-worker-factory",
+    "impl-step25-passthrough"
   ],
   "history": [
     {
@@ -1855,6 +1856,19 @@
       "accept": "新增 8 条测试全过；全量 1541/1540/0；破坏验证 3/3 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "装配不可观测就抽成可测函数；断言要钉住实现特有性质而非碰巧成立的性质"
+    },
+    {
+      "n": 133,
+      "task": "impl-step25-passthrough",
+      "title": "第二段第 25 步：模式闸门与审计三层透传进 executeTool；发现临时目录永不清理",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：tool-loop.ts / worker.ts / worker-factory.ts 三层透传 + FileApprovalSink（approval.ts 原来只有 Memory 版）+ 6 条测试 + 破坏验证 4 条；docs 升 v1.20 新增 §38。 ★★第37.9节记的缺口在这一步补上：第21步把模式闸门接进 executeTool，但 tool-loop 不传 currentMode，于是闸门永远不会跑。这是\"接线只接了一半\"的典型。 ★三层透传 worker-factory → AgentWorkerOptions(worker.ts) → runToolLoop → executeTool，每层都用条件展开（exactOptionalPropertyTypes 下显式 undefined 与\"不传\"是两回事）。 ★currentMode 怎么定：writeScope==workspace 且有工作区根 → workspace-write；否则 read-only（故障安全默认，§6.1 要求不指定就用 read-only）。escalationLedger 是 per-worker（一次限制语义是\"这个会话里同一条命令只能升权一次\"，worker 是会话级对象）。 ★★审计 sink 用文件而不是内存：内存 sink 重启就丢，而\"谁批准了这条命令\"往往是重启后才被问。放在 jlcHome 而不是工作区——agent 能写工作区就能改自己的审计（§30.5 同样理由）。补了 FileApprovalSink（原来只有 MemoryApprovalSink），NDJSON 追加写理由同 FileViolationSink。 ★★★实测装配真的生效：配好注册的工作区（addWorkspace 别名 proj）后，buildRunCommand 返回 ok、tempDir 含 agentId、目录存在、exe 存在；buildWorkerForCli 后 sandbox-tmp 与 sandbox-run 都真的建出来了（目录里有 a-code-428b... 与 a-code-d89f...）。 ★一次探针配置错误（不是实现错）：第一次写 workspaces:[绝对路径]，结果 pickWorkspaceRoot 返回 null、buildRunCommand 返回 null。根因是 workspaces 里是别名不是路径，resolveWorkspace 拿别名去注册表查当然找不到。改用 addWorkspace(root,proj,ws) 注册再写 workspaces:[proj]。教训：配置的语义要读源码确认不能按直觉猜。 ★★发现一个真问题：临时目录永不清理。buildWorkerForCli 每次都会 newSessionId() → 建新临时目录，但没人清理。实测同一个 root 下跑两次 sandbox-tmp 里就有两个目录。这是资源泄漏，记入待修。 ★★测试设计的一个局限（如实标注）：passthrough 测试直接调 executeTool，没有经过 tool-loop，所以改 tool-loop.ts 的透传代码时这些测试抓不到。当前靠类型检查保证（字段名写错会编译失败）+ 三层条件展开形状一致。要真正测到 tool-loop 侧需要注入桩模型的完整 runToolLoop 调用，成本较高，记为待改进。破坏验证的 4 条都打在 tools.ts 侧不是 tool-loop 侧，这是如实标注的局限。 破坏验证 4/4：①不读 currentMode 抓 4 条 ②不传 ledger 抓 1 条 ③不拼 escalationNote 抓 1 条 ④不记模式违规抓 1 条。 全量 1547/1546/0；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1541,
+      "testsAfter": 1547,
+      "accept": "新增 6 条测试全过；全量 1547/1546/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；实测 sandbox-tmp 与 sandbox-run 真的建出来",
+      "acceptExit": 0,
+      "approach": "三层条件展开透传；审计用文件不用内存；如实标注测试覆盖不到的层"
     }
   ],
   "blocked": [],
@@ -1862,7 +1876,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 25 步：把 currentMode/risk/escalationLedger 从 tool-loop 传进 executeTool（让模式闸门与审批在工作流里真正生效）",
+  "next": "第二段第 26 步：修临时目录永不清理（会话结束时调 cleanupSessionTemp）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2492,6 +2506,18 @@
       "evidence": "端到端探针里要先 await confine 一次拿模板，再用同步闭包改 argv。",
       "decision": "接口摩擦点，记录待改进。",
       "next": "把 run_command 的 confine 改成 async，或加 preConfined 参数。"
+    },
+    {
+      "what": "临时目录永不清理（每次 buildWorkerForCli 建新会话目录）",
+      "evidence": "同一个 root 下跑两次，sandbox-tmp 里有两个 a-code-* 目录。",
+      "decision": "本轮发现，未修。",
+      "next": "需要在会话结束时调 cleanupSessionTemp（session-temp.ts 已有该函数）。"
+    },
+    {
+      "what": "tool-loop 侧的透传没有自动化测试覆盖",
+      "evidence": "passthrough 测试直接调 executeTool，不经过 runToolLoop；破坏验证都打在 tools.ts 侧。",
+      "decision": "靠类型检查 + 三层条件展开形状一致保证；如实标注局限。",
+      "next": "注入桩模型的完整 runToolLoop 测试。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

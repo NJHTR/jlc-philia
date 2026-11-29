@@ -24,6 +24,10 @@
 import type { TurnDecision } from './turn.js';
 import type { ModelToolSchema, ToolRegistry, ToolDefinition } from './tools.js';
 import { executeTool, type PreExecuteDecision, type ExecuteResult } from './tools.js';
+import type { EscalationLedger } from './mode-gate.js';
+import type { ApprovalSink } from './approval.js';
+import type { ViolationSink } from './violation.js';
+import type { SandboxMode } from './sandbox-seam.js';
 import { toModelSchemas } from './tools.js';
 import type { AssembleResult } from './assemble.js';
 import type { WakeRequest } from './wake.js';
@@ -82,6 +86,38 @@ export interface ToolLoopOptions {
   preExecute?: (def: ToolDefinition, args: unknown) => PreExecuteDecision | Promise<PreExecuteDecision>;
   /** 是否有审批通道；false 时 ask → deny（fail-closed）。 */
   approvalAvailable?: boolean;
+
+  /*
+   * ★ 第 25 步：把模式闸门与审计需要的输入透传。
+   *
+   * 〔为什么这些不能由 executeTool 自己算〕
+   * currentMode 是**会话状态**；risk 取决于命令语义；
+   * ledger 的生命周期是一个 turn。三者都是调用方知道的。
+   *
+   * 〔不给时的后果〕
+   *   currentMode 缺 → 模式闸门被跳过（升权阶梯失效）
+   *   approvalSink 缺 → 审批不落盘
+   *   violationSink 缺 → 违规不落盘
+   * 三者都是"静默退化"，所以文档 §37.9 明确记为待接。
+   */
+  /** 当前生效的沙箱模式。 */
+  currentMode?: SandboxMode;
+  /** 这条命令请求的模式名（可能来自模型）。 */
+  requestedMode?: string;
+  /** 升权理由。 */
+  justification?: string;
+  /** 「一条命令只能升权一次」的记录器。 */
+  escalationLedger?: EscalationLedger;
+  /** 审批落盘 sink。 */
+  approvalSink?: ApprovalSink;
+  /** 违规落盘 sink。 */
+  violationSink?: ViolationSink;
+  /** 审计上下文。 */
+  audit?: { agentId: string; conversationId?: string; turnId?: string; jlcHome: string };
+  /** 审批路由用的用户 id。 */
+  userId?: string;
+  /** auto-review agent id。 */
+  autoReviewerAgentId?: string;
   /**
    * 调模型的函数。**默认走真模型**；测试注入桩，避免依赖网络。
    *
@@ -316,6 +352,34 @@ export async function runToolLoop(
             {
               ...(options.preExecute === undefined ? {} : { preExecute: options.preExecute }),
               approvalAvailable: options.approvalAvailable ?? false,
+              /*
+               * ★ 第 25 步：透传模式/审计/审批输入。
+               *
+               * 〔为什么用条件展开而不是直接赋值〕
+               * exactOptionalPropertyTypes 下，显式传 undefined 与"不传"是两回事。
+               * 前者会把 ExecuteOptions 的字段设成 undefined，后者才是缺省。
+               */
+              ...(options.currentMode === undefined ? {} : { currentMode: options.currentMode }),
+              ...(options.requestedMode === undefined
+                ? {}
+                : { requestedMode: options.requestedMode }),
+              ...(options.justification === undefined
+                ? {}
+                : { justification: options.justification }),
+              ...(options.escalationLedger === undefined
+                ? {}
+                : { escalationLedger: options.escalationLedger }),
+              ...(options.approvalSink === undefined
+                ? {}
+                : { approvalSink: options.approvalSink }),
+              ...(options.violationSink === undefined
+                ? {}
+                : { violationSink: options.violationSink }),
+              ...(options.audit === undefined ? {} : { audit: options.audit }),
+              ...(options.userId === undefined ? {} : { userId: options.userId }),
+              ...(options.autoReviewerAgentId === undefined
+                ? {}
+                : { autoReviewerAgentId: options.autoReviewerAgentId }),
             },
           );
         }

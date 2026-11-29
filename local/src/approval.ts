@@ -40,6 +40,9 @@
  * 所以每次审批都要有一条记录（含被拒的）。
  */
 
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 // ── 四态结局 ────────────────────────────────────────
 
 /** 审批方标识。 */
@@ -321,6 +324,60 @@ export class MemoryApprovalSink implements ApprovalSink {
   get size(): number {
     return this.entries.length;
   }
+}
+
+/**
+ * 文件实现（NDJSON，追加写）。
+ *
+ * 〔为什么 NDJSON 追加而不是 JSON 数组〕与 violation.ts 一致：
+ * ① 追加写 O(1) ② 尾部损坏不毁前文 ③ 可直接 grep / tail -f
+ *
+ * 〔为什么用 appendFileSync〕审批记录是"必须留痕"的事实，
+ * 不能因为进程退出而丢失。同步写在审批路径上频率低，可接受。
+ */
+export class FileApprovalSink implements ApprovalSink {
+  private readonly path: string;
+  private nextSeq = 1;
+
+  constructor(path: string) {
+    this.path = path;
+    mkdirSync(dirname(path), { recursive: true });
+    this.nextSeq = countLines(path) + 1;
+  }
+
+  record(entry: Omit<ApprovalRecord, 'seq'>): void {
+    const line = JSON.stringify({ seq: this.nextSeq, ...entry });
+    appendFileSync(this.path, line + '\n', 'utf8');
+    this.nextSeq += 1;
+  }
+
+  /** 读回全部（测试与诊断用）。 */
+  readAll(): readonly ApprovalRecord[] {
+    if (!existsSync(this.path)) return [];
+    const raw = readFileSync(this.path, 'utf8');
+    const out: ApprovalRecord[] = [];
+    for (const line of raw.split('\n')) {
+      if (line.trim() === '') continue;
+      try {
+        out.push(JSON.parse(line) as ApprovalRecord);
+      } catch {
+        /* 尾部损坏行跳过 —— 这正是 NDJSON 的好处 */
+      }
+    }
+    return out;
+  }
+
+  get filePath(): string {
+    return this.path;
+  }
+}
+
+function countLines(path: string): number {
+  if (!existsSync(path)) return 0;
+  const raw = readFileSync(path, 'utf8');
+  let n = 0;
+  for (const line of raw.split('\n')) if (line.trim() !== '') n += 1;
+  return n;
 }
 
 // ── ★★ 统一的"要不要执行"判定 ────────────────────────

@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.19
+# 工作区 · 权限 · 沙箱：完整设计 v1.20
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.19**（终态设计 + 十七轮实测） |
+| 版本 | **v1.20**（终态设计 + 十八轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -42,6 +42,7 @@
 | **v1.17** | **★★ 整条沙箱链在真实路径上没有入口（run_command 不存在）；已实现并端到端跑通** | 第十五轮（见 §35） |
 | **v1.18** | **SandboxProvider 实现 + policy.json 生成；整条链第一次真正闭合（端到端实测）** | 第十六轮（见 §36） |
 | **v1.19** | **沙箱链接进 worker-factory 产品入口；修了装配竞态；发现"断言太宽"导致破坏抓不到** | 第十七轮（见 §37） |
+| **v1.20** | **模式闸门与审计三层透传进 executeTool；发现临时目录永不清理** | 第十八轮（见 §38） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -4898,3 +4899,143 @@ worker-factory-run 测试   8/8
 **所以模式闸门（第 21 步）与审批（第 9/16 步）在工作流里仍未真正生效。**
 
 **这是下一步要做的事。**
+---
+
+## 38. 第十八轮：把模式闸门与审计从 `tool-loop` 真正传进 `executeTool`
+
+> 产出：`tool-loop.ts` / `worker.ts` / `worker-factory.ts` 三层透传 + `FileApprovalSink` + 6 条测试 + 破坏验证 4 条
+
+### 38.1 ★★ 第 37.9 节记的缺口在这一步补上
+
+第 21 步把模式闸门接进了 `executeTool`，但**`tool-loop` 不传 `currentMode`** ——
+于是闸门**永远不会跑**。
+
+**这是"接线只接了一半"的典型。**
+
+### 38.2 三层透传
+
+```text
+worker-factory  →  AgentWorkerOptions(worker.ts)  →  runToolLoop  →  executeTool
+   currentMode        currentMode                     currentMode      currentMode
+   ledger             ledger                          ledger           ledger
+   sinks              sinks                           sinks            sinks
+```
+
+**每层都用条件展开**：
+
+```ts
+...(options.currentMode === undefined ? {} : { currentMode: options.currentMode }),
+```
+
+**为什么**：`exactOptionalPropertyTypes` 下，显式传 `undefined` 与「不传」是两回事。
+
+### 38.3 ★★ `currentMode` 怎么定
+
+```ts
+writeScope === 'workspace' 且有工作区根  →  'workspace-write'
+否则                                      →  'read-only'
+```
+
+**后者是故障安全默认** —— §6.1 要求「不指定就用 read-only」。
+
+### 38.4 ★ `escalationLedger` 的生命周期
+
+**per-worker** —— 一次限制的语义是「这个会话里同一条命令只能升权一次」，
+而 worker 是会话级的对象。
+
+### 38.5 ★★ 审计 sink 用文件而不是内存
+
+**内存 sink 重启就丢** —— 而「谁批准了这条命令」往往是重启后才被问。
+
+**放在 `jlcHome` 而不是工作区** —— agent 能写工作区 → 就能改自己的审计
+（§30.5 同样的理由）。
+
+**补了 `FileApprovalSink`**（原来只有 `MemoryApprovalSink`）：
+NDJSON 追加写，理由同 `FileViolationSink`。
+
+### 38.6 ★★★ 实测：装配真的生效了
+
+配好注册的工作区（`addWorkspace` 别名 `proj`）后：
+
+```text
+=== buildRunCommand ===
+wiring: ok
+  tempDir: <root>/sandbox-tmp/a-code-428b5f2c...
+  tempDir 含 agentId: true
+  目录存在: true
+  exePath: <repo>/sandbox/target/release/jlc-sandbox.exe
+  exe 存在: true
+
+=== buildWorkerForCli ===
+worker 建成: true
+sandbox-tmp 存在: true
+  目录: a-code-428b..., a-code-d89f...
+sandbox-run 存在: true
+```
+
+**`sandbox-tmp` 与 `sandbox-run` 都真的建出来了。**
+
+### 38.7 ★ 一次探针配置错误（不是实现错）
+
+第一次探针写 `workspaces: [绝对路径]` —— 结果 `pickWorkspaceRoot` 返回 `null`，
+`buildRunCommand` 返回 `null`。
+
+**根因**：`workspaces` 里是**别名**，不是路径。
+`resolveWorkspace` 拿别名去注册表查，绝对路径当然找不到。
+
+**改法**：用 `addWorkspace(root, 'proj', ws)` 注册，再写 `workspaces: ['proj']`。
+
+> **配置的语义要读源码确认，不能按直觉猜。**
+
+### 38.8 ★★ 发现一个真问题：临时目录永不清理
+
+`buildWorkerForCli` 每次都会 `newSessionId()` → 建新临时目录
+→ **但没人清理**。
+
+实测同一个 root 下跑两次，`sandbox-tmp` 里就有两个目录。
+
+**这是资源泄漏。** 记入待修。
+
+### 38.9 ★★ 测试设计的一个局限（如实标注）
+
+`passthrough` 测试**直接调 `executeTool`**，没有经过 `tool-loop`。
+
+**所以改 `tool-loop.ts` 的透传代码时，这些测试抓不到。**
+
+**当前怎么保证 tool-loop 侧的正确性**：
+- **类型检查**：字段名写错会编译失败
+- 三层透传都写成条件展开，形状一致
+
+**要真正测到 tool-loop 侧**需要一个注入桩模型的完整 `runToolLoop` 调用 ——
+成本较高，**记为待改进**。
+
+**破坏验证的 4 条都打在 `tools.ts` 侧**，不是 tool-loop 侧 —— **这是如实标注的局限。**
+
+### 38.10 破坏验证：4 条全抓到
+
+| # | 破坏（`tools.ts` 侧） | 抓到 |
+|---|---|---|
+| ① | 不读 `currentMode`（闸门永不跑） | **4 条** |
+| ② | 不传 `ledger` | 1 条 |
+| ③ | 不拼 `escalationNote` | 1 条 |
+| ④ | 不记模式违规 | 1 条 |
+
+### 38.11 验证
+
+```text
+tool-loop-passthrough 测试   6/6
+全量测试                     1,547 tests / 1,546 pass / 0 fail
+破坏验证                     4/4 抓到且还原干净
+六脚本                       全绿
+```
+
+### 38.12 仍未完成（更新后的清单）
+
+| 缺口 | 状态 |
+|---|---|
+| 模式闸门在产品工作流生效 | **✅ 已完成（三层透传）** |
+| 审计落盘 | **✅ 已完成（`FileApprovalSink` + `FileViolationSink`）** |
+| **临时目录永不清理** | **新发现，待修** |
+| `tool-loop` 侧的透传无自动化测试 | **待改进（需桩模型）** |
+| `run_command` 无审批接入（`preExecute` 由调用方给） | **待做** |
+| 「被拒」映射成 126 | 架构限制 |

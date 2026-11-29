@@ -105,6 +105,28 @@ export interface AgentWorkerOptions {
   broadcaster?: Broadcaster;
   /** 工具执行的审批通道是否可用；false 时 ask → deny。 */
   approvalAvailable?: boolean;
+
+  /*
+   * ★ 第 25 步：沙箱模式与审计的输入。
+   *
+   * 〔为什么放在 AgentWorkerOptions 而不是 runToolLoop 直接读〕
+   * worker 是装配点 —— 它知道 currentMode 与审计上下文；
+   * runToolLoop 只是执行循环。
+   */
+  /** 当前生效的沙箱模式（会话级）。 */
+  currentMode?: import('./sandbox-seam.js').SandboxMode;
+  /** 「一条命令只能升权一次」的记录器。 */
+  escalationLedger?: import('./mode-gate.js').EscalationLedger;
+  /** 审批落盘 sink。 */
+  approvalSink?: import('./approval.js').ApprovalSink;
+  /** 违规落盘 sink。 */
+  violationSink?: import('./violation.js').ViolationSink;
+  /** 审计上下文（jlcHome 等）。 */
+  audit?: { agentId: string; conversationId?: string; turnId?: string; jlcHome: string };
+  /** 审批路由用的用户 id。 */
+  userId?: string;
+  /** auto-review agent id。 */
+  autoReviewerAgentId?: string;
   now?: () => number;
 }
 
@@ -260,6 +282,28 @@ export class AgentWorker {
           timeoutMs: this.options.turnTimeoutMs ?? 60_000,
           signal: this.turnSignal,
           approvalAvailable: this.options.approvalAvailable ?? false,
+          /*
+           * ★ 第 25 步：透传沙箱模式与审计输入。
+           * 〔为什么用条件展开〕exactOptionalPropertyTypes 下
+           * 显式 undefined 与"不传"不同。
+           */
+          ...(this.options.currentMode === undefined
+            ? {}
+            : { currentMode: this.options.currentMode }),
+          ...(this.options.escalationLedger === undefined
+            ? {}
+            : { escalationLedger: this.options.escalationLedger }),
+          ...(this.options.approvalSink === undefined
+            ? {}
+            : { approvalSink: this.options.approvalSink }),
+          ...(this.options.violationSink === undefined
+            ? {}
+            : { violationSink: this.options.violationSink }),
+          ...(this.options.audit === undefined ? {} : { audit: this.options.audit }),
+          ...(this.options.userId === undefined ? {} : { userId: this.options.userId }),
+          ...(this.options.autoReviewerAgentId === undefined
+            ? {}
+            : { autoReviewerAgentId: this.options.autoReviewerAgentId }),
           onStep: (step) => this.recordToolStep(step),
         });
 

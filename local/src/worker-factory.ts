@@ -13,6 +13,12 @@
 import { resolveHome } from './paths.js';
 import { AgentWorker, type WorkerPersona } from './worker.js';
 import { ToolRegistry } from './tools.js';
+import { MemoryApprovalSink, type ApprovalSink } from './approval.js';
+import { MemoryViolationSink, type ViolationSink } from './violation.js';
+import { EscalationLedger } from './mode-gate.js';
+import type { SandboxMode } from './sandbox-seam.js';
+import { FileViolationSink } from './violation.js';
+import { FileApprovalSink } from './approval.js';
 import { readonlyTools } from './tools-fs.js';
 import { taskboardTools } from './tools-taskboard.js';
 import { workspaceWriteTools } from './tools-write.js';
@@ -339,6 +345,43 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     maxToolSteps: options.maxToolSteps ?? 16,
     boardPath: boardPathOf(root),
     ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
+
+    /*
+     * ★ 第 25 步：把沙箱模式与审计输入真正传进 worker。
+     *
+     * 〔为什么之前没传〕第 21 步把模式闸门接进了 executeTool，
+     * 但 tool-loop 没传 currentMode —— 于是闸门**永远不会跑**。
+     * 这是"接线只接了一半"的典型。
+     *
+     * 〔currentMode 怎么定〕
+     * writeScope === workspace 且有工作区根 → workspace-write
+     * 否则 → read-only（故障安全默认）
+     */
+    currentMode: (agentConfig.writeScope === 'workspace' && workspaceRoot !== null
+      ? 'workspace-write'
+      : 'read-only') as SandboxMode,
+
+    /*
+     * 〔为什么 ledger 是 per-worker〕
+     * 一次限制的语义是"这个会话里同一条命令只能升权一次"。
+     * worker 是会话级的对象，正好是它的生命周期。
+     */
+    escalationLedger: new EscalationLedger(),
+
+    /*
+     * 〔为什么审计 sink 用文件实现而不是内存〕
+     * 内存 sink 重启就丢 —— 而"谁批准了这条命令"往往是重启后才被问。
+     *
+     * 〔为什么放在 jlcHome 而不是工作区〕
+     * agent 能写工作区 → 就能改自己的审计（§30.5 同样的理由）。
+     */
+    approvalSink: new FileApprovalSink(join(root, 'approvals.ndjson')),
+    violationSink: new FileViolationSink(join(root, 'violations.ndjson')),
+
+    audit: {
+      agentId: options.agentId,
+      jlcHome: root,
+    },
   });
 }
 
