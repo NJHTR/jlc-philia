@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 108,
+  "iteration": 109,
   "currentTask": null,
   "completed": [
     "patch",
@@ -100,7 +100,8 @@
     "probe-phase1",
     "probe-acl-wfp",
     "probe-keepalive",
-    "probe-devices-phase1-done"
+    "probe-devices-phase1-done",
+    "impl-step1-seam"
   ],
   "history": [
     {
@@ -1519,6 +1520,19 @@
       "accept": "六脚本全绿（perm 136 + facts 57 + coverage 163 + goal 64 + probe 72 + sandbox2 11 = 503）；文档 v1.6 3117 行 26 章；§18 状态表 13 项全有结论；全量测试 1159/1158",
       "acceptExit": 0,
       "approach": "分步探测避免一步定论；测法错误要能识别并修正；§18 从问题列表改成状态表作为第一段结束条件"
+    },
+    {
+      "n": 109,
+      "task": "impl-step1-seam",
+      "title": "第二段第 1 步：四层 seam 抽象（把实测结论编码进类型）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "第二段开始。产出 local/src/sandbox-seam.ts 284 行零依赖纯 TS + 28 条测试 + 破坏验证脚本。 核心：confine(argv,policy) 只包装不执行（照 DSH seam），执行属于第 1 层。 把前四轮实测结论编码成不可绕过的约束：   · DEFAULT_SANDBOX_MODE=read-only（故障安全默认）   · windows-restricted-token 自认 partial（§24 设备不受 ACL 约束）   · fs-fence 自认 partial（不是内核边界）   · ConfinedCommand.pidTreeCleanup 三态（§21.3 实测 Job 嵌套下 Terminate 与 KILL_ON_JOB_CLOSE 都返回成功但杀不掉，所以清理方式不能写死成 Job）   · writableRoots 只导出唯一一个函数（§7.5 硬要求，否则会出现沙箱挡住但 apply_patch 放行的裂缝）   · mustFailClosed + SandboxUnavailableError（不变式 1）   · danger-full-access 不咨询 provider（DSH 语义） 路径校验经典陷阱：startsWith(root) 会把 /workspace/x 判成在 /work 内，必须 root+sep。 一次真实测试失败：6 条挂了不是代码错也不是断言错，而是 node:path 的 resolve/sep 平台相关 —— 测试写死 POSIX 路径，Windows 上 resolve 得到 C:\\work\\proj 期望值对不上。改法是测试里加 p() 辅助用 resolve(sep,...) 生成当前平台路径。教训：路径相关测试不能写死风格。 破坏验证 7 条全部被抓到，还原后编译成功 0 失败。 tsc 偶发崩溃 exit=-1073741819（0xC0000005），重跑就好 —— 不能让偶发崩溃被当成编译失败。",
+      "testsBefore": 1159,
+      "testsAfter": 1187,
+      "accept": "新增 28 条 seam 测试全过；全量 1187/1186/0；六脚本全绿；破坏验证 7 条全部抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "把实测结论编码进类型与断言；共享唯一 writableRoots；破坏验证证明测试不是装饰品"
     }
   ],
   "blocked": [],
@@ -1526,7 +1540,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段开始：按 §17 第 1 步实现四层 seam 抽象",
+  "next": "第二段第 2 步：执行层（spawn / stdio / 超时 / 截断），验收 13",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
