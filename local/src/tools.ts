@@ -55,6 +55,13 @@ import {
   routeApproval,
 } from './approval.js';
 import {
+  EscalationLedger,
+  escalatedNote,
+  gateMode,
+  modeDenyHint,
+} from './mode-gate.js';
+import type { SandboxMode } from './sandbox-seam.js';
+import {
   type ViolationSink,
   policyViolation,
 } from './violation.js';
@@ -434,6 +441,31 @@ export interface ExecuteOptions {
   autoReview?: () => { kind: "allow" | "escalate"; reason: string } | Promise<{ kind: "allow" | "escalate"; reason: string }>;
   /** 当前工作区与会话标识（违规记录用）。 */
   audit?: { agentId: string; conversationId?: string; turnId?: string; jlcHome: string };
+
+  /**
+   * ★ 第 21 步：当前生效的沙箱模式（会话级）。
+   *
+   * 〔为什么由调用方给〕模式是**会话状态**，工具层无状态。
+   * 〔不给时怎么办〕不做模式闸门 —— 但那意味着放弃阶梯校验。
+   * 调用方应当给。
+   */
+  currentMode?: SandboxMode;
+  /** 请求的模式名（来自模型或配置，可能是任意字符串）。 */
+  requestedMode?: string;
+  /** 升权理由（升权必填）。 */
+  justification?: string;
+  /**
+   * 「一条命令只能升权一次」的记录器。
+   *
+   * 〔为什么由调用方持有〕它的生命周期是一个 turn / 一个会话。
+   */
+  escalationLedger?: EscalationLedger;
+  /**
+   * 这条命令的 argv（用于一次限制的识别）。
+   *
+   * 〔不给时〕不做一次限制 —— 但那是放弃防试探。
+   */
+  argv?: readonly string[];
 }
 
 export interface ExecuteResult {
@@ -514,6 +546,10 @@ async function runApprovalGate(
   args: unknown,
   name: string,
   reason: string,
+  /** ★ 第 21 步：模式闸门算出的权威模式。 */
+  effectiveMode?: SandboxMode,
+  /** ★ 第 21 步：闸门看到的前一模式（用于推导是否升权）。 */
+  currentModeAtGate?: SandboxMode,
 ): Promise<GateResult> {
   const routeInput: RouteInput = {
     action: def.sideEffect === 'none' ? 'other' : 'run-command',
@@ -523,10 +559,31 @@ async function runApprovalGate(
     ...(options.risk?.commandAllowed !== undefined
       ? { commandAllowed: options.risk.commandAllowed }
       : {}),
-    ...(options.risk?.needsEscalation !== undefined
+    /*
+     * ★ 第 21 步：needsEscalation 由**模式闸门的结论**推导，不用调用方给的值。
+     *
+     * 〔为什么〕实测发现：调用方不给 needsEscalation 时它是 undefined，
+     * assessRisk 判不出"升权"→ risk=low → 危险模式也可能走低风险路径。
+     *
+     * 〔怎么推〕有 currentMode 与 effectiveMode 就能比：effectiveMode 更宽 = 升权。
+     * 这是权威判断（闸门算出来的），比调用方传的值可靠。
+     */
+    ...(currentModeAtGate !== undefined &&
+    effectiveMode !== undefined &&
+    effectiveMode !== currentModeAtGate
+      ? { needsEscalation: true }
+      : {}),
+    ...(currentModeAtGate === undefined && options.risk?.needsEscalation !== undefined
       ? { needsEscalation: options.risk.needsEscalation }
       : {}),
-    ...(options.risk?.targetMode !== undefined
+    /*
+     * ★ 第 21 步：targetMode 优先用**模式闸门算出的** effectiveMode。
+     *
+     * 〔为什么〕调用方传的 risk 可能与实际生效模式不一致（它可能没算）；
+     * 而 effectiveMode 是闸门算出来的权威值。
+     */
+    ...(effectiveMode !== undefined ? { targetMode: effectiveMode } : {}),
+    ...(options.risk?.targetMode !== undefined && effectiveMode === undefined
       ? { targetMode: options.risk.targetMode }
       : {}),
   };
@@ -633,6 +690,62 @@ export async function executeTool(
     return fail('forbidden', `agent ${agentId} 没有 ${name} 的权限`);
   }
 
+  /*
+   * ★ 第 21 步：模式闸门（**在审批之前**）。
+   *
+   * 〔为什么必须在审批之前〕
+   * 非法的升权请求（模式名拼错、越梯、重复升权）**不该打扰人** ——
+   * 那是浪费人的注意力，而且人的拒绝也解决不了语义错误。
+   *
+   * 〔为什么在 preExecute 之前〕
+   * preExecute 是调用方的自定义闸门，它可能已经很贵（要读文件、要查库）。
+   * 模式不合法就该在花任何代价之前拒掉。
+   *
+   * 〔不给 currentMode 时〕跳过闸门 —— 但那意味着放弃阶梯校验。
+   * 我们在 trace 里不假装做过校验（不写"已校验"之类的话）。
+   */
+  let effectiveMode: SandboxMode | undefined = options.currentMode;
+  let escalationNote = '';
+  if (options.currentMode !== undefined) {
+    const modeResult = gateMode(
+      {
+        current: options.currentMode,
+        ...(options.requestedMode !== undefined
+          ? { requested: options.requestedMode }
+          : {}),
+        ...(options.justification !== undefined
+          ? { justification: options.justification }
+          : {}),
+        ...(options.argv !== undefined ? { argv: options.argv } : {}),
+      },
+      options.escalationLedger !== undefined
+        ? { ledger: options.escalationLedger }
+        : {},
+    );
+
+    if (modeResult.kind === 'deny') {
+      /*
+       * 〔为什么记违规〕模式被拒是**策略拒绝** —— 事后要能回答
+       * "它为什么没能升权"。
+       */
+      recordPolicyViolation(options, 'param', `模式闸门拒绝：${modeResult.reason}`);
+      return fail('forbidden', `${modeDenyHint(modeResult.code)}\n${modeResult.reason}`);
+    }
+
+    effectiveMode = modeResult.mode;
+    if (modeResult.escalated) {
+      /*
+       * 〔为什么把提示拼进 content〕
+       * 模型要知道"这次能写是因为升了权"，否则它下次会以为一直可写。
+       */
+      escalationNote = escalatedNote(
+        options.currentMode,
+        modeResult.mode,
+        options.justification ?? '',
+      );
+    }
+  }
+
   // ③ 闸门
   const decision = options.preExecute
     ? await options.preExecute(def, args)
@@ -661,7 +774,15 @@ export async function executeTool(
       return fail('forbidden', `需要审批但没有审批通道：${decision.reason}`);
     }
 
-    const gateResult = await runApprovalGate(options, def, args, name, decision.reason);
+    const gateResult = await runApprovalGate(
+      options,
+      def,
+      args,
+      name,
+      decision.reason,
+      effectiveMode,
+      options.currentMode,
+    );
     if (gateResult.kind === 'deny') {
       recordPolicyViolation(options, 'tool', gateResult.reason);
       return fail('forbidden', gateResult.reason);
@@ -722,9 +843,17 @@ export async function executeTool(
   const max = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   const truncated = text.length > max;
-  const content = truncated
+  const body = truncated
     ? `${text.slice(0, max)}\n…[输出被截断，原长 ${text.length} 字符]`
     : text;
+
+  /*
+   * ★ 第 21 步：把升权提示拼在**前面**。
+   *
+   * 〔为什么在前面〕模型先读到的内容权重更高；
+   * 放在末尾容易被截断吃掉（尤其输出很长时）。
+   */
+  const content = escalationNote === '' ? body : `${escalationNote}\n${body}`;
 
   return {
     ok: true,

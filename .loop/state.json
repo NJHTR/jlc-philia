@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 128,
+  "iteration": 129,
   "currentTask": null,
   "completed": [
     "patch",
@@ -120,7 +120,8 @@
     "impl-step17-fence-wire",
     "impl-step18-env-wire",
     "impl-step19-exec-class",
-    "impl-step20-mode-gate"
+    "impl-step20-mode-gate",
+    "impl-step21-tools-mg"
   ],
   "history": [
     {
@@ -1799,6 +1800,19 @@
       "accept": "新增 14 条测试全过；全量 1492/1491/0；破坏验证 5/5 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "用扫描证明零调用者；模式闸门与审批串联而非替代；顺序细节（同模式先于一次限制、被拒不消耗额度）"
+    },
+    {
+      "n": 129,
+      "task": "impl-step21-tools-mg",
+      "title": "第二段第 21 步：executeTool 自己完成「模式闸门→审批」；发现 needsEscalation 未推导导致危险模式判成 low",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：tools.ts 753→900+ 行（模式闸门接线）+ 10 条测试 + 破坏验证 6 条；docs 升 v1.16 新增 §34。 ★为什么要在 executeTool 里闭合整条链：调用方忘了调 gateMode→升权阶梯失效；调用方顺序搞反→非法升权请求去打扰人。executeTool 是工具调用的唯一入口，链该在那里闭合。 ★三个\"为什么在前面\"：①模式闸门先于审批（非法升权请求不该打扰人——浪费注意力且人的拒绝解决不了语义错误）②模式闸门先于 preExecute（preExecute 可能很贵，不合法就该在花代价之前拒掉）③同模式先于一次限制（否则重复用当前模式会被误拒）。 ★★实测发现一个真安全问题：测试\"升到 danger-full-access 时审批看到的是 high risk\"挂了，期望 high 实际 low。根因是 needsEscalation 原来用 options.risk?.needsEscalation——调用方不给就是 undefined，assessRisk 判不出升权→risk=low。后果：danger-full-access 若被判成 low 可能走 auto-review，那就是\"AI 批准 AI 拿到全盘权限\"。 ★修法：用权威值推导——currentModeAtGate !== effectiveMode → needsEscalation: true。effectiveMode 是闸门算出的实际生效模式、currentMode 是基准，两者不等=真的升权了。调用方传的值不可靠（可能没算可能算错），而这两个值是闸门自己的输出。targetMode 同样优先用 effectiveMode。 ★升权提示拼在前面（模型先读到的内容权重更高；放末尾容易被截断吃掉）。 ★破坏验证 6/6：①不做模式闸门抓 7 条 ②拒绝文案被吞抓 3 条 ③④⑤⑥各 1 条。⑤抓到的正是上面那个真安全问题——说明这条测试有保护价值。 ★破坏②的一次编译失败：想把\"deny 分支不阻止后续\"写成 if (deny && Date.now() < 0)，TS 认为分支不可达，后面的 modeResult.mode 被收窄→TS2339。改成\"拒绝文案被吞\"（return fail(forbidden, empty)）→抓到 3 条。教训：\"让分支不可达\"这个破坏手法在 TS 下经常编译失败，改成\"分支内的结果变错\"通常更安全。 ★一条诚实标注的边界：不给 currentMode 且请求非法模式→仍然放行（闸门被跳过）。不给 currentMode 就没法判\"合不合法\"——那是调用方的责任。这条测试记录这个边界而不是假装它安全。 全量 1502/1501/0；破坏验证 6/6 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1492,
+      "testsAfter": 1502,
+      "accept": "新增 10 条测试全过；全量 1502/1501/0；破坏验证 6/6 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "用权威值而非调用方传的值推导风险；链在唯一入口闭合；边界要标注而非假装安全"
     }
   ],
   "blocked": [],
@@ -1806,7 +1820,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 21 步：把 mode-gate 与 approval 串进 executeTool 的真实闸门（让 executeTool 自己完成整条链）",
+  "next": "第二段第 22 步：把 session-temp 接进沙箱调用路径（第六次\"模块存在但不生效\"）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2412,6 +2426,12 @@
       "evidence": "测试\"应用打印行首 jlc-sandbox: → 判为 sandbox-failed\"断言了这个行为。",
       "decision": "设计选择的代价：信任行首前缀，但能挡住\"输出中间出现\"的误判。",
       "next": "若成为实际问题，可改用独立的 fd（如 fd 3）传故障信号而非 stderr。"
+    },
+    {
+      "what": "不给 currentMode 时模式闸门被跳过（非法模式仍放行）",
+      "evidence": "tools-mode-gate 测试明确断言了这个行为。",
+      "decision": "记录为已知边界：currentMode 是调用方责任。",
+      "next": "若要强制，可让 ExecuteOptions.currentMode 必填——但那会破坏现有调用方。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

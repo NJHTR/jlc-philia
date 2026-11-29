@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.15
+# 工作区 · 权限 · 沙箱：完整设计 v1.16
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.15**（终态设计 + 十三轮实测） |
+| 版本 | **v1.16**（终态设计 + 十四轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -38,6 +38,7 @@
 | **v1.13** | **凭证环境变量泄漏到沙箱内命令 —— 已修复；系统仍注入 12 个无害变量（约束）** | 第十一轮探针（见 §31） |
 | **v1.14** | **诊断前缀污染分类，每次成功都被判成沙箱失败 —— 已修复（拆两个前缀）** | 第十二轮探针（见 §32） |
 | **v1.15** | **sandbox-mode 零调用者：默认 read-only 与升权阶梯都未生效 —— 新增 mode-gate 接线** | 第十三轮（见 §33） |
+| **v1.16** | **executeTool 自己完成「模式闸门→审批」；发现 needsEscalation 未推导导致危险模式判成 low** | 第十四轮（见 §34） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -4315,4 +4316,137 @@ mode-gate 测试   14/14
 全量测试         1,492 tests / 1,491 pass / 0 fail
 破坏验证         5/5 抓到且还原干净
 六脚本           全绿
+```
+---
+
+## 34. 第十四轮：让 `executeTool` 自己完成「模式闸门 → 审批」整条链
+
+> 破坏验证：`.loop/destroy-tools-mg.cjs`
+
+### 34.1 为什么要这一步
+
+第 20 步写了 `mode-gate.ts`，但 **`executeTool` 不知道模式** ——
+调用方得自己拼「模式闸门 → 审批」这条链。
+
+那意味着：
+
+```text
+· 调用方忘了调 gateMode  → 升权阶梯失效
+· 调用方顺序搞反        → 非法升权请求去打扰人
+```
+
+**`executeTool` 是工具调用的唯一入口** —— 链应该在那里闭合。
+
+### 34.2 顺序：模式闸门必须在审批之前
+
+```text
+① 模式闸门（快、纯逻辑）→ 不合法直接拒
+② preExecute（调用方的自定义闸门）
+③ 审批（可能慢、要等人）
+```
+
+**三个「为什么在前面」：**
+
+| 比较 | 理由 |
+|---|---|
+| 模式闸门 **先于审批** | 非法的升权请求（拼写错、越梯、重复升权）**不该打扰人** —— 浪费注意力，且人的拒绝解决不了语义错误 |
+| 模式闸门 **先于 preExecute** | preExecute 可能很贵（读文件、查库）。模式不合法就该在花任何代价之前拒掉 |
+| 同模式 **先于一次限制** | 否则重复用当前模式会被误拒 —— 而那不是升权 |
+
+### 34.3 ★★ 实测发现的一个真问题：`needsEscalation` 没被推导
+
+第一次跑测试，`升到 danger-full-access 时审批看到的是 high risk` **挂了**：
+
+```text
+期望 'high'，实际 'low'
+```
+
+**根因：**
+
+```ts
+...(options.risk?.needsEscalation !== undefined
+  ? { needsEscalation: options.risk.needsEscalation }
+  : {}),
+```
+
+**调用方不给 `needsEscalation` 时它是 `undefined`** →
+`assessRisk` 判不出「升权」→ `risk = low` →
+**危险模式也可能走低风险路径。**
+
+**后果**：`danger-full-access` 若被判成 low，可能走 auto-review ——
+**那就是「AI 批准 AI 拿到全盘权限」。**
+
+**修法：用权威值推导**
+
+```ts
+currentModeAtGate !== effectiveMode  →  needsEscalation: true
+```
+
+**为什么这是权威判断**：`effectiveMode` 是闸门算出来的实际生效模式；
+`currentMode` 是它比较的基准。两者不等 = 真的升权了。
+
+**调用方传的值不可靠**（可能没算、可能算错），
+而这两个值是闸门自己的输出。
+
+### 34.4 ★ 另一个细节：`targetMode` 也用 `effectiveMode`
+
+```ts
+...(effectiveMode !== undefined ? { targetMode: effectiveMode } : {}),
+...(options.risk?.targetMode !== undefined && effectiveMode === undefined
+  ? { targetMode: options.risk.targetMode }
+  : {}),
+```
+
+**有权威值时优先用权威值** —— 与 `needsEscalation` 的处理一致。
+
+### 34.5 ★ 升权提示拼在 **前面**
+
+```ts
+const content = escalationNote === '' ? body : `${escalationNote}\n${body}`;
+```
+
+**为什么在前面**：模型先读到的内容权重更高；
+放在末尾容易被截断吃掉（尤其输出很长时）。
+
+### 34.6 破坏验证：6 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 不做模式闸门（非法模式也放行） | **7 条** |
+| ② | 模式闸门的拒绝文案被吞 | 3 条 |
+| ③ | 不传 `ledger`（一次限制失效） | 1 条 |
+| ④ | 不拼升权提示 | 1 条 |
+| ⑤ | `needsEscalation` 不由模式推导 | 1 条 |
+| ⑥ | 模式被拒时不记违规 | 1 条 |
+
+**⑤ 抓到的正是 §34.3 那个真问题** —— 说明这条测试有保护价值。
+
+### 34.7 ★ 破坏 ② 的一次编译失败
+
+想把「deny 分支不阻止后续」写成 `if (deny && Date.now() < 0)` ——
+**TS 认为分支不可达**，于是后面的 `modeResult.mode` 被收窄掉 → TS2339。
+
+**改成「拒绝文案被吞」**（`return fail('forbidden', '')`）——
+拒绝仍发生，但信息丢失，测试能抓到 3 条。
+
+> **「让分支不可达」这个破坏手法在 TS 下经常编译失败。**
+> 改成「分支内的结果变错」通常更安全。
+
+### 34.8 ★ 一条诚实标注的边界
+
+```ts
+test('★★ 不给 currentMode 且请求了非法模式 → 仍然放行（闸门被跳过）')
+```
+
+**不给 `currentMode` 就没法判「合不合法」** —— 那是调用方的责任。
+
+**这条测试记录这个边界，而不是假装它是安全的。**
+
+### 34.9 验证
+
+```text
+tools-mode-gate 测试   10/10
+全量测试               1,502 tests / 1,501 pass / 0 fail
+破坏验证               6/6 抓到且还原干净
+六脚本                 全绿
 ```
