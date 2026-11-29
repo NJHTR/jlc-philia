@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 123,
+  "iteration": 124,
   "currentTask": null,
   "completed": [
     "patch",
@@ -115,7 +115,8 @@
     "impl-step13-d3",
     "fix-cmd-ps1-spawn",
     "impl-step14-pidtree",
-    "impl-step15-session-temp"
+    "impl-step15-session-temp",
+    "impl-step16-tools-audit"
   ],
   "history": [
     {
@@ -1729,6 +1730,19 @@
       "accept": "新增 24 条测试全过；全量 1430/1428/0 跑三次都是 0；破坏验证 9/9 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "生成路径的地方要做安全边界检查；测试前提错了删测试而非改断言；不可观测的破坏删掉并写原因"
+    },
+    {
+      "n": 124,
+      "task": "impl-step16-tools-audit",
+      "title": "第二段第 16 步：把审批与违规落盘接进工具层（模块存在 → 真的生效）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 tools.ts 518→757 行 + 13 条测试 + 破坏验证 7 条。 ★★这一步解决的问题是「模块存在 → 真的生效」：approval.ts（第 9 步，372 行 27 条测试）与 violation.ts（第 10 步）都写好了，但 executeTool 完全没调用它们——典型的\"模块存在但不生效\"，比没写更危险因为看起来做完了。实际工具调用路径上一次都没走。 ★接法只改一个地方：deny→记违规+forbidden；ask→无通道则记违规+拒绝、有通道则走 gate()（deny/escalate-to-user 都记违规+forbidden，allow 继续）。为什么会放在 executeTool 而不是各工具里：①一个地方管不会漏②工具实现者不需知道审计③与 DSH 的 pre-execute→execute→post-execute 三明治对齐。 ★两个设计取舍：①没有审批通道时不发问（直接拒绝，而不是发起审批再等超时——前者立刻给结论后者让调用方白等）②审计失败不影响业务（sink 抛错被 catch；破坏⑦把 catch 改成 throw 抓到）。但也不能完全静默：recordPolicyViolation 只在 sink 与 audit 都给时才记——\"有就记\"而不是\"可以忘记记\"。 ★★破坏验证 7 条全抓到：②审批落盘不记抓 6 条、④不调用 gate 抓 8 条（说明核心路径被充分覆盖），其余各 1–3 条。 ★★破坏⑥写了四版才成功，完整类型对抗记录：①只改变量名→行为没变（那是改名不是破坏）②常量对象+as const→TS 编译期就知道 kind 恒为 auto-review，别处 === \"user\" 报 TS2367 ③放宽 kind 为联合→reviewer 变联合，别处访问 reviewer.userId 报 TS2339 ④不碰类型改输入→保留 routeApproval 调用但把 routeInput 强制成低风险→永远路由给 auto-review。教训：破坏\"分发/路由\"逻辑时，改输入比改输出更容易绕过类型检查——改输出会与所有下游的类型收窄打架，改输入不会。 ★一条删掉的破坏：⑧移除 audit===undefined 检查——访问 audit.agentId 会抛错但那次访问在 try/catch 里，抛错被吞，行为不变→不可观测。按诚实原则删掉。 ★第 12 次踩反引号陷阱：在生成脚本的中文注释里写了带反引号的类型表达式，反引号提前结束模板字符串。修法改用 edit 工具直接改文件。规律：凡是植入文本里可能含反引号就别用生成脚本。 全量 1443/1442/0；破坏验证 7/7 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1430,
+      "testsAfter": 1443,
+      "accept": "新增 13 条测试全过；全量 1443/1442/0；破坏验证 7/7 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "模块存在≠生效；破坏路由改输入而非改输出；不可观测的破坏删掉"
     }
   ],
   "blocked": [],
@@ -1736,7 +1750,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 16 步：把审批与违规落盘接进工具层（§10.5/§9.3）—— 模块存在 → 真的生效",
+  "next": "第二段第 17 步：把 FileFence 接进 apply_patch / 写文件工具（同样是\"模块存在但不生效\"）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

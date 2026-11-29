@@ -34,6 +34,31 @@
  *   · MCP / dynamic tool / plugin install——用不上
  */
 
+/*
+ * 〔第 16 步：把审批与违规落盘接进工具层〕
+ *
+ * 这两个模块原先没被任何工具路径调用 —— 那是典型的
+ * "模块存在但不生效"，比没写更危险（看起来做完了）。
+ *
+ * 〔为什么放在 executeTool 而不是各工具里〕
+ * ① 一个地方管，不会漏
+ * ② 工具实现者不需要知道审计
+ * ③ 与 DSH 的 pre-execute → execute → post-execute 三明治对齐
+ */
+import {
+  type ApprovalSink,
+  type ApprovalOutcome,
+  type GateResult,
+  type RouteInput,
+  denialReason,
+  gate,
+  routeApproval,
+} from './approval.js';
+import {
+  type ViolationSink,
+  policyViolation,
+} from './violation.js';
+
 /** 范式 §2.2 的副作用三档。布尔不够：`reversible` 可撤销，`irreversible` 必须事前确认。 */
 export type SideEffect = 'none' | 'reversible' | 'irreversible';
 
@@ -371,8 +396,44 @@ export interface ExecuteOptions {
   preExecute?: (def: ToolDefinition, args: unknown) => PreExecuteDecision | Promise<PreExecuteDecision>;
   /** 是否有审批通道。false 时 `ask` 降级为 `deny`。 */
   approvalAvailable?: boolean;
-  /** 输出截断上限（字符）。默认 20_000，照 codex 的思路但更大——它那个是 telemetry 预览。 */
+  /** 输出截断上限（字符）。默认 20_000。 */
   maxOutputChars?: number;
+  /**
+   * 审批落盘 sink（§10.5）。
+   *
+   * 〔为什么在 ExecuteOptions 而不是工具定义里〕审计属于**调用方**的关切，
+   * 不是工具的能力。放工具定义里会让"某个工具忘了记"变成可能。
+   */
+  approvalSink?: ApprovalSink;
+  /** 违规落盘 sink（§9.3）。同上理由。 */
+  violationSink?: ViolationSink;
+  /**
+   * 审批路由所需的信息。
+   *
+   * 〔为什么由调用方给〕风险等级取决于"这条命令在工作区策略下算什么"，
+   * 那是调用方（上层编排）知道的，工具层不知道。
+   */
+  risk?: {
+    hitsDenyRule?: boolean;
+    commandAllowed?: boolean;
+    needsEscalation?: boolean;
+    targetMode?: string;
+  };
+  /** 用户 id（审批路由用）。默认 "user"。 */
+  userId?: string;
+  /** auto-review agent id；不给表示没有自动审查能力。 */
+  autoReviewerAgentId?: string;
+  /**
+   * 若路由给人，这里给人的结局。
+   *
+   * 〔为什么是回调而不是 Promise〕调用方可能要在"决定问谁"之后才知道
+   * 怎么等；回调让它能在需要时才发起。
+   */
+  askUser?: (reason: string) => ApprovalOutcome | Promise<ApprovalOutcome>;
+  /** 若路由给 auto-review，这里给它的裁决。 */
+  autoReview?: () => { kind: "allow" | "escalate"; reason: string } | Promise<{ kind: "allow" | "escalate"; reason: string }>;
+  /** 当前工作区与会话标识（违规记录用）。 */
+  audit?: { agentId: string; conversationId?: string; turnId?: string; jlcHome: string };
 }
 
 export interface ExecuteResult {
@@ -403,6 +464,150 @@ export const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
  *   ⑥ 输出校验（失败 → `invalid`）
  *   ⑦ 截断后返回
  */
+/**
+ * 记录一条策略违规（§9.2 / §9.3）。
+ *
+ * 〔为什么 sink 可能不存在〕工具层要能在"没有配置审计"的场景下工作
+ * （例如单元测试）。但**只要有 sink 就必须记** ——
+ * 所以这里是"有就记"，不是"可以忘记记"。
+ */
+function recordPolicyViolation(
+  options: ExecuteOptions,
+  dimension: 'workspace-access' | 'path-deny' | 'tool' | 'command' | 'param',
+  detail: string,
+): void {
+  const sink = options.violationSink;
+  const audit = options.audit;
+  if (sink === undefined || audit === undefined) return;
+
+  /*
+   * 〔为什么这里 catch〕审计失败不该让工具调用失败 ——
+   * 那是"监控坏了导致业务停摆"。但也不能完全静默：
+   * 上层可以给 sink 实现打日志。
+   */
+  try {
+    sink.record({
+      ts: new Date().toISOString(),
+      agentId: audit.agentId,
+      ...(audit.conversationId !== undefined
+        ? { conversationId: audit.conversationId }
+        : {}),
+      ...(audit.turnId !== undefined ? { turnId: audit.turnId } : {}),
+      violation: policyViolation(dimension, detail),
+    });
+  } catch {
+    /* 审计失败不影响业务 */
+  }
+}
+
+/**
+ * 走完整的审批闸门（§10.3 / §10.4）。
+ *
+ * 〔顺序〕风险评估 → 路由 → 拿裁决 → gate() 折算结局。
+ *
+ * 〔为什么全在这里做〕调用方只需给"风险事实"与"谁可能回答"，
+ * 不需要知道路由规则 —— 规则属于本模块。
+ */
+async function runApprovalGate(
+  options: ExecuteOptions,
+  def: ToolDefinition,
+  args: unknown,
+  name: string,
+  reason: string,
+): Promise<GateResult> {
+  const routeInput: RouteInput = {
+    action: def.sideEffect === 'none' ? 'other' : 'run-command',
+    ...(options.risk?.hitsDenyRule !== undefined
+      ? { hitsDenyRule: options.risk.hitsDenyRule }
+      : {}),
+    ...(options.risk?.commandAllowed !== undefined
+      ? { commandAllowed: options.risk.commandAllowed }
+      : {}),
+    ...(options.risk?.needsEscalation !== undefined
+      ? { needsEscalation: options.risk.needsEscalation }
+      : {}),
+    ...(options.risk?.targetMode !== undefined
+      ? { targetMode: options.risk.targetMode }
+      : {}),
+  };
+
+  const routed = routeApproval(routeInput, {
+    userId: options.userId ?? 'user',
+    ...(options.autoReviewerAgentId !== undefined
+      ? { autoReviewerAgentId: options.autoReviewerAgentId }
+      : {}),
+  });
+
+  let userOutcome: ApprovalOutcome | undefined;
+  let autoReviewVerdict: { kind: 'allow' | 'escalate'; reason: string } | undefined;
+
+  if (routed.reviewer.kind === 'auto-review') {
+    if (options.autoReview !== undefined) {
+      try {
+        autoReviewVerdict = await options.autoReview();
+      } catch {
+        /*
+         * 〔为什么捕获后留 undefined〕auto-review 抛错等于"没响应"，
+         * gate() 会把它当 unavailable → deny。那是 fail-closed 的正确行为。
+         */
+      }
+    }
+  } else if (options.askUser !== undefined) {
+    try {
+      userOutcome = await options.askUser(reason);
+    } catch {
+      /* 同上：抛错 = 没响应 → unavailable → deny */
+    }
+  }
+
+  const result = gate(routeInput, {
+    userId: options.userId ?? 'user',
+    ...(options.autoReviewerAgentId !== undefined
+      ? { autoReviewerAgentId: options.autoReviewerAgentId }
+      : {}),
+    ...(autoReviewVerdict !== undefined ? { autoReviewVerdict } : {}),
+    ...(userOutcome !== undefined ? { userOutcome } : {}),
+  });
+
+  /*
+   * ★ 审批落盘（§10.5）：无论结局如何都要记。
+   * 〔为什么必须记被拒的〕事后要能回答"这条为什么没执行"。
+   */
+  const sink = options.approvalSink;
+  const audit = options.audit;
+  if (sink !== undefined && audit !== undefined) {
+    try {
+      sink.record({
+        ts: new Date().toISOString(),
+        agentId: audit.agentId,
+        tool: name,
+        ...(Array.isArray(args) ? { argv: args as readonly string[] } : {}),
+        reviewer:
+          routed.reviewer.kind === 'user'
+            ? `user:${routed.reviewer.userId}`
+            : `auto-review:${routed.reviewer.agentId}`,
+        risk: routed.risk,
+        outcome:
+          result.kind === 'allow'
+            ? 'allow'
+            : result.kind === 'deny'
+              ? result.code === 'approval-timeout'
+                ? 'timeout'
+                : result.code === 'approval-unavailable'
+                  ? 'unavailable'
+                  : 'deny'
+              : 'deny',
+        ...(result.kind === 'allow' ? { by: result.by } : {}),
+        ...(result.kind === 'deny' ? { reason: result.reason } : {}),
+      });
+    } catch {
+      /* 审计失败不影响业务 */
+    }
+  }
+
+  return result;
+}
+
 export async function executeTool(
   registry: ToolRegistry,
   agentId: string,
@@ -434,11 +639,47 @@ export async function executeTool(
     : ({ kind: 'allow' } as const);
   const approvalAvailable = options.approvalAvailable ?? false;
   if (decision.kind === 'cancel') return fail('transient', '调用被取消');
-  if (decision.kind === 'deny') return fail('forbidden', decision.reason);
-  if (decision.kind === 'ask' && !approvalAvailable) {
-    // fail-closed：没有审批通道就不放行
-    return fail('forbidden', `需要审批但没有审批通道：${decision.reason}`);
+  if (decision.kind === 'deny') {
+    recordPolicyViolation(options, 'tool', `工具 ${name} 被前置闸门拒绝：${decision.reason}`);
+    return fail('forbidden', decision.reason);
   }
+
+  /*
+   * ★ 第 16 步：ask → 走审批闸门（fail-closed）。
+   *
+   * 〔为什么保留 approvalAvailable 这道前置判断〕
+   * 没有审批通道时**根本不该发起审批** —— 直接拒绝，
+   * 而不是"发起审批再等它超时"。前者立刻给结论，后者让调用方白等。
+   */
+  if (decision.kind === 'ask') {
+    if (!approvalAvailable) {
+      recordPolicyViolation(
+        options,
+        'tool',
+        `需要审批但没有审批通道：${decision.reason}`,
+      );
+      return fail('forbidden', `需要审批但没有审批通道：${decision.reason}`);
+    }
+
+    const gateResult = await runApprovalGate(options, def, args, name, decision.reason);
+    if (gateResult.kind === 'deny') {
+      recordPolicyViolation(options, 'tool', gateResult.reason);
+      return fail('forbidden', gateResult.reason);
+    }
+    if (gateResult.kind === 'escalate-to-user') {
+      /*
+       * 〔为什么这里也必须落盘〕"升级给人"是一个**结论**，
+       * 事后要能回答"这条为什么没执行"。
+       */
+      recordPolicyViolation(
+        options,
+        'tool',
+        `auto-review 升级给人：${gateResult.reason}`,
+      );
+      return fail('forbidden', `需要人工审批：${gateResult.reason}`);
+    }
+  }
+
 
   // ④ 参数
   try {
