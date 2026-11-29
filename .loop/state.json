@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 117,
+  "iteration": 118,
   "currentTask": null,
   "completed": [
     "patch",
@@ -109,7 +109,8 @@
     "impl-step6-exit",
     "impl-step78-mode-escalation",
     "impl-step9-approval",
-    "impl-step10-violation"
+    "impl-step10-violation",
+    "impl-step11-d1"
   ],
   "history": [
     {
@@ -1645,6 +1646,19 @@
       "accept": "新增 24 条测试全过；全量 1406/1405/0；六脚本全绿；破坏验证 12/12 抓到且还原干净",
       "acceptExit": 0,
       "approach": "结构化以便统计；NDJSON 而非数组；审计不能成为泄漏源；破坏本身也要过编译"
+    },
+    {
+      "n": 118,
+      "task": "impl-step11-d1",
+      "title": "第二段第 11 步：Windows D1（父目录删除拒绝）—— 实测证明它不可利用，是防御性措施",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：sandbox/src/main.rs 545→710 行（实现 deny_delete_child_for_world）+ docs 升 v1.6（D1 叙述修正）+ 三个验证探针 + verify-sandbox2 加 3 条断言（共 14 条）。 实现：向 Everyone 加一条 DENY FILE_DELETE_CHILD（FILE_DELETE_CHILD_ONLY=0x10000，ACCESS_MODE(3)=DENY，不继承），在 GRANT 工作区之后调用；诊断钩子 JLC_SB_DROP=d1 可跳过。 ★实测 DACL 确实写进去了：Everyone:(DENY)(DE) + S-1-4-...:(W,D,Rc)；且没有 ACE 累积（跑 5 次稳定 61 行，初始 58 是继承的）。 ★★★但行为完全没变：对照实验（probe-d1）工作区内删 DEL-OK 生效/关掉都一样、删工作区外 DEL-FAIL:EPERM 都一样；跨授权根删除（probe-d1c）也是 DENIED:EPERM。所以 D1 不是\"修复可利用漏洞\"。 ★★为什么：DSH 的两条前提我们都不满足——①令牌\"只带交叉检查\"（我们 restricting 含 workspaceSid 且被 GRANT DELETE_CHILD）②两个授权根（我们 pickWorkspaceRoot 只取第一个=单根）。 ★★设计文档已修正：v1.3 把 D1 写成\"三处真实安全缺陷\"之一会让读者以为有可被利用漏洞，那不准确。已改为\"当前架构下不可利用\"，并补一整节说明两条前提不满足、实测数据、为什么仍要实现（将来多工作区/收紧 restricting 列表时会变成必需）。这条修正比\"修了一个洞\"更值得记录——它让威胁模型的边界清楚。 ★一次测试设计错误：verify-sandbox2 的\"关掉后 DENY 不在\"断言一开始失败，原因不是钩子失效而是 DACL 是持久的（同目录跑两次第二次不撤销第一次的 ACE）。改用两个独立目录后通过。教训：测试要意识到\"被测试的状态是不是持久的\"。 ★三条断言随实现更新：jl 545 行→710 行（改成\"不少于 545 行\"不倒退的下界，因为写死具体值会让每条实现步骤都要改断言）；\"缺 D1\"反转为\"已实现\"。 全量 1406/1405/0；verify-sandbox2 14 条全过；六脚本全绿。",
+      "testsBefore": 1406,
+      "testsAfter": 1406,
+      "accept": "sandbox/src/main.rs 编译通过；verify-sandbox2 14 条全过（含 D1 三条）；六脚本全绿；全量 1406/1405/0；D1 实测为防御性（对照实验证明行为不变）",
+      "acceptExit": 0,
+      "approach": "先实测\"它是否真的改变行为\"再宣称修复；测不出差异就如实写\"防御性\"而不是\"修了一个洞\""
     }
   ],
   "blocked": [],
@@ -1652,7 +1666,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 11 步：Windows D1（父目录 FILE_DELETE_CHILD world deny）",
+  "next": "第二段第 12 步：Windows D2（Low 完整性标签）—— 同样先实测是否改变行为",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2222,6 +2236,12 @@
       "evidence": "两者语义相反（前者不检查、后者禁写），但返回值相同。",
       "decision": "已写进测试记录陷阱，调用方必须同时看 mode。",
       "next": "若将来这个 API 被外部调用，考虑改成返回 undefined 表示\"不限制\"以消除歧义。"
+    },
+    {
+      "what": "D1 在当前架构下不可利用，实现它是防御性措施",
+      "evidence": "probe-d1 对照实验：D1 生效与关掉，工作区内删/工作区外删行为完全相同；probe-d1c 跨授权根删除被拒。DSH 的两条前提（只带交叉检查 / 两个授权根）都不满足。",
+      "decision": "保留实现（成本一条 ACE），但文档如实标\"防御性\"而非\"修复漏洞\"。",
+      "next": "支持多工作区或收紧 restricting 列表时，必须回头确认 D1 变成必需。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

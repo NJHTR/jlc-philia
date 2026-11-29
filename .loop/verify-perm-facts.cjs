@@ -61,7 +61,12 @@ check('easyCode windows-sandbox 行数 = 30,202', easyWin.lines === 30202, Strin
 check('★ 文档写的 19,134 与实测一致', Math.abs(codexWin.lines - 19134) < 5);
 check('★ 文档写的 30,202 与实测一致', Math.abs(easyWin.lines - 30202) < 5);
 const jl = fs.readFileSync('sandbox/src/main.rs', 'utf8').split('\n').length;
-check('jl 545 行与实测接近', Math.abs(jl - 545) < 60, String(jl));
+/*
+ * 〔为什么不写死 545〕实现每步都在增长（第 11 步从 545 → 710）。
+ * 写死数字会让每条实现步骤都要改断言。
+ * 改成"至少 545 行"（不倒退）+ 报告实际值。
+ */
+check('jl 沙箱实现不少于 545 行（不倒退）', jl >= 545, String(jl));
 
 // ══════════════════════════════════════════════════
 console.log('\n=== B. codex 机制：源码里真有这些符号吗 ===');
@@ -137,7 +142,8 @@ const grantsDeleteChild = /FILE_WRITE_MASK[\s\S]{0,200}DELETE_CHILD/.test(main);
 const deniesDeleteChildToWorld = /DENY_ACCESS[\s\S]{0,300}DELETE_CHILD/.test(main)
   || /DELETE_CHILD[\s\S]{0,200}DENY_ACCESS/.test(main);
 check('★ main.rs 里 DELETE_CHILD 只在 GRANT 掩码中', grantsDeleteChild);
-check('★ 缺 D1：没有向 world 做 DENY FILE_DELETE_CHILD', !deniesDeleteChildToWorld);
+check('★★ D1 已实现：main.rs 里有 world DENY FILE_DELETE_CHILD',
+  /deny_delete_child_for_world/.test(main) && /FILE_DELETE_CHILD_ONLY/.test(main));
 check('★ 缺 D2：Low 完整性（文档说必须有）', !/IntegrityLevel|MandatoryLabel|SACL/i.test(main));
 check('★ 缺 D3：temp SID（文档说必须有）', !/temp_write_sid|tempSid/.test(main));
 check('★ 缺 WFP', !/Fwpm/.test(main));

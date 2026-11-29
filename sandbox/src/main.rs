@@ -206,6 +206,28 @@ fn run() -> Res<u8> {
         return Err(format!("授予工作区写权限失败: {e}"));
     }
 
+    /*
+     * ★ D1：父目录删除拒绝（world DENY FILE_DELETE_CHILD）。
+     *
+     * 〔为什么必须在 GRANT 之后〕两条 ACE 落在同一个 DACL 上。
+     * GRANT 让 workspaceSid 能写工作区；DENY 让 **所有人**都不能
+     * 通过"父目录权限"删子项。Windows 的访问检查是 DENY 优先，
+     * 所以结果 = "只有显式授权者能删"。
+     *
+     * 〔这条为什么是可选的〕诊断钩子 JLC_SB_DROP=d1 可跳过它 ——
+     * 用于对照实验（验证它真的挡住了什么）。
+     */
+    let skip_d1 = std::env::var("JLC_SB_DROP")
+        .unwrap_or_default()
+        .split(',')
+        .any(|s| s.trim() == "d1");
+    if !skip_d1 {
+        if let Err(e) = unsafe { deny_delete_child_for_world(&workspace) } {
+            unsafe { let _ = CloseHandle(token); }
+            return Err(format!("施加父目录删除拒绝失败: {e}"));
+        }
+    }
+
     // ⑥ 工作区内仍要保护的子目录
     for sub in &policy.protect_subdirs {
         let target = workspace.join(sub);
@@ -478,6 +500,122 @@ unsafe fn set_ace(path: &Path, sid: PSID, mode: ACCESS_MODE) -> Res<()> {
         Ok(())
     }
 }
+
+/// 只含 `FILE_DELETE_CHILD` 的掩码。
+///
+/// 〔为什么单独一个常量〕这条 DENY 的语义与 `FILE_WRITE_MASK` 完全不同：
+/// 前者是"禁止在**这个目录下**删除子项"，后者是"允许写这个目录里的东西"。
+/// 混在一起会让代码读起来像"又授了一次权"。
+const FILE_DELETE_CHILD_ONLY: u32 = 0x0001_0000;
+
+/// ★ D1：对父目录施加 `Everyone` 的 `DENY FILE_DELETE_CHILD`。
+///
+/// 〔为什么必须有这一条〕
+/// Windows 的删除检查可以只看**父目录**的 `FILE_DELETE_CHILD`，
+/// 而且**不需要 restricting SID 副署**。所以只靠"给 workspaceSid 授权"
+/// 挡不住"用父目录权限删掉工作区外的文件"。
+///
+/// 施加 world DENY 之后：该目录内的删除**只能**通过显式 ACE（workspaceSid）授权。
+///
+/// 〔为什么用 Everyone 而不是用户 SID〕
+/// 受限令牌里仍带着用户 SID。给用户 SID 做 DENY 只挡住"那一份"，
+/// 而 world DENY 挡住"所有 SID 的父目录删除通道"——
+/// 然后由 workspaceSid 的 ACE 单独放行工作区内部的删除。
+unsafe fn deny_delete_child_for_world(path: &Path) -> Res<()> {
+    unsafe {
+        let wide = to_wide(path);
+
+        let mut old_dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let code: WIN32_ERROR = GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut old_dacl),
+            None,
+            &mut sd,
+        );
+        if code.0 != 0 {
+            return Err(format!("GetNamedSecurityInfoW 失败，错误码 {}", code.0));
+        }
+
+        // world SID = Everyone
+        let mut everyone_buf = vec![0u8; 68];
+        let mut everyone_size: u32 = everyone_buf.len() as u32;
+        let psid_everyone = PSID(everyone_buf.as_mut_ptr() as *mut core::ffi::c_void);
+        let sid_code = CreateWellKnownSid(
+            WinWorldSid,
+            None,
+            psid_everyone,
+            &mut everyone_size,
+        );
+        if let Err(e) = sid_code {
+            let _ = LocalFree(HLOCAL(sd.0));
+            return Err(format!("CreateWellKnownSid(WinWorldSid) 失败: {e}"));
+        }
+
+        let trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(psid_everyone.0 as *mut u16),
+        };
+
+        let mut explicit: EXPLICIT_ACCESS_W = std::mem::zeroed();
+        explicit.grfAccessPermissions = FILE_DELETE_CHILD_ONLY;
+        // 3 = DENY_ACCESS（与上面 protect_subdirs 用的是同一个字面值）
+        explicit.grfAccessMode = ACCESS_MODE(3);
+        // 不继承：这条 DENY 只作用于**这个目录**本身。
+        // 〔为什么〕继承到子项没有意义 —— FILE_DELETE_CHILD 描述的是
+        // "能否删除**该目录的**子项"，子项自己的删除由它自己的 ACL 管。
+        explicit.grfInheritance = ACE_FLAGS(0);
+        explicit.Trustee = trustee;
+
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let code2 = SetEntriesInAclW(
+            Some(std::slice::from_ref(&explicit)),
+            Some(old_dacl),
+            &mut new_dacl,
+        );
+        if code2.0 != 0 {
+            let _ = LocalFree(HLOCAL(sd.0));
+            return Err(format!("SetEntriesInAclW(DENY) 失败，错误码 {}", code2.0));
+        }
+
+        let code3 = SetNamedSecurityInfoW(
+            PWSTR(wide.as_ptr() as *mut u16),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(new_dacl),
+            None,
+        );
+        let _ = LocalFree(HLOCAL(new_dacl as *mut core::ffi::c_void));
+        let _ = LocalFree(HLOCAL(sd.0));
+        if code3.0 != 0 {
+            return Err(format!("SetNamedSecurityInfoW(DENY) 失败，错误码 {}", code3.0));
+        }
+        Ok(())
+    }
+}
+
+/// 从某个 `FILE_WRITE_MASK` 里去掉 `DELETE_CHILD`。
+///
+/// 〔为什么需要〕GRANT 里含 DELETE_CHILD 是"允许在工作区内删子项"。
+/// 如果 world 上已经 DENY 了 DELETE_CHILD，那 GRANT 里的那一位就**没用** ——
+/// 因为 DENY 优先于 ALLOW（Windows 访问检查：任一 DENY 命中即拒）。
+///
+/// 所以要让工作区内部的删除仍然可用，必须**通过 workspaceSid 的 ACE**
+/// 而不是 world 的通配。这正是 DSH 说的：
+/// > 使能力 ACE 的 DELETE 位成为授权根目录内唯一的删除授权来源。
+///
+/// 本函数不改变行为，只是把这个事实显式记下来供后续调整。
+const _DELETE_CHILD_NOTE: () = ();
 
 unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
     unsafe {

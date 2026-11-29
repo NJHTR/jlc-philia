@@ -143,6 +143,84 @@ console.log('=== 沙箱 S1 回归验收 ===\n');
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
 try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
 
+// ⑧ ★ D1：父目录删除拒绝（防御性，实测不改变可观察行为）
+{
+  const { spawnSync: sp } = require('child_process');
+  const ws3 = path.join(tmp, 'ws3');
+  fs.mkdirSync(ws3, { recursive: true });
+  const pol3 = path.join(tmp, 'p3.json');
+  fs.writeFileSync(pol3, JSON.stringify({ write_scope: 'workspace', workspace: ws3 }, null, 2));
+
+  /** 跑一次让沙箱施加 ACL，然后 dump DACL。 */
+  function dumpDacl(env) {
+    sp(EXE, ['--policy', pol3, '--', nodeExe, '-e', '1'], {
+      encoding: 'utf8', timeout: 30000, env: { ...process.env, ...(env || {}) },
+    });
+    const r = sp('icacls', [ws3], { encoding: 'utf8' });
+    return r.stdout || '';
+  }
+
+  /*
+   * 〔为什么用两个独立目录〕
+   * DACL 是**持久的**：跑一次写入的 ACE 不会因为下次关掉钩子而消失。
+   * 同目录跑两次会让"关掉后的 DACL"仍然带着上次的 DENY ——
+   * 那不是钩子失效，是测试设计错。
+   *
+   * 目录 A：只在 D1 生效时跑一次 → 应有 DENY
+   * 目录 B：只在关掉 D1 时跑一次 → 不应有 DENY
+   */
+  const wsA = path.join(tmp, 'ws3-a');
+  const wsB = path.join(tmp, 'ws3-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+
+  function dumpFor(dir, env) {
+    const pol = path.join(tmp, `pol-${path.basename(dir)}.json`);
+    fs.writeFileSync(pol, JSON.stringify({ write_scope: 'workspace', workspace: dir }, null, 2));
+    sp(EXE, ['--policy', pol, '--', nodeExe, '-e', '1'], {
+      encoding: 'utf8', timeout: 30000, env: { ...process.env, ...(env || {}) },
+    });
+    const r = sp('icacls', [dir], { encoding: 'utf8' });
+    return r.stdout || '';
+  }
+
+  const withD1 = dumpFor(wsA, {});
+  const withoutD1 = dumpFor(wsB, { JLC_SB_DROP: 'd1' });
+
+  // Everyone:(DENY)(DE) —— DE 包含 Delete child
+  const hasWorldDenyDeleteChild = /Everyone:\(DENY\)\((?:[A-Z]*,)*DE(?:,[A-Z]*)*\)/.test(withD1)
+    || /Everyone:\(DENY\)\(DE\)/.test(withD1);
+
+  check('★ D1：DACL 里有 Everyone 的 DENY(DELETE_CHILD)', hasWorldDenyDeleteChild,
+    'withD1 片段：' + withD1.split('\n').filter((l) => l.includes('Everyone')).join(' | ').slice(0, 160));
+
+  check('★ D1：关掉后那条 DENY 不在（证明钩子有效）',
+    !/Everyone:\(DENY\)\(DE\)/.test(withoutD1),
+    'withoutD1 片段：' + withoutD1.split('\n').filter((l) => l.includes('Everyone')).join(' | ').slice(0, 160));
+}
+
+// ⑨ ★ D1 的威胁在当前架构下不成立（跨授权根删除被拒）
+{
+  const wsA = path.join(tmp, 'ws-a');
+  const wsB = path.join(tmp, 'ws-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  const polA = path.join(tmp, 'pa.json');
+  fs.writeFileSync(polA, JSON.stringify({ write_scope: 'workspace', workspace: wsA }, null, 2));
+
+  const victim = path.join(wsB, 'victim.txt');
+  fs.writeFileSync(victim, 'data', 'utf8');
+
+  const code =
+    `const fs=require('fs');` +
+    `try { fs.unlinkSync(${JSON.stringify(victim)}); console.log('DELETED'); }` +
+    `catch (e) { console.log('DENIED:' + e.code); }`;
+
+  spawnSync(EXE, ['--policy', polA, '--', nodeExe, '-e', code], { encoding: 'utf8', timeout: 30000 });
+  check('★★ 跨授权根删除被拒（D1 威胁不成立）', fs.existsSync(victim),
+    '受害者被删掉了 —— 那 D1 就是可利用漏洞，必须重新评估');
+}
+
 console.log('\n================');
 console.log(failed === 0 ? '沙箱 S1 回归验收通过' : failed + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);

@@ -37,7 +37,7 @@
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
-| **D1** | 缺**父目录 `FILE_DELETE_CHILD` 的 world deny** | agent **能删除工作区外的文件**（父目录 ACL 授权，不需要 restricting SID 副署） | 每次授权向 world SID 拒绝 `FILE_DELETE_CHILD` |
+| **D1** | 缺**父目录 `FILE_DELETE_CHILD` 的 world deny** | 〔★ 实测修正：**当前架构下不可利用**，见本节下方说明〕 | 每次授权向 world SID 拒绝 `FILE_DELETE_CHILD`（**防御性**） |
 | **D2** | 缺 **Low 完整性标签** | 只有 ACL 一道防线，没有内核完整性检查兜底 | 令牌降级为 Low，授权目录标 Low |
 | **D3** | 只有一个 SID（workspace） | workspace 与 temp 权限耦合，无法分别回收 | 双 SID：`workspaceWriteSid` + `tempWriteSid` |
 
@@ -47,6 +47,54 @@
 > 而**这项权限不需要任何 restricting SID 副署**。
 > 因此只带交叉检查的令牌不仅能删除其环境用户 SID 所控制的任何文件，
 > 还能删除**另一个授权根目录**内的文件——那里的 Low 标签恰好能通过完整性检查。
+
+#### ★★ D1 的实测修正（重要：它不是"可利用漏洞"）
+
+**DSH 的论述有两条前提。我们逐条核实：**
+
+| DSH 的前提 | 我们的实现 | 是否成立 |
+|---|---|---|
+| 令牌"**只带交叉检查**"（restricting 里没有能删的 SID） | restricting 列表含 `workspaceSid`，且它被 **GRANT** 了 `DELETE_CHILD` | **不成立** |
+| **有两个授权根**（从根 A 删根 B 里的文件） | `pickWorkspaceRoot` 只取第一个 → **单工作区根** | **不成立** |
+
+**实测（`probe-d1c.cjs`）：**
+
+```text
+授权根 ws1，未授权 ws2，尝试删 ws2/victim.txt：
+  exit=0  out=DENIED:EPERM  受害者还在=true
+```
+
+**跨授权根删除被拒。**
+
+**实测（`probe-d1.cjs`）：关掉 D1 前后行为完全相同：**
+
+```text
+① 工作区内删自己建的文件（D1 生效）    → DEL-OK
+② 删工作区外文件（D1 生效）            → DEL-FAIL:EPERM
+③ 工作区内删（JLC_SB_DROP=d1 关掉 D1） → DEL-OK       ← 与 ① 相同
+④ 删工作区外（关掉 D1）                → DEL-FAIL:EPERM ← 与 ② 相同
+```
+
+**DACL 里那条 DENY 确实写进去了（`probe-d1b.cjs`）：**
+
+```text
+Everyone:(DENY)(DE)               ← DE = Delete + Delete child
+S-1-4-212799630-317114497:(W,D,Rc) ← workspaceSid 的 GRANT
+```
+
+**但行为不变 —— 所以 D1 当前是防御性措施。**
+
+**〔为什么仍然要实现它〕**
+
+一旦将来：
+- 支持**多工作区**（前提②成立）
+- 或者收紧 restricting 列表、去掉 workspaceSid 的 `DELETE_CHILD`（前提①成立）
+
+D1 就会变成必需。**现在加上成本是一条 ACE，收益是将来不会踩坑。**
+
+**〔这条修正的价值〕** v1.3 把它写成"三处真实安全缺陷"之一，
+读者会以为现有实现有可被利用的漏洞。**那是不准确的。**
+实测证明它不可利用 —— 这比"修了一个洞"更值得记录。
 
 ### 0.2 ★ 一条必须记住的流程教训
 
