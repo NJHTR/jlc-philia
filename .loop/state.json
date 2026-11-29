@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 109,
+  "iteration": 110,
   "currentTask": null,
   "completed": [
     "patch",
@@ -101,7 +101,8 @@
     "probe-acl-wfp",
     "probe-keepalive",
     "probe-devices-phase1-done",
-    "impl-step1-seam"
+    "impl-step1-seam",
+    "impl-step2-exec"
   ],
   "history": [
     {
@@ -1533,6 +1534,19 @@
       "accept": "新增 28 条 seam 测试全过；全量 1187/1186/0；六脚本全绿；破坏验证 7 条全部抓到且还原干净",
       "acceptExit": 0,
       "approach": "把实测结论编码进类型与断言；共享唯一 writableRoots；破坏验证证明测试不是装饰品"
+    },
+    {
+      "n": 110,
+      "task": "impl-step2-exec",
+      "title": "第二段第 2 步：执行层（发现两个真 bug：先缓全量再截 / killTree 失效时 Promise 挂住）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/sandbox-exec.ts 341 行 + 21 条测试（真 spawn 进程不是 mock）+ 破坏验证脚本（8 条，支持 edits[] 多编辑）。 ★★真 bug 1：collect() 无条件 push 整个 chunk，limit 只用来标记不用来丢弃 → 缓冲区完整增长，真正截断靠最后 truncate 兜住 → 这是\"先缓全量再截\"，违反 §13.2\"输出流式截断不用缓全量再截\"；后果是 cat 500MB 会先把 500MB 读进内存。修法：超限部分直接丢弃 chunk.subarray(0, room)。 ★★这个 bug 是被破坏验证逼出来的：破坏 ⑥ 抓不到回归 → 追问为什么 → 发现 collect 的 limit 没生效、真正起作用的是最后 truncate（两条保险破坏一条另一条顶上）→ 找到真 bug。如果没做破坏验证会一直藏着。 ★★真 bug 2：只靠 child.on(close) 来 finish，如果杀进程失败子进程不死 → close 永不触发 → Promise 永远不 resolve。挂住的 Promise 比抛错更糟（调用方既没结果也没错误）。修法：加 2 秒杀后兜底。★关键细节：兜底必须独立于 killTree —— 第一次写在 killTree 内部，破坏验证删掉 killTree() 调用后兜底也消失仍挂住；正确做法是在\"决定要杀的那一刻\"（timer 回调/onAbort）就安排兜底。原则：兜底的目的就是\"杀不掉也别挂住\"，不能依赖\"去杀\"那段代码。 ★一次严重排查弯路：破坏验证跑 ③④ 时挂住我手动杀了脚本 → 最后的统一还原没执行 → 坏代码留在工作区 → 我后来在坏文件上继续加 settle fallback，killTree 一直缺失，排查很久。用最小复现脚本 diag-min.cjs 分三步测（A立即退出OK/B慢但会退OK/C超时挂住）才定位到 timer 里 killTree() 不见了。两个改进：破坏脚本改成每条破坏后立刻还原（try/finally）；破坏验证失败时先怀疑自己用最小复现而不是继续猜。 ★新加一条测试：内存被硬性限制。原来只断言\"返回字符串不超上限\"测不出内存问题（最后的 truncate 会把输出截到上限，\"先缓全量\"也能通过）。新增：输出 4MB，断言 RSS 增长 < 32MB。 ★一个正面发现：输出截断有双层保险（collect 按 limit 丢弃 + 最后 truncate 再截），只破坏一层另一层顶上，所以破坏 ⑥ 改成同时打两层验证\"20KB/8KB\"契约。 设计决策：用 spawn 不用 exec（exec 会缓全量）；stdio 只开标准三句柄；退出码原样带出不改判（三路判定属上层）；taskkill /T /F 而非 child.kill（会留孙进程）；不用 Job Object 杀（§21.3 实测嵌套下失效）；截断按字节不按字符。 破坏验证 8 条全部抓到且还原干净。全量 1208/1207/0，六脚本全绿。",
+      "testsBefore": 1187,
+      "testsAfter": 1208,
+      "accept": "新增 21 条执行层测试全过；全量 1208/1207/0；六脚本全绿；破坏验证 8/8 抓到且还原干净",
+      "acceptExit": 0,
+      "approach": "用最小复现定位而不是猜；破坏验证逼出两个真 bug；兜底必须独立于被兜底的那段代码"
     }
   ],
   "blocked": [],
@@ -1540,7 +1554,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 2 步：执行层（spawn / stdio / 超时 / 截断），验收 13",
+  "next": "第二段第 3 步：权限五维判定（§5.2 七步），验收 4、6、7、14",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2092,6 +2106,12 @@
       "evidence": "实测 \\.\nul 在沙箱内可写；ACL 是目录级管不了设备。",
       "decision": "要在令牌层做（去掉设备访问权），不能靠 ACL。",
       "next": "实现 read-only 模式时必须处理，否则\"只允许 NUL\"这句不成立。"
+    },
+    {
+      "what": "破坏验证脚本曾被中断导致坏代码留在工作区",
+      "evidence": "脚本原设计是\"全部跑完统一还原\"，中途被杀就留下坏代码，导致后续在坏文件上打补丁。",
+      "decision": "已改成每条破坏后 try/finally 立刻还原。",
+      "next": "所有破坏验证脚本都要遵守这个模式。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
