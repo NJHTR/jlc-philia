@@ -470,6 +470,102 @@ try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
   }
 }
 
+// ⑬ ★★ 第 14 步：PID 树清理（验收 39/40/41）
+{
+  const { spawnSync: sp } = require('child_process');
+
+  function setupPT() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-pt-'));
+    const w = path.join(dir, 'ws');
+    const td = path.join(dir, 'temp');
+    fs.mkdirSync(w, { recursive: true });
+    fs.mkdirSync(td, { recursive: true });
+    const pol = path.join(dir, 'p.json');
+    fs.writeFileSync(pol, JSON.stringify(
+      { write_scope: 'workspace', workspace: w, temp_dir: td }, null, 2));
+    return { dir, w, pol };
+  }
+
+  function runPT(pol, argv) {
+    const r = sp(EXE, ['--policy', pol, '--', ...argv], {
+      encoding: 'utf8', timeout: 90000,
+    });
+    return { status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+  }
+
+  function alive(pid) {
+    const r = sp('tasklist', ['/FI', 'PID eq ' + pid, '/NH', '/FO', 'CSV'], {
+      encoding: 'utf8', timeout: 15000,
+    });
+    return (r.stdout || '').includes(String(pid));
+  }
+
+  // 验收 39：探测到外部 Job 并如实降级
+  {
+    const s = setupPT();
+    const r = runPT(s.pol, [nodeExe, '-e', 'console.log("OK")']);
+    check('★★ 验收 39：探测到外部 Job 并输出 job-degraded（不假装有保护）',
+      /job-degraded/.test(r.err),
+      'stderr=' + r.err.split('\n').filter((l) => l.includes('jlc-sandbox')).join(' | ').slice(0, 160));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // 验收 40：后台孙进程被清理
+  {
+    const s = setupPT();
+    const pidFile = path.join(s.w, 'gc.pid');
+    const code =
+      'const {spawn}=require("child_process"),fs=require("fs");' +
+      'const c=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{detached:true,stdio:"ignore"});' +
+      'fs.writeFileSync(' + JSON.stringify(pidFile) + ', String(c.pid));' +
+      'c.unref();' +
+      'console.log("SPAWNED");';
+
+    const r = runPT(s.pol, [nodeExe, '-e', code]);
+    let gcPid = null;
+    if (fs.existsSync(pidFile)) gcPid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+
+    if (gcPid !== null && !Number.isNaN(gcPid)) {
+      sp(nodeExe, ['-e', 'setTimeout(()=>{},300)'], { timeout: 5000 });
+      const stillAlive = alive(gcPid);
+      check('★★ 验收 40：后台孙进程在命令结束后被清理', !stillAlive,
+        '孙进程 ' + gcPid + ' 还活着 —— PID 树兜底失效');
+      if (stillAlive) sp('taskkill', ['/PID', String(gcPid), '/T', '/F'], { timeout: 15000 });
+    } else {
+      check('★★ 验收 40：后台孙进程在命令结束后被清理', false,
+        '没拿到孙进程 PID（spawn 可能失败）；stderr=' + r.err.slice(0, 120));
+    }
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // 验收 41：诊断带 jlc-sandbox: 前缀
+  {
+    const s = setupPT();
+    const r = runPT(s.pol, [nodeExe, '-e', 'console.log("OK")']);
+    check('★ 验收 41：诊断信息带 jlc-sandbox: 前缀',
+      r.err.split('\n').some((l) => l.startsWith('jlc-sandbox:')), '');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // 对照：普通命令不被杀坏
+  {
+    const s = setupPT();
+    const r = runPT(s.pol, [nodeExe, '-e', 'setTimeout(()=>console.log("DONE"),200)']);
+    check('★ PID 树清理：普通命令仍正常完成（没杀坏自己）',
+      r.status === 0 && r.out === 'DONE', 'exit=' + r.status + ' out=' + r.out.slice(0, 30));
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // 对照：npm 仍可用（清理没影响脚本解析）
+  {
+    const s = setupPT();
+    const r = runPT(s.pol, ['npm', '--version']);
+    check('★ PID 树清理：npm --version 仍可用', r.status === 0 && /^\d+\./.test(r.out),
+      'exit=' + r.status);
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+}
+
 console.log('\n================');
 console.log(failed === 0 ? '沙箱 S1 回归验收通过' : failed + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 121,
+  "iteration": 122,
   "currentTask": null,
   "completed": [
     "patch",
@@ -113,7 +113,8 @@
     "impl-step11-d1",
     "impl-step12-d2",
     "impl-step13-d3",
-    "fix-cmd-ps1-spawn"
+    "fix-cmd-ps1-spawn",
+    "impl-step14-pidtree"
   ],
   "history": [
     {
@@ -1701,6 +1702,19 @@
       "accept": "main.rs 编译通过；verify-sandbox2 31 条全过（含脚本解析六条）；六脚本全绿；全量 1406/1405/0；npm/npx 在沙箱内实测可跑（10.9.2）",
       "acceptExit": 0,
       "approach": "先实测根因（不是权限是 PE 加载器）；第一版不完整就用对比实测发现 PATHEXT 缺口；断言\"没有变宽松\"防止过度兜底"
+    },
+    {
+      "n": 122,
+      "task": "impl-step14-pidtree",
+      "title": "第二段第 14 步：PID 树清理（验收 39/40/41 全过）—— 第三个真实可观测修复",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：main.rs 1238→1421 行（is_in_external_job + snapshot_processes + descendants_of + kill_pid_tree + 接线）；Cargo.toml 加 Win32_System_Diagnostics_ToolHelp；docs 升 v1.10 新增 §28；探针 + 破坏验证；verify-sandbox2 加到 37 条（+6）。 ★实测三条验收全过：①验收39 job-degraded 输出（探测到外部 Job 并如实降级不假装有保护）②验收40 孙进程 63392 被杀（\"清理了 1 个残留进程\"）③验收41 jlc-sandbox: 前缀。对照：普通命令正常完成、npm --version 仍可用。这是第三个真实可观测修复（前两个是 D3 与脚本解析）。 ★三个实现细节：①用 Toolhelp32 而不是 jobapi2（不依赖 Job、不需要额外权限、能看到整棵树才能自底向上杀）②\"深的在前\"——先杀孙子再杀儿子，若先杀父，父可能在被杀瞬间重建子进程，新子进程不在快照里就漏了③在 spawn_with_token 里做而不是 run()，那里能拿到 pi.dwProcessId（实际被 spawn 的进程，不是我们自己的 PID）。 ★★破坏验证 4 条全抓到：⑱去掉 IsProcessInJob 探测抓到 2 条 ⑲去掉 PID 树兜底抓到 1 条（这两条是设计指定的）㉓在命令退出之前清理抓到 16 条（在 WaitForSingleObject 之前杀会打断几乎所有测试，证明\"清理时机\"被充分覆盖）㉔日志照打但不真杀抓到 1 条（验证\"日志存在 ≠ 清理生效\"）。 ★★三条我删掉的破坏——为什么不可观测：①只杀子孙不杀 root（root 是命令进程，WaitForSingleObject 已等到它退出，无可观测差别；真正的残留是不受 Wait 约束的孙进程）②杀顺序反了（测试里只有一个孙进程，没有\"父重建子\"场景）③不跳过自己（descendants_of(root) 不含 root，chain 里的 root 是命令进程而非沙箱自己，那条判断永远不成立，是防御性冗余）。为什么不伪造：伪造一条\"抓到\"的记录比删掉更糟，删掉+写清原因才诚实。但代码不删（将来调用方式变了它就有用）。 ★已知限制写进 §16：即使探测+兜底都做，仍不能保证杀掉所有逃逸进程（进程主动 breakaway、宿主 Job 覆盖、进程把子进程转到另一个 Job）。\"清理了 N 个\"不等于\"保证没有残留\"，报告里必须说清楚。 ★配额能力仍缺失（如实标注）：KILL_ON_JOB_CLOSE 实测无效但 ACTIVE_PROCESS/PROCESS_MEMORY 未测；当前没有实现任何配额（进程数/内存/CPU），记录在 §16 例外清单，不能因为 Job 不可靠就不做——要做就另找机制。 全量 1406/1405/0；verify-sandbox2 37 条全过；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1406,
+      "testsAfter": 1406,
+      "accept": "main.rs 编译通过；verify-sandbox2 37 条全过（含验收 39/40/41）；破坏验证 4/4 抓到且还原干净；六脚本全绿；全量 1406/1405/0",
+      "acceptExit": 0,
+      "approach": "不可观测的破坏要删掉并写清原因而非伪造；断言\"日志存在≠生效\""
     }
   ],
   "blocked": [],
@@ -1708,7 +1722,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 14 步：PID 树清理（§8.1，Job Object 实测失效后的替代）",
+  "next": "第二段第 15 步：私有临时目录的会话生命周期（§8.3）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2296,6 +2310,12 @@
       "evidence": "表格行数 31 但最大编号 32。",
       "decision": "不影响内容，断言按实际行数 31。",
       "next": "可把 32 改成 31 修编号。"
+    },
+    {
+      "what": "没有任何配额实现（进程数 / 内存 / CPU）",
+      "evidence": "KILL_ON_JOB_CLOSE 实测无效；ACTIVE_PROCESS / PROCESS_MEMORY 未测。当前 main.rs 里没有 CreateJobObject 配额设置。",
+      "decision": "记录在 §16 例外清单；不因 Job 不可靠就跳过。",
+      "next": "要做就另找机制（PID 树枚举 + 主动杀 / 定期采样）。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

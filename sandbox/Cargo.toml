@@ -27,6 +27,7 @@ windows = { version = "0.58", features = [
     "Win32_Security_Authorization",
     "Win32_System_Threading",
     "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
     # U7：网络过滤平台。只是**探测**能不能开引擎，不装规则。

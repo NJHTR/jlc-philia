@@ -130,6 +130,31 @@ fn run() -> Res<u8> {
         Err(e) => return Err(format!("工作区不存在 {:?}: {e}", policy.workspace)),
     };
 
+    /*
+     * ★ 第 14 步 ①：启动时探测是否在外部 Job 里。
+     *
+     * 〔为什么必须探测并如实报告〕§21.3 实测：宿主（Electron/IDE/终端）
+     * 通常已把整棵进程树放进一个 Job。Windows 嵌套 Job 的规则是
+     * "内层不拥有生命周期"，所以内层 Job 的 Terminate / KILL_ON_JOB_CLOSE
+     * **返回成功但杀不掉**。
+     *
+     * 〔为什么不能静默〕这是"看起来会成功"的失败。
+     * 假装有 Job 保护比明确说"已降级"更危险 ——
+     * 前者会让调用方以为后台进程会被清理。
+     */
+    let job_nested = is_in_external_job();
+    if job_nested {
+        /*
+         * 〔为什么用 stderr 而不是 stdout〕
+         * stdout 是命令的输出，混进诊断信息会污染结果；
+         * stderr 是"宿主/沙箱要说的话"，语义正确。
+         * 前缀 jlc-sandbox: 让上层能用行首匹配识别（§9.1）。
+         */
+        eprintln!(
+            "jlc-sandbox: job-degraded —— 本进程在外部 Job 内，Job 的进程清理保证不成立，改用 PID 树兜底"
+        );
+    }
+
     // ── 照 DSH sandbox-windows-acl 的四步 ──────────────
     //
     // ① 打开当前进程令牌（CreateRestrictedToken 的输入）
@@ -1139,6 +1164,143 @@ fn powershell_exe() -> String {
     "powershell.exe".to_string()
 }
 
+// ── ★ 第 14 步：PID 树清理（§8.1.4） ─────────────────────
+
+/// 探测本进程是否已在某个**外部** Job 里。
+///
+/// 〔为什么要探测〕§21.3 实测：宿主（Electron/IDE/终端）通常已把整棵
+/// 进程树放进一个 Job。Windows 嵌套 Job 的规则是"内层不拥有生命周期"。
+/// 所以内层 Job 的 Terminate / KILL_ON_JOB_CLOSE **返回成功但杀不掉**。
+///
+/// 〔为什么必须如实报告〕这是"看起来会成功"的失败 ——
+/// API 全返回成功，只有观察进程是否还活着才能发现。
+/// 假装有 Job 保护比明确说"已降级"更危险。
+fn is_in_external_job() -> bool {
+    unsafe {
+        let mut in_job = windows::Win32::Foundation::BOOL::default();
+        /*
+         * job 传 null 表示"当前进程是否在任意 job 里"。
+         * 注意：成功的进程通常总在某个 job 里（Windows 8+ 的
+         * 每个进程默认被放进一个 job），所以这个探测的语义是
+         * "有没有外层 job"，而不是"我们自己的 job"。
+         */
+        let ok = windows::Win32::System::JobObjects::IsProcessInJob(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+            None,
+            &mut in_job,
+        );
+        ok.is_ok() && in_job.as_bool()
+    }
+}
+
+/// 枚举系统里所有 (pid, ppid)。
+///
+/// 〔为什么用 Toolhelp32 而不是 jobapi2〕
+/// ① 不依赖 Job（Job 在嵌套场景下不可靠）
+/// ② 不需要额外权限
+/// ③ 能看到整棵树的父子关系，才能自底向上杀
+fn snapshot_processes() -> Vec<(u32, u32)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    unsafe {
+        let snap = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            Ok(h) => h,
+            Err(_) => return out,
+        };
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                out.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// 收集某个 PID 的**所有子孙** PID（不含自己），按"深的在前"排序。
+///
+/// 〔为什么深的在前〕先杀孙子再杀儿子：
+/// 若先杀父，父可能在被杀的瞬间重建子进程（某些守护进程会），
+/// 新子进程不在我们采集的快照里 —— 就漏了。
+///
+/// 〔为什么不递归只一遍〕用一个显式的待处理队列，避免踩爆栈；
+/// 同时用 visited 防环（理论上 PID 树无环，但快照可能不一致）。
+fn descendants_of(root: u32) -> Vec<u32> {
+    let procs = snapshot_processes();
+    let mut by_parent: std::collections::HashMap<u32, Vec<u32>> =
+        std::collections::HashMap::new();
+    for (pid, ppid) in procs {
+        by_parent.entry(ppid).or_default().push(pid);
+    }
+
+    let mut ordered: Vec<u32> = Vec::new();
+    let mut queue: Vec<u32> = vec![root];
+    let mut visited: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    while let Some(cur) = queue.pop() {
+        if !visited.insert(cur) {
+            continue;
+        }
+        if cur != root {
+            ordered.push(cur);
+        }
+        if let Some(children) = by_parent.get(&cur) {
+            for c in children {
+                queue.push(*c);
+            }
+        }
+    }
+    /*
+     * 反转：DFS 收集顺序是"浅→深"，反转后是"深→浅"。
+     * 这正好是我们要的杀顺序。
+     */
+    ordered.reverse();
+    ordered
+}
+
+/// 按 PID 树杀掉 root 的所有子孙 + root 自己。
+///
+/// 〔返回什么〕成功杀掉的 PID 数（诊断用）。
+///
+/// 〔为什么不直接 taskkill /T /F〕
+/// ① 沙箱里起子进程时不走 shell，路径上不一定有 taskkill
+/// ② 自己枚举 PID 才能**知道杀了哪些** —— taskkill 只给你一个退出码
+/// ③ 自底向上杀能减少"父重建子"的竞争窗口
+fn kill_pid_tree(root: u32) -> usize {
+    let targets = descendants_of(root);
+    let mut killed = 0usize;
+    for pid in targets.iter().copied().chain(std::iter::once(root)) {
+        if pid == std::process::id() {
+            continue;
+        }
+        unsafe {
+            /*
+             * PROCESS_TERMINATE = 0x0001。只要这一个权限就够了 ——
+             * 请求过多权限反而更容易被拒。
+             */
+            let h = windows::Win32::System::Threading::OpenProcess(
+                windows::Win32::System::Threading::PROCESS_TERMINATE,
+                false,
+                pid,
+            );
+            if let Ok(handle) = h {
+                if windows::Win32::System::Threading::TerminateProcess(handle, 1).is_ok() {
+                    killed += 1;
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    killed
+}
+
 unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
     unsafe {
         /*
@@ -1218,6 +1380,27 @@ unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut code: u32 = 0;
         GetExitCodeProcess(pi.hProcess, &mut code).map_err(|e| format!("GetExitCodeProcess: {e}"))?;
+
+        /*
+         * ★ 第 14 步 ②：按 PID 树清理残留进程。
+         *
+         * 〔为什么必须做〕agent 可能跑 `node server.js &` ——
+         * 命令"成功"返回，但 server.js 还在跑，继承了受限令牌却不再受管控。
+         *
+         * 〔为什么不用 Job〕§21.3 实测嵌套下无效。
+         *
+         * 〔为什么在 spawn_with_token 里做而不是在 run() 里〕
+         * 这里能拿到 pi.dwProcessId —— 那是**实际被 spawn 的进程**，
+         * 不是我们自己的 PID。放到 run() 里就拿不到了。
+         *
+         * 〔为什么先杀孙子再杀父〕见 descendants_of 的注释。
+         */
+        let command_pid = pi.dwProcessId;
+        let killed = kill_pid_tree(command_pid);
+        if killed > 0 {
+            eprintln!("jlc-sandbox: 清理了 {killed} 个残留进程（PID 树兜底）");
+        }
+
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
         Ok(code)

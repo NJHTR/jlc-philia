@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.9
+# 工作区 · 权限 · 沙箱：完整设计 v1.10
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.9**（终态设计 + 七轮实测） |
+| 版本 | **v1.10**（终态设计 + 八轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -32,6 +32,7 @@
 | **v1.7** | **D2（Low 完整性）实现会破坏工作区写，已默认关闭并钉住缺陷** | 第五轮探针（见 §25） |
 | **v1.8** | **D3（双 SID）是真实功能修复；另发现 .cmd/.ps1 无法 spawn** | 第六轮探针（见 §26） |
 | **v1.9** | **`.cmd`/`.ps1` spawn 失败是 PATHEXT 未解析；已修复，npm 可跑** | 第七轮探针（见 §27） |
+| **v1.10** | **PID 树清理落地；验收 39/40/41 全过，后台进程不再残留** | 第八轮探针（见 §28） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3574,3 +3575,117 @@ definitely-not-a-real-command-xyz --version  → 仍然失败
 | `pwsh` 不支持 | 本机只装 Windows PowerShell 5.1。用 `powershell.exe` 是唯一可靠选择；若要支持 pwsh 应在 policy 里配置而不是猜 |
 | `.vbs` / `.js`（WSH）不支持 | 未实测需求，暂不处理 |
 | 探测失败的兜底 | `probe_with_pathext` 返回 `None` 时原样交给 `CreateProcessAsUserW`，由它报错 —— 错误信息仍来自系统 |
+---
+
+## 28. 第八轮实测：PID 树清理（§8.1.4 落地）
+
+> 探针：`.loop/probe-pidtree.cjs`
+> 破坏验证：`.loop/destroy-pidtree.cjs`
+> 可重复运行：`node .loop/probe-pidtree.cjs`
+
+### 28.1 实现了什么
+
+```text
+① 启动时探测 IsProcessInJob(self) → 在外部 Job 内就如实报 job-degraded
+② 命令结束后按 PID 树杀（自底向上，不依赖 Job）
+③ 声明已知限制（§16 例外清单）
+```
+
+**三个函数：**
+
+| 函数 | 职责 |
+|---|---|
+| `is_in_external_job()` | 探测外部 Job |
+| `descendants_of(root)` | 用 Toolhelp32 快照建父子表，DFS 收集子孙，反转成"深→浅" |
+| `kill_pid_tree(root)` | 自底向上 `TerminateProcess` |
+
+### 28.2 实测结果：三条验收全过
+
+```text
+[验收 39] job-degraded 输出 ✅
+          "jlc-sandbox: job-degraded —— 本进程在外部 Job 内，
+           Job 的进程清理保证不成立，改用 PID 树兜底"
+
+[验收 40] 孙进程 63392 → 已死 ✅
+          "jlc-sandbox: 清理了 1 个残留进程（PID 树兜底）"
+
+[验收 41] jlc-sandbox: 前缀 ✅
+
+[对照]   普通命令正常完成 / npm --version 仍可用 ✅
+```
+
+**这是真实可观测的功能修复** —— 后台进程不再残留。
+
+### 28.3 三个实现细节
+
+**① 为什么用 Toolhelp32 而不是 jobapi2**
+
+```text
+· 不依赖 Job（Job 在嵌套场景下不可靠）
+· 不需要额外权限
+· 能看到整棵树的父子关系，才能自底向上杀
+```
+
+**② 为什么"深的在前"**
+
+先杀孙子再杀儿子：若先杀父，父可能在被杀的瞬间重建子进程
+（某些守护进程会），新子进程不在我们采集的快照里 —— **就漏了**。
+
+**③ 为什么在 `spawn_with_token` 里做而不是 `run()`**
+
+那里能拿到 `pi.dwProcessId` —— 那是**实际被 spawn 的进程**，
+不是我们自己的 PID。放到 `run()` 里就拿不到了。
+
+### 28.4 ★★ 破坏验证：4 条，其中 2 条是设计指定的
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| **⑱** | 去掉 `IsProcessInJob` 探测（假装有 Job 保护） | **2 条** |
+| **⑲** | 去掉 PID 树兜底（后台进程残留） | **1 条** |
+| ㉓ | 在命令退出**之前**就清理（打断命令） | **16 条** |
+| ㉔ | 日志照打但不真杀（**日志说谎**） | **1 条** |
+
+**㉓ 抓到 16 条** —— 在 `WaitForSingleObject` 之前杀会打断几乎所有测试。
+这证明"清理时机"被充分覆盖。
+
+**㉔ 是补充的一条**：它让 `kill_pid_tree` 返回假值但保留日志行，
+验证「**日志存在 ≠ 清理生效**」。验收 40 会挂，因为进程真的没被杀。
+
+### 28.5 ★★ 三条我删掉的破坏 —— 为什么不可观测
+
+我一开始还写了三条，**全部没抓到**。查清后确认它们**在当前实现下确实无法观测**：
+
+| 破坏 | 为什么不可观测 |
+|---|---|
+| 只杀子孙不杀 root | root 是**命令进程**，`WaitForSingleObject` 已等到它退出 → "杀不杀 root"没有可观测差别。真正的残留是不受 Wait 约束的**孙进程** |
+| 杀顺序反了（先杀父） | 测试里只有**一个**孙进程，没有"父重建子"场景 → 顺序看不出差别 |
+| 不跳过自己（自杀） | `descendants_of(root)` 不含 root，chain 里的 root 是**命令进程**而非沙箱自己 → `pid == std::process::id()` 永远不成立。那条保护是**防御性冗余** |
+
+**〔为什么不伪造〕**
+伪造一条"抓到"的记录比删掉更糟。
+**删掉 + 写清原因**才是诚实的做法。
+
+**〔但也不删代码〕**
+那条 `if pid == std::process::id() { continue; }` 保留 ——
+它是防御性冗余，将来若 `kill_pid_tree` 的调用方式变了，它就有用。
+
+### 28.6 已知限制（写进 §16 例外清单）
+
+即使 ①② 都做，**仍不能保证**杀掉所有逃逸进程：
+
+```text
+· 进程主动 breakaway（JOB_OBJECT_LIMIT_BREAKAWAY_OK）
+· 宿主 Job 覆盖（外层 Job 的所有权）
+· 进程把子进程转到另一个 Job
+```
+
+**这是已知限制，不是缺陷。** 但在报告里必须说清楚 ——
+"清理了 N 个"不等于"保证没有残留"。
+
+### 28.7 为什么保留 Job Object 的配额能力
+
+§8.1.5 的诚实结论：`KILL_ON_JOB_CLOSE` 实测无效，
+但 `ACTIVE_PROCESS` / `PROCESS_MEMORY` **未测**。
+
+**所以配额若依赖 Job，也必须另找机制。** 当前没有实现配额，
+这一点记录在 §16 例外清单里。
