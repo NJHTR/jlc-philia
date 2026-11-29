@@ -23,6 +23,7 @@ function cmdOf(code: string, env: Record<string, string>): ConfinedCommand {
     backend: 'none',
     enforcement: 'partial',
     pidTreeCleanup: 'pid-tree',
+    mode: 'workspace-write',
   };
 }
 

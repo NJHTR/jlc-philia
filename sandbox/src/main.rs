@@ -151,7 +151,7 @@ fn run() -> Res<u8> {
          * 前缀 jlc-sandbox: 让上层能用行首匹配识别（§9.1）。
          */
         eprintln!(
-            "jlc-sandbox: job-degraded —— 本进程在外部 Job 内，Job 的进程清理保证不成立，改用 PID 树兜底"
+            "jlc-sandbox-note: job-degraded —— 本进程在外部 Job 内，Job 的进程清理保证不成立，改用 PID 树兜底"
         );
     }
 
@@ -255,7 +255,7 @@ fn run() -> Res<u8> {
     let drop_temp = drop_list.split(',').any(|s| s.trim() == "temp");
     if drop_logon || drop_everyone || drop_ws || drop_temp {
         eprintln!(
-            "jlc-sandbox: 诊断模式 —— 剥离 SID: logon={} everyone={} ws={} temp={}",
+            "jlc-sandbox-note: 诊断模式 —— 剥离 SID: logon={} everyone={} ws={} temp={}",
             drop_logon, drop_everyone, drop_ws, drop_temp
         );
     }
@@ -850,7 +850,7 @@ unsafe fn maybe_apply_d2(token: HANDLE, workspace: &Path) -> Res<()> {
             .split(',')
             .any(|s| s.trim() == "d2");
         if skip {
-            eprintln!("jlc-sandbox: 诊断模式 —— 跳过 D2（Low 完整性）");
+            eprintln!("jlc-sandbox-note: 诊断模式 —— 跳过 D2（Low 完整性）");
             return Ok(());
         }
 
@@ -858,7 +858,7 @@ unsafe fn maybe_apply_d2(token: HANDLE, workspace: &Path) -> Res<()> {
             Ok(()) => {
                 lower_token_integrity(token)
                     .map_err(|e| format!("目录已标 Low 但令牌降级失败: {e}"))?;
-                eprintln!("jlc-sandbox: D2 已应用（工作区标 Low + 令牌降级）");
+                eprintln!("jlc-sandbox-note: D2 已应用（工作区标 Low + 令牌降级）");
                 Ok(())
             }
             Err(e) => {
@@ -867,7 +867,7 @@ unsafe fn maybe_apply_d2(token: HANDLE, workspace: &Path) -> Res<()> {
                  * 不是配置错误。降级到"不做 D2"是安全的（ACL 仍在挡）。
                  * 但要如实打出来，不能静默。
                  */
-                eprintln!("jlc-sandbox: D2 未应用（{e}）—— 仅 ACL 生效，这是可接受的降级");
+                eprintln!("jlc-sandbox-note: D2 未应用（{e}）—— 仅 ACL 生效，这是可接受的降级");
                 Ok(())
             }
         }
@@ -1398,7 +1398,7 @@ unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
         let command_pid = pi.dwProcessId;
         let killed = kill_pid_tree(command_pid);
         if killed > 0 {
-            eprintln!("jlc-sandbox: 清理了 {killed} 个残留进程（PID 树兜底）");
+            eprintln!("jlc-sandbox-note: 清理了 {killed} 个残留进程（PID 树兜底）");
         }
 
         let _ = CloseHandle(pi.hThread);

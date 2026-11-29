@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.13
+# 工作区 · 权限 · 沙箱：完整设计 v1.14
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.13**（终态设计 + 十一轮实测） |
+| 版本 | **v1.14**（终态设计 + 十二轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -36,6 +36,7 @@
 | **v1.11** | **私有临时目录会话生命周期落地；路径注入防护 + 三个环境变量** | 第九轮（见 §29） |
 | **v1.12** | **apply_patch 能绕开禁写规则（改 .git/config / .env）—— 已修复** | 第十轮探针（见 §30） |
 | **v1.13** | **凭证环境变量泄漏到沙箱内命令 —— 已修复；系统仍注入 12 个无害变量（约束）** | 第十一轮探针（见 §31） |
+| **v1.14** | **诊断前缀污染分类，每次成功都被判成沙箱失败 —— 已修复（拆两个前缀）** | 第十二轮探针（见 §32） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -4033,4 +4034,157 @@ sandbox-exec-env 测试   10/10
 全量测试                1,464 tests / 1,463 pass / 0 fail
 破坏验证                4/4 抓到且还原干净
 六脚本                  全绿
+```
+---
+
+## 32. 第十二轮实测：诊断前缀污染分类 —— **每一次成功都被判成沙箱失败**
+
+> 探针：`.loop/probe-class-gap.cjs`
+> 破坏验证：`.loop/destroy-exec-class.cjs`
+
+### 32.1 缺口一：`ExecResult` 没有分类字段
+
+```text
+[①] 命令退出码 7      → ExecResult 无 class
+[②] 写工作区外        → exitCode=1（不是 126！）
+[③] 沙箱自身失败      → exitCode=125，无 class
+```
+
+**特别是 `[②]`**：Node 的 `fs.writeFileSync` 抛 EPERM，进程退出码 1。
+**沙箱没有把「被拒」映射成 126** —— 上层无法区分
+「命令自己失败（1）」与「被沙箱拒绝（EPERM→1）」。
+
+**`exit-classify.ts`（第 6 步，25 条测试）就是为了解决这个，但没被调用。**
+
+### 32.2 ★★★ 缺口二：接上之后发现一个更严重的设计冲突
+
+**接上分类后，实测结果是：**
+
+```text
+命令失败(7) → class=sandbox-failed  basis=stderr-prefix
+成功(0)     → class=sandbox-failed  basis=stderr-prefix   ← 成功被误判！
+```
+
+**根因（`diag-stderr.cjs`）：**
+
+```text
+正常成功（exit=0）的 stderr 是：
+  "jlc-sandbox: job-degraded —— 本进程在外部 Job 内..."
+```
+
+**而 §9.1 规定：stderr 以 `jlc-sandbox:` 开头 → SANDBOX_UNAVAILABLE。**
+
+`job-degraded` 是第 14 步加的**诊断提示**（命令仍然正常跑了），
+但它用了**故障前缀** —— 于是**每一次成功都被判成沙箱失败**。
+
+### 32.3 为什么这是设计缺陷而不是实现 bug
+
+同一个通道、同一个前缀承载了两种语义完全不同的话：
+
+| 话 | 含义 | 处置 |
+|---|---|---|
+| "沙箱坏了，命令没跑" | 故障 | 告诉模型「重试命令没用」 |
+| "沙箱降级了，但命令正常跑了" | 提示 | 无需处置 |
+
+**混在一起，分类就失去意义。**
+
+### 32.4 修法：两个前缀
+
+```text
+jlc-sandbox:       故障        → sandbox-failed
+jlc-sandbox-note:  诊断/警告   → 不影响分类
+```
+
+**改动的诊断信息（6 处）：**
+
+```text
+· job-degraded
+· D2 已应用 / D2 未应用
+· 清理了 N 个残留进程
+· 诊断模式（剥离 SID / 跳过 D2）
+```
+
+**保留 `jlc-sandbox:` 的**：所有 `return Err` 路径（真正的故障）。
+
+**〔为什么不改成 stdout〕** stdout 是命令的输出，混进诊断会污染结果。
+**stderr 仍然是对的通道，只是前缀要区分。**
+
+### 32.5 修复后实测：7/7 全对
+
+```text
+✓ 成功(0)                    → succeeded        basis=exit-code
+✓ 命令失败(7)                → command-failed   basis=exit-code-other
+✓ 退出码 125                 → sandbox-failed   basis=exit-code
+✓ 退出码 126                 → denied           basis=exit-code
+✓ 不存在命令                 → sandbox-failed   basis=exit-code
+✓ 应用打印 Access denied     → command-failed   ← 验收 20
+✓ 应用打印行首 jlc-sandbox:  → sandbox-failed   basis=stderr-prefix
+```
+
+**成功时的 stderr：**
+
+```text
+jlc-sandbox-note: job-degraded —— ...
+```
+
+### 32.6 ★ `hasSandboxPrefix` 的两道保护
+
+```ts
+if (line.startsWith(SANDBOX_STDERR_NOTE_PREFIX)) continue;   // 第一道
+if (line.startsWith(SANDBOX_STDERR_PREFIX)) return true;     // 第二道
+```
+
+**严格说第一道是冗余的** —— `'jlc-sandbox-note:'` 与 `'jlc-sandbox:'`
+第 12 个字符不同（`-` vs `:`），`startsWith` 本来就不会误命中。
+
+**但保留它有两个理由**：
+1. 让意图可见（防止将来有人把故障前缀改成无冒号的 `'jlc-sandbox'`）
+2. 破坏验证时它是**第一道防线** —— 只打第二道抓不到（见 §32.8）
+
+### 32.7 破坏验证：4 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 不调用 `classify`（class 恒为 succeeded） | **10 条** |
+| ② | 故障前缀与 note 前缀混淆 | **6 条** |
+| ④ | `hint` 恒为空 | 3 条 |
+| ⑤ | `hint` 不带模式名 | 1 条 |
+
+### 32.8 ★ 破坏 ② 打了三次才成功 —— 又是「多层保护」
+
+| 版本 | 问题 |
+|---|---|
+| 1 | 破坏的是 `sandbox-exec.ts`，但那句判断在 **`exit-classify.ts`** → 锚点不匹配 |
+| 2 | 只改第二道（放宽前缀），**note 行已被第一道 `continue` 跳过** → 抓不到 |
+| 3 | **同时去掉 `continue` 并放宽前缀** → 抓到 6 条 |
+
+**这次顺带给破坏脚本加了两个能力：**
+- `src` 字段：支持跨文件破坏
+- `edits[]`：支持一次打穿多层保护
+
+### 32.9 ★ 一条删掉的破坏
+
+| 破坏 | 为什么不可观测 |
+|---|---|
+| 不传 `timedOut`/`aborted` 给 `classify` | `classify` 的实现里**根本没读这两个字段**（只看 `exitCode` 与 `stderr`）→ 传不传行为一样 |
+
+**按诚实原则删掉。**
+
+### 32.10 一条既有断言随行为修正
+
+`verify-sandbox2` 的验收 41 原来断言「诊断信息带 `jlc-sandbox:` 前缀」——
+**那正是本步修的 bug 的一半**。改成断言 `jlc-sandbox-note:`，
+并**加了一条反向前提**：
+
+```text
+★★ 诊断信息不用故障前缀（否则成功会被误判为 sandbox-failed）
+```
+
+### 32.11 验证
+
+```text
+sandbox-exec-class 测试   14/14
+全量测试                  1,478 tests / 1,477 pass / 0 fail
+破坏验证                  4/4 抓到且还原干净
+六脚本                    全绿（verify-sandbox2 现 39 条）
 ```

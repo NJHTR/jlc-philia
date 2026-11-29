@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 126,
+  "iteration": 127,
   "currentTask": null,
   "completed": [
     "patch",
@@ -118,7 +118,8 @@
     "impl-step15-session-temp",
     "impl-step16-tools-audit",
     "impl-step17-fence-wire",
-    "impl-step18-env-wire"
+    "impl-step18-env-wire",
+    "impl-step19-exec-class"
   ],
   "history": [
     {
@@ -1771,6 +1772,19 @@
       "accept": "新增 11 条测试（10 新建 + 1 既有改断言）全过；全量 1464/1463/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "在执行点做裁剪而非调用点；系统注入的变量是约束要断言真实行为；每个安全模块必须问\"它被谁调用\""
+    },
+    {
+      "n": 127,
+      "task": "impl-step19-exec-class",
+      "title": "第二段第 19 步：exit-classify 接进 ExecResult —— 发现诊断前缀污染分类，每次成功都被判成沙箱失败",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出：sandbox-exec.ts 加 class/basis/hint 三字段；sandbox-seam.ts 的 ConfinedCommand 加 mode；exit-classify.ts 加 SANDBOX_STDERR_NOTE_PREFIX；main.rs 改 6 处诊断前缀；14 条测试 + 破坏验证 4 条；docs 升 v1.14 新增 §32。 ★缺口一：ExecResult 没有分类。实测写工作区外时 Node 抛 EPERM → 进程退出码 1（不是 126），上层无法区分\"命令自己失败(1)\"与\"被沙箱拒绝(EPERM→1)\"——处置完全不同。exit-classify.ts（25 条测试）就是为了解决这个但没被调用。 ★★★缺口二（接上之后才发现的更严重设计冲突）：命令失败(7) 与 成功(0) 都被判成 class=sandbox-failed。根因是正常成功的 stderr 里有 \"jlc-sandbox: job-degraded...\"，而 §9.1 规定 jlc-sandbox: 开头→SANDBOX_UNAVAILABLE。job-degraded 是第14步加的诊断提示（命令仍然正常跑了），但它用了故障前缀，于是每一次成功都被判成沙箱失败。 ★为什么这是设计缺陷：同一个通道同一个前缀承载两种语义完全不同的话——\"沙箱坏了命令没跑\"（告诉模型重试没用）vs\"沙箱降级了但命令正常跑了\"（无需处置）。混在一起分类就失去意义。 ★★修法：两个前缀。jlc-sandbox:（故障→sandbox-failed）/ jlc-sandbox-note:（诊断警告→不影响分类）。改 6 处诊断：job-degraded / D2已应用 / D2未应用 / 清理了N个残留进程 / 诊断模式剥离SID / 诊断模式跳过D2。保留 jlc-sandbox: 给所有 return Err 路径。为什么不改成 stdout：stdout 是命令输出，混进诊断会污染结果。 ★修复后实测 7/7 全对（含验收20 应用打印 Access denied 仍判 command-failed）。 ★破坏验证 4/4：①不调用 classify 抓 10 条 ②故障前缀与 note 混淆抓 6 条 ④hint 恒为空抓 3 条 ⑤hint 不带模式名抓 1 条。 ★★破坏②打了三次才成功——又是多层保护：①破坏 sandbox-exec.ts 但判断在 exit-classify.ts →锚点不匹配 ②只改第二道判定，note 行已被第一道 continue 跳过→抓不到 ③同时去掉 continue + 放宽前缀→抓到6条。顺带给破坏脚本加了 src 字段（跨文件破坏）与 edits[]（一次打穿多层保护）。 ★一条删掉的破坏：不传 timedOut/aborted 给 classify——classify 根本没读这两个字段，传不传一样→不可观测。 ★一条既有断言随行为修正：verify-sandbox2 验收41 原来断言\"诊断带 jlc-sandbox: 前缀\"——那正是本步修的bug的一半。改成断言 jlc-sandbox-note: 并加了反向前提\"诊断信息不用故障前缀（否则成功会被误判）\"。教训：修正断言时顺手加反向前提能让同类bug不再复发。 ★★四次\"模块存在但不生效\"谱系：16 approval/violation(27测试)→审批审计完全没生效；17 file-fence(22)→apply_patch 能改 .git/config 与 .env；18 env-policy(27)→凭证明文泄漏；19 exit-classify(25)→成功被判成沙箱失败。四次都是\"写了模块+测试全绿但没接进真实路径\"。而且第19次接上之后又暴露了一个在模块内部测不出来的设计冲突——只有真接上才看得见。 全量 1478/1477/0；破坏验证 4/4 抓到且还原干净；六脚本全绿（verify-sandbox2 现 39 条）。",
+      "testsBefore": 1464,
+      "testsAfter": 1478,
+      "accept": "新增 14 条测试全过；全量 1478/1477/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；实测 7/7 分类正确",
+      "acceptExit": 0,
+      "approach": "接上模块才能看见设计冲突；多层保护要打穿全部；修正断言时加反向前提"
     }
   ],
   "blocked": [],
@@ -1778,7 +1792,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 19 步：exit-classify 接进 execConfined 的返回值（第四次\"模块存在但不生效\"）",
+  "next": "第二段第 20 步：sandbox-mode / 升权接进工具层 preExecute 闸门（第五次\"模块存在但不生效\"）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2378,6 +2392,12 @@
       "evidence": "inherit=none 后子进程仍看到 HOMEDRIVE/HOMEPATH/LOGONSERVER/PATH/SYSTEMDRIVE/SYSTEMROOT/TEMP/USERDOMAIN/USERNAME/USERPROFILE/WINDIR；exclude ^TEMP$ 无效。",
       "decision": "断言真实行为；这 12 个都不含凭证，凭证变量不是系统注入所以拦得住。",
       "next": "若将来需要严格控制这 12 个，需要建受限令牌时的 CreateEnvironmentBlock 控制，或改用 job/ACL 层隔离。"
+    },
+    {
+      "what": "应用若在行首打印 jlc-sandbox: 会被误判为沙箱失败",
+      "evidence": "测试\"应用打印行首 jlc-sandbox: → 判为 sandbox-failed\"断言了这个行为。",
+      "decision": "设计选择的代价：信任行首前缀，但能挡住\"输出中间出现\"的误判。",
+      "next": "若成为实际问题，可改用独立的 fd（如 fd 3）传故障信号而非 stderr。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

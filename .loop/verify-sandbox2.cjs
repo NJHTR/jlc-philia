@@ -538,12 +538,21 @@ try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
     fs.rmSync(s.dir, { recursive: true, force: true });
   }
 
-  // 验收 41：诊断带 jlc-sandbox: 前缀
+  // 验收 41：诊断带 jlc-sandbox-note: 前缀（第 19 步修正）
   {
     const s = setupPT();
     const r = runPT(s.pol, [nodeExe, '-e', 'console.log("OK")']);
-    check('★ 验收 41：诊断信息带 jlc-sandbox: 前缀',
-      r.err.split('\n').some((l) => l.startsWith('jlc-sandbox:')), '');
+    /*
+     * 〔第 19 步修正〕诊断信息现在是 jlc-sandbox-note: 前缀。
+     * 沿用故障前缀会让"每一次成功都被判成沙箱失败"（这是本步修的 bug）。
+     */
+    const lines = r.err.split('\n').filter((l) => l.trim() !== '');
+    check('★ 验收 41：诊断信息带 jlc-sandbox-note: 前缀',
+      lines.length > 0 && lines.every((l) => l.startsWith('jlc-sandbox-note:')),
+      'stderr 行：' + lines.join(' | ').slice(0, 160));
+    check('★★ 诊断信息不用故障前缀（否则成功会被误判为 sandbox-failed）',
+      !lines.some((l) => l.startsWith('jlc-sandbox:')),
+      '出现了故障前缀：' + lines.filter((l) => l.startsWith('jlc-sandbox:')).join(' | '));
     fs.rmSync(s.dir, { recursive: true, force: true });
   }
 

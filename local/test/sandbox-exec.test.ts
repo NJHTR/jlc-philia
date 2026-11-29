@@ -43,6 +43,7 @@ function cmd(code: string, over: Partial<ConfinedCommand> = {}): ConfinedCommand
     backend: 'none',
     enforcement: 'partial',
     pidTreeCleanup: 'pid-tree',
+    mode: 'workspace-write',
     ...over,
   };
 }
@@ -297,6 +298,7 @@ test('★ 命令不存在 → exitCode=null，不抛错', { timeout: TEST_TIMEOU
     backend: 'none',
     enforcement: 'partial',
     pidTreeCleanup: 'none',
+    mode: 'workspace-write',
   });
   assert.equal(r.exitCode, null);
 });
@@ -319,6 +321,7 @@ test('★★ 环境变量被裁剪（第 18 步后的正确行为）', { timeout
     backend: 'none',
     enforcement: 'partial',
     pidTreeCleanup: 'none',
+    mode: 'workspace-write',
   });
   assert.ok(!r.stdout.includes('JLC_TEST_VAR'), 'core 白名单外的变量应被排除');
   // 关键：不该泄漏调用方的敏感变量
@@ -339,6 +342,7 @@ test('★ 用 envPolicy.set 可以显式注入变量', { timeout: TEST_TIMEOUT }
       backend: 'none',
       enforcement: 'partial',
       pidTreeCleanup: 'none',
+    mode: 'workspace-write',
     },
     { envPolicy: { inherit: 'core', set: { JLC_SET_VAR: 'injected' }, exclude: [] } },
   );

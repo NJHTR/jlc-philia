@@ -56,7 +56,23 @@ export const EXIT_SANDBOX_FAILED = 125;
 export const EXIT_SANDBOX_DENIED = 126;
 
 /** 沙箱往 stderr 打错误时的前缀（`sandbox/src/main.rs` 实际使用）。 */
+/**
+ * 沙箱**故障**的前缀（→ `sandbox-failed`）。
+ *
+ * 〔只认故障，不认诊断〕实测发现的真 bug：第 14 步的 `job-degraded`
+ * 诊断也用了 `jlc-sandbox:` 前缀，于是**每一次成功都被判成沙箱失败**。
+ * 修法是分两个前缀：故障用这个，诊断用 `SANDBOX_STDERR_NOTE_PREFIX`。
+ */
 export const SANDBOX_STDERR_PREFIX = 'jlc-sandbox:';
+
+/**
+ * 沙箱**诊断/警告**的前缀（**不影响分类**）。
+ *
+ * 〔为什么单独一个前缀〕
+ * `job-degraded`、`D2 未应用`、`清理了 N 个残留进程` 都是**正常情况下的提示**，
+ * 命令仍然成功。若它们与故障共用前缀，分类就被污染。
+ */
+export const SANDBOX_STDERR_NOTE_PREFIX = 'jlc-sandbox-note:';
 
 // ── 判定结果 ────────────────────────────────────────
 
@@ -165,6 +181,14 @@ export function hasSandboxPrefix(stderr: string): boolean {
   if (stderr === '') return false;
   for (const rawLine of stderr.split('\n')) {
     const line = rawLine.replace(/\r$/, '');
+    /*
+     * 〔为什么先排除 note〕
+     * 'jlc-sandbox-note:' **以** 'jlc-sandbox' 开头但不以 'jlc-sandbox:' 开头
+     * ——（第 6 个字符是 - 不是 :）。所以 startsWith 本来就不会误命中。
+     * 这里显式写一句是为了让意图可见，避免将来有人把前缀改成
+     * 'jlc-sandbox'（无冒号）时静默出错。
+     */
+    if (line.startsWith(SANDBOX_STDERR_NOTE_PREFIX)) continue;
     if (line.startsWith(SANDBOX_STDERR_PREFIX)) return true;
   }
   return false;

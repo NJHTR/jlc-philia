@@ -42,6 +42,12 @@ import {
   buildEnv,
   type EnvPolicy,
 } from './env-policy.js';
+import {
+  classify,
+  recoveryHint,
+  type Classification,
+  type ExecClass,
+} from './exit-classify.js';
 
 import type { ConfinedCommand } from './sandbox-seam.js';
 
@@ -83,6 +89,26 @@ export interface ExecResult {
    * 但我们不在这里改输出 —— 只标记，让上层决定怎么呈现。
    */
   binaryOutput: boolean;
+
+  /**
+   * ★ 第 19 步：四分类（§9.1）。
+   *
+   * 〔为什么必须有这个字段〕
+   * 实测（probe-class-gap.cjs）：写工作区外时 Node 抛 EPERM → 退出码 1。
+   * 只给 exitCode=1 的话，上层无法区分「命令自己失败」与「被沙箱拒绝」。
+   * 前者该看输出，后者该升权 —— **处置完全不同**。
+   */
+  class: ExecClass;
+  /** 判定依据（进 trace，供人下钻）。 */
+  basis: Classification['basis'];
+  /**
+   * 给模型的恢复提示（§8.4）。
+   *
+   * 〔为什么在这里生成而不是让上层的工具层生成〕
+   * 它需要 mode 与分类两个事实 —— 这里两者都有。
+   * 若放到上层，上一层要再传一遍 mode，多一次出错机会。
+   */
+  hint: string;
 }
 
 export interface ExecOptions {
@@ -270,6 +296,20 @@ export function execConfined(
 
       const out = truncate(outBuf, maxOut);
       const err = truncate(errBuf, maxErr);
+
+      /*
+       * ★ 第 19 步：三路判定（§9.1）。
+       *
+       * 〔为什么用 err.text 而不是 errBuf〕
+       * 判定只看行首前缀，截断后的文本足够；
+       * 用完整 Buffer 反而会因为我们没转成字符串而多做一次转换。
+       *
+       * 〔为什么放在 resolve 之前〕
+       * 它决定 hint，而 hint 与 class 必须同源 —— 分开算会漂移。
+       */
+      const cls = classify({ exitCode, stderr: err.text, timedOut, aborted });
+      const hint = recoveryHint(cls.class, cmd.mode);
+
       resolve({
         exitCode,
         signal,
@@ -281,6 +321,9 @@ export function execConfined(
         aborted,
         durationMs: Date.now() - startedAt,
         binaryOutput: looksBinary(outBuf) || looksBinary(errBuf),
+        class: cls.class,
+        basis: cls.basis,
+        hint,
       });
     };
 
