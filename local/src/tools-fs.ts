@@ -26,7 +26,7 @@ import {
  * **这是权限的执行点**（范式 §2.2："权限范围：工具是权限的执行点，不是提示词"）。
  * 三重检查：① 必须有工作区授权 ② 不能是绝对路径 ③ 解析后必须在工作区内。
  */
-function resolveInWorkspace(ctx: ToolRunContext, requested: string): string {
+export function resolveInWorkspace(ctx: ToolRunContext, requested: string): string {
   if (ctx.workspaceRoot === null) {
     throw new ToolError('forbidden', '这个 agent 没有工作区授权');
   }

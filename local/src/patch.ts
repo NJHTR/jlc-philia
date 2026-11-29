@@ -28,7 +28,20 @@ export interface PatchHunk {
 
 export interface PatchFile {
   path: string;
+  /**
+   * 这一段在做什么。
+   *
+   * `update` —— 修改已有文件（带 hunks）
+   * `add`    —— 新建文件（内容在 `content`，hunks 为空）
+   *
+   * 〔为什么现在要加这个字段〕范式 §2.2 说「新建文件用 apply_patch 的
+   * "add file" 形式 —— 仍然是补丁，仍然可回滚」。第 98 轮之前解析器
+   * **只支持 `*** Update File:`**，根本没法新建文件。
+   */
+  kind: 'update' | 'add';
   hunks: PatchHunk[];
+  /** 仅 `kind === 'add'` 时有值：新文件的完整内容。 */
+  content?: string;
 }
 
 export interface ParsedPatch {
@@ -38,6 +51,7 @@ export interface ParsedPatch {
 const BEGIN = '*** Begin Patch';
 const END = '*** End Patch';
 const UPDATE = '*** Update File:';
+const ADD = '*** Add File:';
 
 /** 解析失败一律抛 Error，message 必须含下列关键字之一，便于调用方分类。 */
 export function parsePatch(text: string): ParsedPatch {
@@ -59,31 +73,99 @@ export function parsePatch(text: string): ParsedPatch {
   const files: PatchFile[] = [];
   let current: PatchFile | null = null;
   let hunk: PatchHunk | null = null;
+  /**
+   * 正在收集的新建文件内容行。
+   *
+   * 〔为什么用 `null` 而不是空数组当"未激活"〕因为空文件是合法的
+   * （`*** Add File: x` 后面什么都不写），用 `null` 才能区分
+   * "没在收集" 与 "在收集但还没内容"。
+   */
+  let addContent: string[] | null = null;
 
   for (let i = start + 1; i < end; i += 1) {
     const line = raw[i] ?? '';
     const lineNo = i + 1;
 
     if (line.startsWith(UPDATE)) {
+      /*
+       * ★ 必须先 flush 上一个文件的 hunk。
+       *
+       * 〔这是一个真实的 bug〕第 98 轮之前这里直接 `hunk = null`，
+       * 于是**多文件补丁里除了最后一个文件，前面的 hunk 全丢了**。
+       *
+       * 后果特别隐蔽：
+       *   · `parsePatch` 不报错
+       *   · `applyHunks` 对 hunks=[] 返回**原内容不变**（合法结果）
+       *   · 于是"改动看着成功、文件其实没变"
+       *
+       * 我是查"多文件补丁为什么没有半应用"时发现的 ——
+       * 表面上原子性成立，实际是**第一个文件压根没被改**。
+       */
+      if (current !== null) flush(hunk, current, lineNo);
       const path = line.slice(UPDATE.length).trim();
       if (path === '') throw new Error(`${UPDATE} 后面必须有路径（第 ${lineNo} 行）`);
-      current = { path, hunks: [] };
+      current = { path, kind: 'update', hunks: [] };
       files.push(current);
       hunk = null;
+      addContent = null;
+      continue;
+    }
+
+    /*
+     * 新建文件（范式 §2.2：「新建文件用 apply_patch 的 "add file" 形式」）。
+     *
+     * 〔新增的内容行不带前缀〕这与 update 段不同：
+     * update 的每行要标 ` `/`-`/`+`，而 add 段的每一行**就是文件内容本身**。
+     * 所以这里单独走一条收集路径，不复用 hunk。
+     */
+    if (line.startsWith(ADD)) {
+      // 同样要先 flush：Add 段也可能出现在 Update 段之后
+      if (current !== null) flush(hunk, current, lineNo);
+      const path = line.slice(ADD.length).trim();
+      if (path === '') throw new Error(`${ADD} 后面必须有路径（第 ${lineNo} 行）`);
+      current = { path, kind: 'add', hunks: [], content: '' };
+      files.push(current);
+      hunk = null;
+      addContent = [];
       continue;
     }
 
     if (line.startsWith('@@')) {
-      if (current === null) throw new Error(`@@ 出现在 ${UPDATE} 之前（第 ${lineNo} 行）`);
+      if (current === null) throw new Error(`@@ 出现在文件段之前（第 ${lineNo} 行）`);
+      if (current.kind === 'add') throw new Error(`新建文件段里不能有 @@（第 ${lineNo} 行）`);
       flush(hunk, current, lineNo);
       hunk = { anchor: parseAnchor(line, lineNo), lines: [], startLine: lineNo };
+      continue;
+    }
+
+    /*
+     * 新建文件段。
+     *
+     * 〔★ 关于 `+` 前缀〕codex / easyCode 的 `apply_patch` 里，
+     * Add File 段的每一行**是带 `+` 前缀的**（与 update 段的 "+" 语义一致），
+     * 例：
+     *
+     *     *** Add File: docs/x.md
+     *     +# 标题
+     *     +正文
+     *
+     * 所以这里要**去掉前缀**，否则写出来的文件会多一层 `+`。
+     *
+     * 第一版我直接 `push(line)` 保留了 `+` —— 测试发现时还以为是
+     * "带前缀应该被拒绝"，其实**格式本来就要求带前缀**。
+     * 兼容起见：没有 `+` 前缀的行也接受（当内容原样用），
+     * 这样手写补丁时不带前缀也能work。
+     */
+    if (addContent !== null) {
+      addContent.push(line.startsWith('+') ? line.slice(1) : line);
       continue;
     }
 
     // 内容行：空格 / - / +
     const op = line[0];
     if (op === ' ' || op === '-' || op === '+') {
-      if (current === null) throw new Error(`内容行出现在 ${UPDATE} 之前（第 ${lineNo} 行）`);
+      if (current === null) throw new Error(`内容行出现在文件段之前（第 ${lineNo} 行）`);
+      if (current.kind === 'add') throw new Error(`新建文件段里的行不该带前缀（第 ${lineNo} 行）`);
       if (hunk === null) {
         // 没有 @@ 时，第一个内容行隐式开启 anchor=null 的 hunk
         hunk = { anchor: null, lines: [], startLine: lineNo };
@@ -94,7 +176,7 @@ export function parsePatch(text: string): ParsedPatch {
 
     // 空行视为上下文行（很多编辑器会吃掉行尾空格）
     if (line === '') {
-      if (current === null) throw new Error(`空行出现在 ${UPDATE} 之前（第 ${lineNo} 行）`);
+      if (current === null) throw new Error(`空行出现在文件段之前（第 ${lineNo} 行）`);
       if (hunk === null) hunk = { anchor: null, lines: [], startLine: lineNo };
       hunk.lines.push({ op: ' ', text: '' });
       continue;
@@ -104,7 +186,17 @@ export function parsePatch(text: string): ParsedPatch {
   }
 
   if (hunk !== null && current !== null) flush(hunk, current, end + 1);
-  if (files.length === 0) throw new Error(`补丁里没有任何 ${UPDATE} 段`);
+
+  // 收尾：把 add 段收集到的行写回 content
+  if (addContent !== null && current !== null && current.kind === 'add') {
+    // 末尾空行来自补丁格式的填充，去掉一个
+    if (addContent.length > 0 && addContent[addContent.length - 1] === '') addContent.pop();
+    current.content = addContent.length === 0 ? '' : addContent.join('\n') + '\n';
+  }
+
+  if (files.length === 0) {
+    throw new Error(`补丁里没有任何 ${UPDATE} 或 ${ADD} 段`);
+  }
 
   return { files };
 }

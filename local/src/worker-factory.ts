@@ -15,6 +15,7 @@ import { AgentWorker, type WorkerPersona } from './worker.js';
 import { ToolRegistry } from './tools.js';
 import { readonlyTools } from './tools-fs.js';
 import { taskboardTools } from './tools-taskboard.js';
+import { workspaceWriteTools } from './tools-write.js';
 import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type WorkspaceResolution } from './agent-workspace.js';
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
@@ -53,9 +54,24 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
   const workspaces: WorkspaceResolution = await resolveAgentWorkspaces(root, agentConfig);
   const workspaceRoot = pickWorkspaceRoot(workspaces);
 
-  // 工具表：只读三个。按 agent 的 config.tools 过滤（空 = 全部可用）。
+  /*
+   * 工具表：只读三个 + 任务板；**写工具按 writeScope 条件挂载**。
+   *
+   * 〔为什么要条件挂载而不是一直挂 + 运行时判断〕
+   * 文档 §7.2 说「`write_scope: none` 时**没有可写的操作，审批就没有触发点**」。
+   * 把工具藏起来比"挂上去再拒绝"更清楚：模型看不到 apply_patch，
+   * 就不会试图用它，也不会浪费一轮去撞 forbidden。
+   *
+   * 〔默认 writeScope 是 'none'〕所以行为与第 98 轮完全一致，
+   * 只有显式把 config 改成 'workspace' 才会多出这个工具。
+   */
   const tools = new ToolRegistry();
-  for (const tool of [...readonlyTools(), ...taskboardTools()]) {
+  const builtins = [
+    ...readonlyTools(),
+    ...taskboardTools(),
+    ...(agentConfig.writeScope === 'workspace' ? workspaceWriteTools() : []),
+  ];
+  for (const tool of builtins) {
     tools.register(tool as unknown as Parameters<ToolRegistry['register']>[0]);
   }
   if (agentConfig.tools.length > 0) {

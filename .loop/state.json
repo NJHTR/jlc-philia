@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 98,
+  "iteration": 99,
   "currentTask": null,
   "completed": [
     "patch",
@@ -90,7 +90,8 @@
     "image-policy-r6",
     "stream-cache-r7",
     "virtual-scroll-r8",
-    "unread-burst-p0p1"
+    "unread-burst-p0p1",
+    "write-apply-patch"
   ],
   "history": [
     {
@@ -1379,6 +1380,19 @@
       "accept": "unread-burst 18/18 + 全量 1127/1126 + vue-tsc 0 + vite build 1.39s + 产物含 unread-pill/unread-count/unread-arrow + 破坏验证 9 条命中",
       "acceptExit": 0,
       "approach": "按 burst 计数用已见键集合；提示条悬浮不推内容；三条路径同一时刻判断 atBottom"
+    },
+    {
+      "n": 99,
+      "task": "write-apply-patch",
+      "title": "A：写能力 apply_patch —— 并发现两个互相掩护的 bug",
+      "outcome": "PASS",
+      "strategy": "FIRST",
+      "note": "用户要 A（写能力）。★先读文档：范式 §2.2「写路径只有一条：补丁」明确 Agent 不该用 write_file(path,content)，唯一写工具是 apply_patch(path,hunks)，因为审计/回滚/并发都依赖 diff；协作 §7.2 给 write_scope(none/workspace，上限没有fs) × approval(auto/ask/never)。基础设施已就绪（patch.ts 三层、preExecute 闸门、fail-closed），缺的是工具本体与范围落地。★★发现两个互相掩护的 bug：①parsePatch 遇到新文件段时不 flush 上一个 hunk → 多文件补丁里除最后一个文件外 hunks 全丢，而 applyHunks(content,[]) 合法返回\"原内容不变\"，于是改动看着成功文件其实没变、静默失效不报错 ②apply_patch 边算边写 → 半应用。★bug① 掩盖了 bug②：前面文件 hunks 空 → 返回原内容 → 写回去等于没改 → 看起来原子。我查\"多文件为什么没有半应用\"时才发现①，当时以为原子性成立其实是第一个文件压根没被改。★破坏验证完整证明掩护关系：只破坏①→3条挂；只破坏②→2条挂（正是原子性两条）；两个都破坏→只挂3条（①又掩盖②）。这个不对称就是证据。★修法：①每个文件段开始时 flush；②改成两阶段（先算后写），并注明\"写盘本身不是原子的，第2个文件IO失败时第1个已写，但那属于磁盘坏了级别，不值得两阶段提交\"。★也加 Add File 支持：第一版我断言\"Add段带+前缀→invalid\"是错的，codex/easyCode 的格式本来就带+前缀，正确行为是去掉前缀；如果按第一版断言去修会把正确格式判成错误。★挂载：worker-factory 按 writeScope===\"workspace\" 条件挂载（默认none→模型看不到工具，行为与上轮一致）；AgentConfig 加 writeScope，老配置默认收紧成none（新安全字段默认取最严值原则），非法值如fs也收紧，4条测试钉住。",
+      "testsBefore": 1127,
+      "testsAfter": 1159,
+      "accept": "tools-write 23/23 + patch-regression 7/7 + write-scope-default 4/4 + 全量 1159/1158 + vue-tsc 0 + 实测四种场景（正常多文件全改、三种失败全原样）+ 破坏验证 3 种组合证明掩护关系",
+      "acceptExit": 0,
+      "approach": "补丁是唯一写路径；两阶段保证原子性；默认 writeScope=none；两个 bug 互相掩护的事实用破坏验证量化证明"
     }
   ],
   "blocked": [],
@@ -1386,7 +1400,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "P2 长回复锚头（或先实机验证 P0/P1 效果）",
+  "next": "B：create_task（agent 自己建任务），或补 apply_patch 的审批链",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -1836,6 +1850,30 @@
       "evidence": "跳到最新后没有\"回到刚才位置\"的入口。",
       "decision": "优先级最低。",
       "next": "若用户频繁需要回看再考虑。"
+    },
+    {
+      "what": "apply_patch 的审批未接（preExecute 没有 ask 分支）",
+      "evidence": "工具声明 requireApproval: true，但 worker 里没有为写工具配 preExecute，会走 fail-closed → forbidden。",
+      "decision": "不会误放行（安全），但把 writeScope 改成 workspace 后仍用不了。",
+      "next": "下一步接审批链：preExecute 里对 write 类工具返回 ask，并接上审批 UI/CLI 通道。"
+    },
+    {
+      "what": "Delete File 未支持",
+      "evidence": "文档提到删除文件但本轮只做 Add/Update。",
+      "decision": "删除不可逆（内容没备份），需要单独的确认机制。",
+      "next": "若要做，必须配\"删除前先备份内容\"或强制审批。"
+    },
+    {
+      "what": "没有反向补丁机制",
+      "evidence": "sideEffect 声明 reversible，但没有生成反补丁的函数。",
+      "decision": "声明与实际能力不一致 —— 这是下一轮必须补齐或改声明的。",
+      "next": "生成反向补丁，或把 sideEffect 改成需要确认的档位。"
+    },
+    {
+      "what": "三个权限预设名（READ_ONLY/WRITE_ASK/WRITE_AUTO）未落地",
+      "evidence": "只加了 writeScope 单字段，没有预设名入口。",
+      "decision": "文档说预设名是\"给人用的入口\"，三个旋钮是\"给系统用的表达\"。",
+      "next": "需要时说加。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

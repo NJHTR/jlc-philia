@@ -53,6 +53,17 @@ export interface AgentConfig {
   tools: string[];
   /** 它被授权的工作区别名（不是路径）。空表示不能读文件。 */
   workspaces: string[];
+  /**
+   * 写范围（`docs/agent-collaboration-design.md §7.2`）。
+   *
+   * `none`      —— 不能写（**默认**）
+   * `workspace` —— 只能写工作区内（**上限，没有 `fs`**）
+   *
+   * 〔为什么默认 none〕文档 §7.2 的预设表里 `WRITE_ASK` 才是"默认"，
+   * 但那是对**信任 agent** 的默认。对已有部署，把权限收紧比放宽安全 ——
+   * 改成 workspace 要显式写进 config。
+   */
+  writeScope: 'none' | 'workspace';
 }
 
 export const DEFAULT_AGENT_CONFIG: Omit<AgentConfig, 'agentId'> = {
@@ -72,6 +83,7 @@ export const DEFAULT_AGENT_CONFIG: Omit<AgentConfig, 'agentId'> = {
   heartbeatMs: 0,
   tools: [],
   workspaces: [],
+  writeScope: 'none',
 };
 
 /** agent 私有区的路径。 */
@@ -115,6 +127,13 @@ export async function loadAgentConfig(root: string, agentId: string): Promise<Ag
     heartbeatMs: parsed.heartbeatMs ?? DEFAULT_AGENT_CONFIG.heartbeatMs,
     tools: parsed.tools ?? [],
     workspaces: parsed.workspaces ?? [],
+    /*
+     * 〔为什么用 `?? 'none'` 而不是 `?? DEFAULT_AGENT_CONFIG.writeScope`〕
+     * 老配置文件里没有这个字段。默认必须收到最紧的 'none' ——
+     * 否则升级后已有 agent 会**凭空获得写权限**。
+     * 这是"新增安全字段默认取最严值"的原则。
+     */
+    writeScope: parsed.writeScope === 'workspace' ? 'workspace' : 'none',
   };
 }
 
