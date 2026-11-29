@@ -278,6 +278,114 @@ try { fs.unlinkSync(OUTSIDE); } catch { /* ignore */ }
   }
 }
 
+// ⑪ ★★ D3：双 SID（workspace + temp）—— 真实功能修复
+{
+  const { spawnSync: sp } = require('child_process');
+
+  function setupD3() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-d3-'));
+    const w = path.join(dir, 'ws');
+    const td = path.join(dir, 'temp');
+    fs.mkdirSync(w, { recursive: true });
+    fs.mkdirSync(td, { recursive: true });
+    const polNoTemp = path.join(dir, 'p1.json');
+    fs.writeFileSync(polNoTemp, JSON.stringify({ write_scope: 'workspace', workspace: w }, null, 2));
+    const polTemp = path.join(dir, 'p2.json');
+    fs.writeFileSync(polTemp, JSON.stringify(
+      { write_scope: 'workspace', workspace: w, temp_dir: td }, null, 2));
+    return { dir, w, td, polNoTemp, polTemp };
+  }
+
+  const writeCode = (target) =>
+    `const fs=require('fs');` +
+    `try { fs.writeFileSync(${JSON.stringify(target)}, 'x'); console.log('WROTE'); }` +
+    `catch (e) { console.log('DENIED:' + e.code); }`;
+
+  // ① 不传 temp_dir：temp 写不了（原行为）
+  {
+    const s = setupD3();
+    const target = path.join(s.td, 'a.txt');
+    sp(EXE, ['--policy', s.polNoTemp, '--', nodeExe, '-e', writeCode(target)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D3：不传 temp_dir 时临时目录不可写（原行为）', !fs.existsSync(target), '');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ② ★★ 传 temp_dir：temp 能写（D3 的核心收益）
+  {
+    const s = setupD3();
+    const target = path.join(s.td, 'b.txt');
+    sp(EXE, ['--policy', s.polTemp, '--', nodeExe, '-e', writeCode(target)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★★ D3：传 temp_dir 后临时目录可写（功能修复）', fs.existsSync(target),
+      '临时目录仍写不了 —— D3 没生效');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ③ 剥离 temp SID → 又写不了（证明 SID 必需，不只是"多授了个目录"）
+  {
+    const s = setupD3();
+    const target = path.join(s.td, 'c.txt');
+    sp(EXE, ['--policy', s.polTemp, '--', nodeExe, '-e', writeCode(target)], {
+      encoding: 'utf8', timeout: 30000,
+      env: { ...process.env, JLC_SB_DROP: 'temp' },
+    });
+    check('★★ D3：剥离 temp SID 后临时目录不可写（SID 必需）', !fs.existsSync(target),
+      '剥离 SID 仍能写 —— 说明授权来自别处，D3 的 SID 不是必需');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ④ 工作区仍能写（D3 没破坏工作区）
+  {
+    const s = setupD3();
+    const target = path.join(s.w, 'd.txt');
+    sp(EXE, ['--policy', s.polTemp, '--', nodeExe, '-e', writeCode(target)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D3：传 temp_dir 后工作区仍可写', fs.existsSync(target), '');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ⑤ 工作区外仍不可写（D3 没放宽别处）
+  {
+    const s = setupD3();
+    const target = path.join(s.dir, 'outside.txt');
+    sp(EXE, ['--policy', s.polTemp, '--', nodeExe, '-e', writeCode(target)],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D3：传 temp_dir 后工作区外仍不可写（没放宽别处）', !fs.existsSync(target), '');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+
+  // ⑥ temp_dir == workspace 被拒（防权限发散：同一目录拿到两个 SID）
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-d3c-'));
+    const w = path.join(dir, 'ws');
+    fs.mkdirSync(w, { recursive: true });
+    const pol = path.join(dir, 'p.json');
+    fs.writeFileSync(pol, JSON.stringify(
+      { write_scope: 'workspace', workspace: w, temp_dir: w }, null, 2));
+    const r = sp(EXE, ['--policy', pol, '--', nodeExe, '-e', '1'],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★★ D3：temp_dir == workspace 被拒（125）', r.status === 125,
+      'exit=' + r.status + ' err=' + (r.stderr || '').split('\n')[0].slice(0, 80));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ⑦ temp_dir 不存在被拒（fail-closed，不静默跳过）
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-d3d-'));
+    const w = path.join(dir, 'ws');
+    fs.mkdirSync(w, { recursive: true });
+    const pol = path.join(dir, 'p.json');
+    fs.writeFileSync(pol, JSON.stringify(
+      { write_scope: 'workspace', workspace: w, temp_dir: path.join(dir, 'nope') }, null, 2));
+    const r = sp(EXE, ['--policy', pol, '--', nodeExe, '-e', '1'],
+      { encoding: 'utf8', timeout: 30000 });
+    check('★ D3：temp_dir 不存在被拒（125）', r.status === 125,
+      'exit=' + r.status);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 console.log('\n================');
 console.log(failed === 0 ? '沙箱 S1 回归验收通过' : failed + ' 条未通过');
 process.exit(failed === 0 ? 0 : 1);

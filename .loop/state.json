@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 119,
+  "iteration": 120,
   "currentTask": null,
   "completed": [
     "patch",
@@ -111,7 +111,8 @@
     "impl-step9-approval",
     "impl-step10-violation",
     "impl-step11-d1",
-    "impl-step12-d2"
+    "impl-step12-d2",
+    "impl-step13-d3"
   ],
   "history": [
     {
@@ -1673,6 +1674,19 @@
       "accept": "main.rs 编译通过；verify-sandbox2 18 条全过（含 D2 四条）；六脚本全绿；全量 1406/1404/0 两次；D2 实测为\"实现存在但破坏功能，已默认关闭\"",
       "acceptExit": 0,
       "approach": "实现后先实测是否真的可用；发现破坏功能就默认关闭并断言缺陷；indexOf 结束位置必须检查 -1"
+    },
+    {
+      "n": 120,
+      "task": "impl-step13-d3",
+      "title": "第二段第 13 步：Windows D3（双 SID workspace+temp）—— 真实功能修复；另发现 .cmd/.ps1 无法 spawn",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：main.rs 920→1037 行（Policy.temp_dir + temp_write_sid + restricting 条目 + 授权 + 两项 fail-closed 检查）；docs 升 v1.8 新增 §26；两个探针；verify-sandbox2 加到 25 条（+7 条 D3）。 ★★性质与前两步不同：D1/D2 是纵深防御（实测不改变行为），D3 是真实功能修复——实现前就能观测到缺失（probe-d3-pre：沙箱内写 os.tmpdir() EPERM，无沙箱 OK）。 ★★实测七条全对：①不传 temp_dir→EPERM ②传 temp_dir→WROTE（D3 生效）③剥离 temp SID→EPERM（SID 必需，证明收益来自 restricting 列表而非顺手 GRANT）④工作区仍能写 ⑤工作区外仍不能写 ⑥temp_dir==workspace→125 ⑦temp_dir 不存在→125。 ★★沉默的坑：第一次实现后仍 EPERM，但编译通过、ACE 确实写进 DACL、诊断钩子正常。根因是 let entries = entries_vec; 在 push temp_sid 之前——entries 是 Vec 赋值即移动，后面的 push 推到已不在令牌里的向量上，完全不影响 CreateRestrictedToken。教训：顺序错了不会报错只会静默失效；一个\"编译通过+ACE写成功+诊断正常\"的实现仍可能什么都没做。怎么发现：ACE 已写入但仍 EPERM → 问题在令牌侧不在目录侧 → 查 entries_vec 构造顺序。 ★第二个坑：Path 的 == 是词法比较。workspace 是 canonicalize 过的、temp_dir 是原字符串，指向同一目录但字符串不同→不等→检查漏过。改法：temp_dir 也 canonicalize 再比，且 SID 用 canonical 路径派生（否则同一目录不同写法会拿到两个不同 SID）。 ★五条设计取舍各有理由：①temp_dir 由 policy 给不由沙箱建（生命周期属会话，沙箱短命建的没人清理）②不在 temp 上施加 D1 的 world DENY（临时目录用完就删，允许删子项是刚需，npm 会删）③temp_dir 不存在是硬错误（声明了却没建=编排错误，静默跳过比启动报错更难查）④拒绝 temp_dir==workspace（两 SID 相同→权限发散）⑤如实标注\"还不是每会话随机临时目录\"（DSH 要求随机私有目录，当前单会话由调用方给）。 ★★新发现的待修项（与 D3 无关，必须分开说）：npm --version 与 tsc --version 在沙箱内返回 125，CreateProcessAsUserW 失败错误码 2147942402（ERROR_BAD_EXE_FORMAT），因为 .cmd/.ps1 垫片需要 cmd.exe 解释器；git --version 正常（PE）。这不是 D3 的问题——如果混进 D3 的成果里会给人\"D3 修好了 npm\"的错觉。优先级高于任何纵深防御。 ★断言反转注意与 D2 的区别：D2 是\"已实现但默认关闭\"，D3 是\"已实现且默认生效\"——因为 D3 是功能修复不需要默认关闭那道保险。 全量 1406/1405/0；verify-sandbox2 25 条全过；六脚本全绿。",
+      "testsBefore": 1406,
+      "testsAfter": 1406,
+      "accept": "main.rs 编译通过；verify-sandbox2 25 条全过（含 D3 七条）；六脚本全绿；全量 1406/1405/0；D3 实测为真实功能修复（不传 temp_dir 不可写、传了可写、剥离 SID 又不可写）",
+      "acceptExit": 0,
+      "approach": "先探针证明是真实需求再实现；ACE 写成功但仍失败时查令牌侧；Path == 是词法比较要 canonicalize"
     }
   ],
   "blocked": [],
@@ -1680,7 +1694,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 13 步：Windows D3（双 SID workspace + temp）—— 临时目录是真实需求，收益可能可观测",
+  "next": "修 .cmd/.ps1 无法 spawn（§26.7）—— 这挡住\"沙箱内能跑 npm/tsc\"，优先级高于 §17 剩余步骤",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2268,6 +2282,12 @@
       "evidence": "表格行数 31 但最大编号 32。",
       "decision": "不影响内容，断言按实际行数 31。",
       "next": "可把 32 改成 31 修编号。"
+    },
+    {
+      "what": ".cmd / .ps1 无法在沙箱内 spawn（npm/tsc 跑不了）",
+      "evidence": "npm --version 与 tsc --version 返回 125，CreateProcessAsUserW 错误码 2147942402 (ERROR_BAD_EXE_FORMAT)；git.exe (PE) 正常。",
+      "decision": "本轮未修（与 D3 无关），记录为下一步优先项。",
+      "next": "需要在沙箱内通过 cmd.exe /c 或解析 .cmd 的垫片目标来 spawn。优先级高于 §17 剩余纵深防御步骤。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

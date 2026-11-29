@@ -150,7 +150,13 @@ check('★★ D1 已实现：main.rs 里有 world DENY FILE_DELETE_CHILD',
  */
 check('★★ D2 已实现（默认关闭，实测会破坏功能）',
   /lower_token_integrity/.test(main) && /JLC_SB_FORCE_D2/.test(main));
-check('★ 缺 D3：temp SID（文档说必须有）', !/temp_write_sid|tempSid/.test(main));
+/*
+ * 〔反转〕D3 已实现，且**默认生效**（传 temp_dir 即启用）。
+ * 与 D2 不同：D3 是功能修复（§26 的探针证明没有它临时目录写不了），
+ * 所以不需要"默认关闭"那道保险。
+ */
+check('★★ D3 已实现且默认生效',
+  /temp_write_sid/.test(main) && /temp_dir: Option<PathBuf>/.test(main));
 check('★ 缺 WFP', !/Fwpm/.test(main));
 check('★ 缺 Job Object', !/CreateJobObject/.test(main));
 check('★ 缺常驻授权缓存', !/marker|refresh/i.test(main));

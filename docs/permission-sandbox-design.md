@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.7
+# 工作区 · 权限 · 沙箱：完整设计 v1.8
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.7**（终态设计 + 五轮实测修正） |
+| 版本 | **v1.8**（终态设计 + 六轮实测修正） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -30,6 +30,7 @@
 | **v1.5** | **ACL 成本高估 730 倍已删；保活组拆解为"两个都必需"；U8/U9 标 INCONCLUSIVE** | 第二轮/第三轮探针实测（见 §22、§23） |
 | **v1.6** | **设备对象不受 ACL 约束；命名管道可创建不可连接；裸设备实验是假阳性陷阱** | 第四轮探针（见 §24） |
 | **v1.7** | **D2（Low 完整性）实现会破坏工作区写，已默认关闭并钉住缺陷** | 第五轮探针（见 §25） |
+| **v1.8** | **D3（双 SID）是真实功能修复；另发现 .cmd/.ps1 无法 spawn** | 第六轮探针（见 §26） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -3311,3 +3312,153 @@ D2 默认：关闭
 ```
 
 **这正是目标要求的「区分实测与推不出结论」。**
+---
+
+## 26. 第六轮实测：D3（双 SID）—— **这是真实功能修复，不是纵深防御**
+
+> 探针：`.loop/probe-d3-pre.cjs` / `probe-d3.cjs`
+> 可重复运行：`node .loop/probe-d3.cjs`
+
+### 26.1 D3 与前两步（D1/D2）性质不同
+
+| | D1 | D2 | **D3** |
+|---|---|---|---|
+| 实现前能否观测到缺失 | 否 | 否 | **是** |
+| 性质 | 纵深防御 | 纵深防御 | **功能修复** |
+| 没有它的后果 | 无（威胁不成立） | 无（ACL 已挡） | **大量工具跑不了** |
+
+### 26.2 实测：临时目录确实是真实需求
+
+**`probe-d3-pre.cjs`：**
+
+```text
+[①] Node 写 os.tmpdir()
+    无沙箱: TMPDIR-WRITE-OK
+    沙箱内: TMPDIR-WRITE-FAIL:EPERM     ← 真实缺口
+
+[②] Node 写 process.env.TEMP
+    沙箱内: TEMP-ENV-WRITE-FAIL:EPERM
+```
+
+**npm / tsc / 编辑器 / 编译中间产物都要写临时目录。**
+没有它，很多命令根本跑不了。
+
+**〔诚实说明：`npm --version` 与 `tsc --version` 在沙箱内返回 125〕**
+
+```text
+err= jlc-sandbox: CreateProcessAsUserW 失败，错误码 2147942402
+```
+
+**这不是临时目录问题，是另一个缺陷**：`.cmd` / `.ps1` 需要 `cmd.exe` 解释器，
+而当前实现对这类入口的 spawn 失败（`2147942402` = `ERROR_BAD_EXE_FORMAT`）。
+**这个问题与 D3 无关，另行记录为待修项（§26.7）。**
+
+`git status` 在沙箱内**能跑**（它不需要临时目录，且有 `.git` 写权限）。
+
+### 26.3 实现与实测结果
+
+**`probe-d3.cjs` 七条实测：**
+
+| # | 场景 | 结果 | 判读 |
+|---|---|---|---|
+| ① | 不传 `temp_dir` | `EPERM` | 原行为 |
+| ② | 传 `temp_dir` | **`WROTE`** | **D3 生效** |
+| ③ | `JLC_SB_DROP=temp`（剥离 SID） | `EPERM` | **SID 必需** |
+| ④ | 传 `temp_dir`，写工作区 | `WROTE` | 没破坏工作区 |
+| ⑤ | 传 `temp_dir`，写工作区外 | `EPERM` | 没放宽别处 |
+| ⑥ | `temp_dir == workspace` | **exit 125** | fail-closed |
+| ⑦ | `temp_dir` 不存在 | **exit 125** | fail-closed |
+
+**第 ③ 条是关键**：它证明 ② 的收益来自 **temp SID 进了 restricting 列表**，
+而不是"顺手把某个目录也 GRANT 了"。
+
+### 26.4 ★★ 本次踩的坑：push 顺序错了会**静默失效**
+
+**第一次实现后实测 ② 仍 `EPERM`，但：**
+
+- 编译通过
+- **ACE 确实写进了 temp 目录的 DACL**（`diag-d3-ace.cjs` 显示 `含 S-1-4- = true`）
+- 诊断钩子也正常
+
+**根因：**
+
+```rust
+let mut entries_vec = Vec::new();
+...push logon/everyone/ws...
+let entries = entries_vec;          // ← 在这里复制走了
+// ...后面才 push temp_sid（无效！）
+```
+
+`entries` 是 `Vec`，赋值即移动。后面的 `entries_vec.push(...)` 推到一个
+**已经不在令牌里**的向量上 —— **完全不影响 `CreateRestrictedToken`**。
+
+**教训：**
+
+> **顺序错了不会报错，只会静默失效。**
+> 一个"编译通过 + ACE 写成功 + 诊断正常"的实现，仍然可能什么都没做。
+
+**怎么发现的**：ACE 已写入但仍 `EPERM` → 说明问题在令牌侧，不在目录侧
+→ 查 `entries_vec` 的构造顺序。
+
+### 26.5 ★ 第二个坑：`Path` 的 `==` 是词法比较
+
+`⑥ temp_dir == workspace` 一开始**没被拒**。
+
+```rust
+if td == &workspace { ... }        // ← 词法比较
+```
+
+`workspace` 是 `canonicalize()` 过的，`temp_dir` 是 policy 里的原字符串。
+**两者指向同一目录，但字符串不同 → 不等 → 检查漏过。**
+
+**改法**：`temp_dir` 也 canonicalize 再比。
+
+**并且 SID 也用 canonical 路径派生** —— 否则同一目录的不同写法会拿到
+两个不同的授权 SID。
+
+### 26.6 设计取舍
+
+**① 为什么 temp 目录由 policy 给，而不是沙箱自己建**
+
+临时目录的生命周期属于**会话**，不属于单次命令。
+沙箱是短命进程，它建的目录没人清理。
+调用方（`serve`）持有会话，由它建、由它删。
+
+**② 为什么不在 temp 目录上施加 D1 的 world DENY**
+
+临时目录的语义是"用完就删"，允许删子项是刚需（npm 会删临时目录）。
+对它加 D1 那条 DENY 会把工具弄坏。
+
+**③ 为什么 `temp_dir` 不存在是硬错误而不是跳过**
+
+调用方声明了 `temp_dir` 却没建 —— 那是编排错误。
+静默跳过会让"命令能跑但临时写失败"，比启动就报错更难查。
+
+**④ 为什么拒绝 `temp_dir == workspace`**
+
+两个 SID 会相同（同一路径 → 同一哈希）→ 权限发散。
+明确拒绝比静默合并好。
+
+**⑤ 如实说明：本实现是"双 SID"，但还不是"每会话随机临时目录"**
+
+DSH 原文要求：
+> 每个活跃的会话/工作区对则获得一个**随机私有临时目录**，
+> 以及一个从该路径派生的 SID，因此各会话**不会继承彼此的临时目录权限**。
+
+当前是**单工作区单会话**，临时目录由调用方给出（不是随机生成），
+生命周期也由调用方管。**两个 SID 分开这一点已经做到** ——
+那是将来分权限的基础，但"每会话随机"还没落地。
+
+### 26.7 新发现的待修项：`.cmd` / `.ps1` 无法 spawn
+
+```text
+npm --version   → 125  CreateProcessAsUserW 失败，错误码 2147942402
+tsc --version   → 125  同上
+git --version   → 0    正常（git.exe 是 PE）
+```
+
+`2147942402` = `ERROR_BAD_EXE_FORMAT`。
+`npm` / `tsc` 是 `.cmd` 垫片，`CreateProcessAsUserW` 直接执行它找不到解释器。
+
+**这不是 D3 的问题**，但它是"沙箱内跑不了主流工具"的真实缺口，
+优先级高于任何纵深防御。**记录为下一步要处理。**

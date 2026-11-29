@@ -66,6 +66,18 @@ struct Policy {
     workspace: PathBuf,
     #[serde(default)]
     protect_subdirs: Vec<String>,
+    /*
+     * ★ D3：私有临时目录（绝对路径）。
+     *
+     * 〔为什么由 policy 给而不是沙箱自己建〕
+     * 临时目录的生命周期属于**会话**，不属于单次命令 ——
+     * 沙箱是短命进程，它建的目录没人清理。
+     * 调用方（serve）持有会话，由它建、由它删。
+     *
+     * 〔不给时怎么办〕不授予临时写权限 —— 与当前行为一致（不发散）。
+     */
+    #[serde(default)]
+    temp_dir: Option<PathBuf>,
 }
 
 fn default_write_scope() -> String {
@@ -146,6 +158,51 @@ fn run() -> Res<u8> {
         }
     };
 
+    /*
+     * ★ D3：派生**独立的**临时目录写 SID。
+     *
+     * 〔为什么必须与 ws_sid 不同〕
+     * 工作区权限要跨会话共享；临时目录权限不能共享。
+     * 两个 SID 相同就等于把两者绑死。
+     *
+     * 〔为什么这里有校验〕如果 temp_dir 恰好等于工作区，
+     * 两个 SID 会相同 —— 那不是"特殊情况"，而是调用方搞错了。
+     * 明确拒绝比静默合并好。
+     */
+    let temp_sid_pair: Option<(Vec<u8>, PSID)> = match policy.temp_dir.as_ref() {
+        None => None,
+        Some(td) => {
+            /*
+             * 〔必须 canonicalize 再比〕
+             * Path 的 `==` 是词法比较。`C:\x\ws` 与 `C:\X\ws\` 指向同一目录
+             * 但词法不等 —— 那样检查会漏过"同一目录"的情况。
+             *
+             * 失败时用原路径（目录可能不存在，此时后面会报"不存在"）。
+             */
+            let td_canon = td.canonicalize().unwrap_or_else(|_| td.clone());
+            if td_canon == workspace {
+                unsafe { let _ = CloseHandle(base); }
+                return Err(format!(
+                    "temp_dir 不能等于 workspace（否则两个写 SID 相同）: {}",
+                    td.display()
+                ));
+            }
+            /*
+             * 〔用 canonical 路径派生 SID〕
+             * 同一个目录的不同写法必须得到同一个 SID，
+             * 否则"同一个目录"会拿到两个不同的授权 SID。
+             */
+            let sddl = temp_write_sid(&td_canon);
+            match unsafe { sid_from_sddl(&sddl) } {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    unsafe { let _ = CloseHandle(base); }
+                    return Err(format!("构造临时目录 SID 失败: {e}"));
+                }
+            }
+        }
+    };
+
     // Everyone
     let mut everyone_buf = vec![0u8; 68];
     let mut everyone_size: u32 = everyone_buf.len() as u32;
@@ -169,10 +226,12 @@ fn run() -> Res<u8> {
     let drop_logon = drop_list.split(',').any(|s| s.trim() == "logon");
     let drop_everyone = drop_list.split(',').any(|s| s.trim() == "everyone");
     let drop_ws = drop_list.split(',').any(|s| s.trim() == "ws");
-    if drop_logon || drop_everyone || drop_ws {
+    /// ★ D3 的诊断开关：剥离 temp SID（验证它确实必需）。
+    let drop_temp = drop_list.split(',').any(|s| s.trim() == "temp");
+    if drop_logon || drop_everyone || drop_ws || drop_temp {
         eprintln!(
-            "jlc-sandbox: 诊断模式 —— 剥离 SID: logon={} everyone={} ws={}",
-            drop_logon, drop_everyone, drop_ws
+            "jlc-sandbox: 诊断模式 —— 剥离 SID: logon={} everyone={} ws={} temp={}",
+            drop_logon, drop_everyone, drop_ws, drop_temp
         );
     }
 
@@ -185,6 +244,27 @@ fn run() -> Res<u8> {
     }
     if !drop_ws {
         entries_vec.push(SID_AND_ATTRIBUTES { Sid: ws_sid, Attributes: 0 });
+    }
+    /*
+     * ★ D3：临时目录 SID 也进 restricting 列表。
+     *
+     * 〔为什么必须在 restricting 里〕
+     * Windows 的访问检查对 restricting SID 是"**所有 SID 都必须允许**"。
+     * 只 GRANT 目录而不把 SID 放进令牌 → 那个 SID 不在令牌里 →
+     * 授权对它无效。这正是第 105 轮 U10 实测的教训：
+     * 去掉 Everyone 也失败，因为交叉检查要求每个 restricting SID 都通过。
+     *
+     * 〔★ 这次踩的坑〕
+     * 我第一次把这段 push 写在了 `let entries = entries_vec;` **之后** ——
+     * 那时 entries 已经复制走了，push 到 entries_vec 完全不影响令牌。
+     * 编译通过、ACE 也写进了目录，但写入仍然 EPERM。
+     * 结果是"看起来实现好了，实际不生效"。
+     * **顺序错了不会报错，只会静默失效。**
+     */
+    if let Some((_, temp_sid)) = temp_sid_pair.as_ref() {
+        if !drop_temp {
+            entries_vec.push(SID_AND_ATTRIBUTES { Sid: *temp_sid, Attributes: 0 });
+        }
     }
     let entries = entries_vec;
 
@@ -206,6 +286,38 @@ fn run() -> Res<u8> {
     if let Err(e) = unsafe { set_ace(&workspace, ws_sid, GRANT_ACCESS) } {
         unsafe { let _ = CloseHandle(token); }
         return Err(format!("授予工作区写权限失败: {e}"));
+    }
+
+    /*
+     * ★ D3：给临时目录 SID 授予写权限。
+     *
+     * 〔为什么必须在 restricting 条目已加入之后〕
+     * 顺序上：先有 SID 在令牌里，再 GRANT 它 —— 反过来也能工作，
+     * 但把"授权一个不在令牌里的 SID"当成错误更容易发现配置问题。
+     *
+     * 〔为什么不加 DELETE_CHILD DENY〕
+     * 临时目录的语义是"用完就删"，允许删子项是刚需（npm 会删临时目录）。
+     * 对它加 D1 那条 world DENY 会把工具弄坏。
+     */
+    if let Some((_, temp_sid)) = temp_sid_pair.as_ref() {
+        if !drop_temp {
+            if let Some(td) = policy.temp_dir.as_ref() {
+                if td.exists() {
+                    if let Err(e) = unsafe { set_ace(td, *temp_sid, GRANT_ACCESS) } {
+                        unsafe { let _ = CloseHandle(token); }
+                        return Err(format!("授予临时目录写权限失败: {e}"));
+                    }
+                } else {
+                    /*
+                     * 〔为什么不存在时是硬错误〕
+                     * 调用方声明了 temp_dir 却没建 —— 那是编排错误。
+                     * 静默跳过会让"命令能跑但临时写失败"，比启动就报错更难查。
+                     */
+                    unsafe { let _ = CloseHandle(token); }
+                    return Err(format!("temp_dir 不存在: {}", td.display()));
+                }
+            }
+        }
     }
 
     /*
@@ -339,6 +451,25 @@ fn workspace_write_sid(workspace: &Path) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(workspace.to_string_lossy().as_bytes());
+    let d = h.finalize();
+    let a = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) % (2u32.pow(30) - 1) + 1;
+    let b = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) % (2u32.pow(30) - 1) + 1;
+    format!("S-1-4-{a}-{b}")
+}
+
+/// ★ D3：从临时目录路径派生一个**独立的**写 SID。
+///
+/// 〔为什么单独一个函数而不是复用一个〕
+/// 两个 SID 必须**不相等** —— 否则"工作区权限"与"临时目录权限"会互相串。
+/// 输入不同（路径不同）→ sha256 不同 → SID 不同。
+///
+/// 〔为什么不加前缀区分〕
+/// 路径本身就是唯一输入。若担心"工作区恰好等于临时目录"，
+/// 那种情况会在调用方被拒绝（见 `run()` 里的检查）。
+fn temp_write_sid(temp_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(temp_dir.to_string_lossy().as_bytes());
     let d = h.finalize();
     let a = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) % (2u32.pow(30) - 1) + 1;
     let b = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) % (2u32.pow(30) - 1) + 1;
