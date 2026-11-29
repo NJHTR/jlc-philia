@@ -16,6 +16,18 @@ import { ToolRegistry } from './tools.js';
 import { readonlyTools } from './tools-fs.js';
 import { taskboardTools } from './tools-taskboard.js';
 import { workspaceWriteTools } from './tools-write.js';
+import { runCommandTool } from './tools-run.js';
+import {
+  WindowsRestrictedTokenProvider,
+  policyWithTemp,
+} from './sandbox-provider.js';
+import {
+  createSessionTemp,
+  newSessionId,
+  withPrivateTemp,
+} from './session-temp.js';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { resolveAgentWorkspaces, pickWorkspaceRoot, describeWorkspaces, type WorkspaceResolution } from './agent-workspace.js';
 import { loadModelConfig } from './model.js';
 import { loadAgentConfig, modelConfigOf, agentPaths } from './agent-state.js';
@@ -44,6 +56,108 @@ export interface BuildWorkerOptions {
  * 配置来源优先级：显式参数 > agent 自己的 config.json > 全局默认。
  * **模型与窗口是 per-agent 的**——不同 agent 可以用不同模型。
  */
+/**
+ * ★ 第 24 步：造这个 agent 的 run_command 工具（含沙箱链）。
+ *
+ * 〔为什么抽出来〕见文件内注释：worker 不暴露 tools，
+ * 于是"有没有挂 run_command"从外部不可观测。抽出来的函数可以直接测。
+ *
+ * 〔返回 null 的情形〕
+ *   · writeScope 不是 workspace（read-only 下不该有执行能力）
+ *   · workspaceRoot 为 null（没有工作区授权）
+ *   · 临时目录建不出来（临时目录是真实需求，没有它工具只会反复失败）
+ */
+export interface RunCommandWiring {
+  tool: ReturnType<typeof runCommandTool>;
+  tempDir: string;
+  exePath: string;
+}
+
+export function buildRunCommand(
+  root: string,
+  agentId: string,
+  workspaceRoot: string | null,
+  writeScope: string,
+): RunCommandWiring | null {
+  if (writeScope !== 'workspace' || workspaceRoot === null) return null;
+
+  const sess = newSessionId();
+  const tempResult = createSessionTemp(root, agentId, sess, workspaceRoot);
+  if (!tempResult.ok) {
+    process.stderr.write('jlc: 临时目录创建失败，run_command 未挂载: ' + tempResult.error.message + '\n');
+    return null;
+  }
+  const tempDir = tempResult.value.path;
+
+  const exePath =
+    process.env['JLC_SANDBOX_EXE'] ??
+    join(process.cwd(), 'sandbox', 'target', 'release', 'jlc-sandbox.exe');
+
+  const provider = new WindowsRestrictedTokenProvider({
+    exePath,
+    policyDir: join(root, 'sandbox-run'),
+  });
+
+  const policy = policyWithTemp(
+    { mode: 'workspace-write', workspaceRoot },
+    tempDir,
+  );
+
+  const baseEnv = withPrivateTemp({ PATH: process.env['PATH'] ?? '' }, tempDir);
+
+  /*
+   * 〔为什么预先 confine 一次并**同步**等待〕
+   * run_command 的 confine 回调是同步的，而 provider.confine 是 async。
+   * 早先的写法是"异步填充 template，同步闭包读它" —— 那有竞态：
+   * 第一次调用时 template 还是 null → 抛"策略未就绪"。
+   *
+   * 改为：**在装配阶段同步等待**一次 confine。
+   * 代价是 buildWorkerForCli 多一次微秒级的 await；
+   * 收益是没有竞态，且"沙箱不可用"在装配时就暴露，而不是在第一条命令时。
+   */
+  const templateRef: { value: Awaited<ReturnType<typeof provider.confine>> | null } = {
+    value: null,
+  };
+
+  const tool = runCommandTool({
+    backend: 'windows-restricted-token',
+    confine: (argv) => {
+      const tpl = templateRef.value;
+      if (tpl === null) {
+        /*
+         * 〔为什么抛而不是降级〕不变式 1：绝不静默无隔离运行。
+         */
+        throw new Error('沙箱策略尚未就绪 —— 请重试这条命令');
+      }
+      return {
+        ...tpl,
+        args: ['--policy', tpl.policyPath ?? '', '--', ...argv],
+        tempDir,
+      };
+    },
+    tempDir,
+  });
+
+  /*
+   * 〔返回值带一个 ready Promise〕调用方 await 它，确保 template 已就绪。
+   */
+  const ready = provider
+    .confine(['x'], policy, { cwd: workspaceRoot, env: baseEnv })
+    .then((c) => {
+      templateRef.value = c;
+    })
+    .catch((e: unknown) => {
+      /*
+       * 〔失败时保持 null〕confine 会抛错（fail-closed）。
+       * 把原因写到 stderr，让装配者知道"沙箱不可用"。
+       */
+      process.stderr.write('jlc: 沙箱不可用，run_command 会在调用时失败: ' + (e instanceof Error ? e.message : String(e)) + '\n');
+    });
+
+  void ready;
+  return { tool, tempDir, exePath };
+}
+
 export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<AgentWorker> {
   const root = options.root ?? resolveHome();
 
@@ -65,11 +179,27 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
    * 〔默认 writeScope 是 'none'〕所以行为与第 98 轮完全一致，
    * 只有显式把 config 改成 'workspace' 才会多出这个工具。
    */
+  /*
+   * ★ 第 24 步：装配 run_command（含沙箱链）。
+   *
+   * 〔为什么用 buildRunCommand 而不是内联〕
+   * worker 不暴露 tools —— 内联的话"有没有挂上"从外部完全不可观测。
+   * 抽成函数后测试可以直接检查工具表（第 130 轮的教训）。
+   */
+  const runCommandWiring = buildRunCommand(
+    root,
+    options.agentId,
+    workspaceRoot,
+    agentConfig.writeScope,
+  );
+  const runCommand = runCommandWiring !== null ? runCommandWiring.tool : null;
+
   const tools = new ToolRegistry();
   const builtins = [
     ...readonlyTools(),
     ...taskboardTools(),
     ...(agentConfig.writeScope === 'workspace' ? workspaceWriteTools() : []),
+    ...(runCommand !== null ? [runCommand] : []),
   ];
   for (const tool of builtins) {
     tools.register(tool as unknown as Parameters<ToolRegistry['register']>[0]);

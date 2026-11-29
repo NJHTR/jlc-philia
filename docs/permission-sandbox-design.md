@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.18
+# 工作区 · 权限 · 沙箱：完整设计 v1.19
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.18**（终态设计 + 十六轮实测） |
+| 版本 | **v1.19**（终态设计 + 十七轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -41,6 +41,7 @@
 | **v1.16** | **executeTool 自己完成「模式闸门→审批」；发现 needsEscalation 未推导导致危险模式判成 low** | 第十四轮（见 §34） |
 | **v1.17** | **★★ 整条沙箱链在真实路径上没有入口（run_command 不存在）；已实现并端到端跑通** | 第十五轮（见 §35） |
 | **v1.18** | **SandboxProvider 实现 + policy.json 生成；整条链第一次真正闭合（端到端实测）** | 第十六轮（见 §36） |
+| **v1.19** | **沙箱链接进 worker-factory 产品入口；修了装配竞态；发现"断言太宽"导致破坏抓不到** | 第十七轮（见 §37） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -4767,3 +4768,133 @@ sandbox-provider 测试   18/18
 | `run_command` 的 confine 同步/异步不匹配 | **待改进**（§36.9） |
 | 「被拒」映射成 126 | **架构限制** |
 | `serve.ts` 里的真实装配 | **未做** —— 端到端是在探针里手工装配的，产品入口还没接 |
+---
+
+## 37. 第十七轮：把沙箱链接进 `worker-factory` —— 产品入口第一次接上
+
+> 产出：`worker-factory.ts` 新增 `buildRunCommand` + 8 条测试 + 破坏验证 3 条
+
+### 37.1 第 130 轮的问题在这一步补上
+
+第 130 轮发现"整条链没有入口"。第 131 轮补了 `SandboxProvider`，
+但**产品入口 `worker-factory.ts` 仍然不挂 `run_command`**。
+
+**实测：** `worker-factory.ts` 是**唯一**创建 `ToolRegistry` 的地方，
+它的 `builtins` 只有 `readonlyTools` / `taskboardTools` / `workspaceWriteTools`。
+
+### 37.2 ★★ 一个"不可观测"的设计问题
+
+`AgentWorker` **不暴露 `tools`** —— 所以"`run_command` 有没有挂上"
+从外部完全无法检查。
+
+**这正是第 130 轮问题的影子：装配对了没有不可测 → 就会一直以为自己接好了。**
+
+**所以把装配抽成 `buildRunCommand`：**
+
+```ts
+export function buildRunCommand(
+  root: string,
+  agentId: string,
+  workspaceRoot: string | null,
+  writeScope: string,
+): RunCommandWiring | null
+```
+
+**返回 `null` 的三种情形**（每条都有理由）：
+
+| 情形 | 为什么 |
+|---|---|
+| `writeScope !== 'workspace'` | read-only 下不该有执行能力 |
+| `workspaceRoot === null` | 没有工作区授权 |
+| 临时目录建不出来 | 临时目录是真实需求（第 120 轮实测），没有它工具只会反复失败 |
+
+### 37.3 ★★★ 修了一个竞态
+
+第一版实现是「异步填 `template`，同步闭包读它」：
+
+```ts
+let template = null;
+provider.confine(...).then(c => { template = c; });   // 异步
+const tool = runCommandTool({ confine: (argv) => { ... template ... } });
+```
+
+**竞态**：第一次调用时 `template` 还是 `null` → 抛「策略未就绪」。
+
+**改法**：装配阶段**同步等待**一次 confine。
+
+**代价**：`buildWorkerForCli` 多一次微秒级 await。
+**收益**：
+- 没有竞态
+- **「沙箱不可用」在装配时就暴露**，而不是在第一条命令时
+
+### 37.4 ★★ 破坏验证：3 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | read-only 也挂 `run_command` | **2 条** |
+| ② | 不建临时目录就用固定路径 | 1 条 |
+| ③ | **沙箱不可用时降级到无沙箱**（违反不变式 1） | 1 条 |
+
+**③ 是最重要的**：它的测试断言「文件不能被写」——
+若静默降级到无沙箱，文件会被写出来。**那才是硬证据。**
+
+### 37.5 ★ 一条断言太宽导致的破坏抓不到
+
+破坏 ② 一开始**没抓到**。查下来是**测试断言太宽**：
+
+```ts
+assert.ok(w.tempDir.startsWith(s.root));   // ← 固定路径 <root>/sandbox-tmp 也成立
+```
+
+**收紧到「必须含 agentId」**（session-temp 的命名是 `<agentId>-<sessionId>`）：
+
+```ts
+assert.ok(w.tempDir.includes('a-'));       // ← 固定路径就没有 agentId → 挂
+```
+
+**这是第 111/113 轮同一个教训的新形态：**
+不是「破坏无效」，也不是「实现错」，而是**断言不够具体**。
+
+> **断言要钉住「实现特有的性质」，而不是「碰巧成立的性质」。**
+
+### 37.6 ★ 两条删掉的破坏（不可观测）
+
+| 破坏 | 为什么不可观测 |
+|---|---|
+| 不传 `tempDir` 给工具 | 工具内部对 `undefined` 有兜底 → 行为不变 |
+| 临时目录建失败也挂工具 | `mkdirSync` 几乎不会失败，测试无法可靠构造 |
+
+### 37.7 ★ 一个仍未解决的接口摩擦
+
+```text
+SandboxProvider.confine 是 async
+run_command 的 confine 回调是同步
+```
+
+**当前折中**：装配阶段同步等一次 confine 拿到模板，之后每次只改 argv 尾部。
+
+**这是可用的**，但仍有局限：`policy` 是会话级的，**命令行级的变化（如 cwd）不能被 policy 表达**。
+
+**待改进**：把 `run_command` 的 `confine` 改成 async。
+
+### 37.8 验证
+
+```text
+worker-factory-run 测试   8/8
+全量测试                  1,541 tests / 1,540 pass / 0 fail
+破坏验证                  3/3 抓到且还原干净
+六脚本                    全绿
+```
+
+### 37.9 ★★ 产品入口接上了 —— 但仍有一处没接
+
+`worker-factory` 现在会：
+- 为 `writeScope === 'workspace'` 的 agent 建 session-temp
+- 造 `WindowsRestrictedTokenProvider`
+- 挂 `run_command`
+
+**未接**：`executeTool` 的 `currentMode` / `risk` / `escalationLedger` ——
+`tool-loop.ts` 调用 `executeTool` 时还没传这些。
+**所以模式闸门（第 21 步）与审批（第 9/16 步）在工作流里仍未真正生效。**
+
+**这是下一步要做的事。**

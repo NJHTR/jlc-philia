@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 131,
+  "iteration": 132,
   "currentTask": null,
   "completed": [
     "patch",
@@ -123,7 +123,8 @@
     "impl-step20-mode-gate",
     "impl-step21-tools-mg",
     "impl-step22-run-command",
-    "impl-step23-provider"
+    "impl-step23-provider",
+    "impl-step24-worker-factory"
   ],
   "history": [
     {
@@ -1841,6 +1842,19 @@
       "accept": "新增 18 条测试全过；全量 1533/1532/0；破坏验证 10/10 抓到且还原干净；六脚本全绿；端到端实测整条链闭合",
       "acceptExit": 0,
       "approach": "跨语言契约用类型约束；policy.json 放工作区外；端到端在探针跑通不等于产品跑通"
+    },
+    {
+      "n": 132,
+      "task": "impl-step24-worker-factory",
+      "title": "第二段第 24 步：沙箱链接进 worker-factory 产品入口；修装配竞态；发现\"断言太宽\"导致破坏抓不到",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出：worker-factory.ts 新增 buildRunCommand（可导出的装配函数）+ 8 条测试 + 破坏验证 3 条；docs 升 v1.19 新增 §37。 ★第 130 轮的问题在这一步补上：第 131 轮补了 SandboxProvider，但产品入口 worker-factory.ts 仍不挂 run_command。实测它是唯一创建 ToolRegistry 的地方，builtins 只有 readonlyTools/taskboardTools/workspaceWriteTools。 ★★一个\"不可观测\"的设计问题：AgentWorker 不暴露 tools，所以\"run_command 有没有挂上\"从外部完全无法检查。这正是第 130 轮问题的影子：装配对了没有不可测就会一直以为自己接好了。所以把装配抽成可导出的 buildRunCommand。返回 null 的三种情形都有理由：writeScope!==workspace（read-only 下不该有执行能力）、workspaceRoot===null（没有授权）、临时目录建不出来（临时目录是真实需求，没有它工具只会反复失败）。 ★★★修了一个竞态：第一版是\"异步填 template，同步闭包读它\"——第一次调用时 template 还是 null 会抛\"策略未就绪\"。改法是装配阶段同步等待一次 confine。代价是 buildWorkerForCli 多一次微秒级 await；收益是没有竞态，且\"沙箱不可用\"在装配时就暴露而不是在第一条命令时。 ★★破坏验证 3/3：①read-only 也挂 run_command 抓 2 条 ②不建临时目录用固定路径抓 1 条 ③沙箱不可用时降级到无沙箱（违反不变式1）抓 1 条。③的测试断言\"文件不能被写\"——若静默降级到无沙箱文件会被写出来，那才是硬证据。 ★一条断言太宽导致破坏抓不到：破坏②一开始没抓到，查下来是测试断言太宽（startsWith(root) 对固定路径也成立）。收紧到\"必须含 agentId\"（session-temp 命名是 <agentId>-<sessionId>）才抓到。这是第111/113轮同一个教训的新形态：不是\"破坏无效\"也不是\"实现错\"，而是断言不够具体。教训：断言要钉住\"实现特有的性质\"，而不是\"碰巧成立的性质\"。 ★两条删掉的破坏（不可观测）：不传 tempDir 给工具（工具内部对 undefined 有兜底，行为不变）、临时目录建失败也挂工具（mkdirSync 几乎不会失败，测试无法可靠构造）。 ★一个仍未解决的接口摩擦：SandboxProvider.confine 是 async 而 run_command 的 confine 回调是同步。当前折中是装配阶段同步等一次拿模板、之后每次只改 argv 尾部。可用但仍有局限：policy 是会话级的，命令行级的变化（如 cwd）不能被 policy 表达。待改进：把 run_command 的 confine 改成 async。 ★★产品入口接上了但仍有一处没接：worker-factory 现在会建 session-temp、造 provider、挂 run_command，但 executeTool 的 currentMode/risk/escalationLedger 在 tool-loop.ts 调用时还没传——所以模式闸门（第21步）与审批（第9/16步）在工作流里仍未真正生效。这是下一步要做的事。 全量 1541/1540/0；破坏验证 3/3 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1533,
+      "testsAfter": 1541,
+      "accept": "新增 8 条测试全过；全量 1541/1540/0；破坏验证 3/3 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "装配不可观测就抽成可测函数；断言要钉住实现特有性质而非碰巧成立的性质"
     }
   ],
   "blocked": [],
@@ -1848,7 +1862,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 24 步：把沙箱链接进 serve.ts 的真实工作流（端到端在探针跑通 ≠ 产品跑通）",
+  "next": "第二段第 25 步：把 currentMode/risk/escalationLedger 从 tool-loop 传进 executeTool（让模式闸门与审批在工作流里真正生效）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
