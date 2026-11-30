@@ -469,6 +469,19 @@ export function listTool(): ToolDefinition<ListArgs, ListOutput> {
             if (args.recursive === true) await walk(join(current, entry.name), name, depth + 1);
           } else if (entry.isFile()) {
             const s = await stat(join(current, entry.name)).catch(() => null);
+            /*
+             * ★ 第 41 步：跳过硬链接（nlink > 1）。
+             *
+             * 〔为什么连"只列名字"也要跳过〕
+             * 一个跨边界硬链接的名字出现在列表里，等于告诉 agent
+             * "工作区里这个文件指向别处" —— 那是可被利用的线索。
+             * 修的成本是零（上面已经 stat 了）。
+             *
+             * 〔与 grep 的处理一致〕
+             * grep 遍历时 `if (nlink > 1) continue;` —— 这里是同一个判据。
+             * 两条遍历路径用同一个规则，不会漂移。
+             */
+            if (s !== null && s.nlink > 1) continue;
             entries.push(s === null ? { name, kind: 'file' } : { name, kind: 'file', size: s.size });
           }
         }

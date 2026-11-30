@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 148,
+  "iteration": 149,
   "currentTask": null,
   "completed": [
     "patch",
@@ -140,7 +140,8 @@
     "impl-step37-write-quota",
     "acceptance-25-42",
     "fix-hardlink-nlink",
-    "fix-read-hardlink"
+    "fix-read-hardlink",
+    "fix-list-hardlink"
   ],
   "history": [
     {
@@ -2079,6 +2080,19 @@
       "accept": "新增 9 条测试全过；全量 1716/1715/0；破坏验证 5/5 抓到且还原干净；八脚本全绿",
       "acceptExit": 0,
       "approach": "同一漏洞有多条路径——每加一道检查都要问\"还有别的路径吗\""
+    },
+    {
+      "n": 149,
+      "task": "fix-list-hardlink",
+      "title": "补完 list 遍历 —— 四条读取路径（写/指定读/grep/list）全部覆盖硬链接",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出 tools-fs.ts 的 list walk 加 nlink 过滤 + 10 条测试（新增 2 条）+ 破坏验证 3 条；docs 升 v1.36 新增 §53。 ★修的是第52.4节记的缺口（list 遍历时列出硬链接的名字）。上一轮判断是\"严重性低不修\"，本轮改主意：补完只要几行代码（上面已经 stat 了取 nlink 就行）。低成本的完整性优先于\"在文档里一直挂一条缺口\"——如果修它几乎免费，留着缺口只是让文档更难看。 ★★★四条路径现在全部覆盖：写(apply_patch)→FileFence.checkHardlink✅第39步；读(用户指定路径)→resolveInWorkspace.rejectHardlink✅第40步；读(grep遍历)→grep的walk循环✅第40步；读(list遍历)→list的walk循环✅本轮。 ★★★一条测试从\"断言缺陷\"改成\"断言修好\"：第40轮写的是 test(list 会列出硬链接的文件名) assert.ok(names.includes(innocent.txt))；本轮改成 test(list 遍历时跳过硬链接) assert.equal(names.includes(innocent.txt), false)。这不是\"改断言让它过\"——是缺陷被修掉了，断言从\"缺陷存在\"变成\"缺陷不存在\"。这正是当初写\"断言缺陷\"的价值：修好时会挂提醒你更新。若当初删掉那条测试，这次就不会有任何提醒——缺口会悄悄变成\"看起来修了但其实没修\"。 ★新增\"list 递归遍历时也跳过硬链接\"：非递归只扫一层，递归走 walk 参数不同。补一条防\"只在 depth=0 生效\"的 bug。破坏②（只在非递归生效）抓到1条。 ★★★\"破坏抓不到\"的第三种原因。此前遇到两种：①代码不可观测（死代码，如单文件8MB上限）②测试用例没造对场景（如 flushAdd 不 pop 末尾空行）。本轮遇到第三种：③竞态型窗口测试造不出来。破坏④把 s !== null 改成 s!.nlink —— 破坏本身是有效的（s!.nlink 在 s===null 时会抛 TypeError），但不可观测：s===null 只在\"readdir之后、stat之前文件被删\"时出现，要并发删除不可靠。教训：\"有效\"不等于\"可观测\"。按诚实原则删掉并写明，不伪造一条\"抓到\"。 破坏验证 3/3：①list不跳过硬链接（缺口回归）抓2条 ②只在非递归生效抓1条 ③阈值写成>0误伤所有文件抓2条。④删掉（竞态型不可观测附理由）。 ★又一次 Flaky（既有）：全量跑出 not ok 393 - 并发写同一路径200次，重跑 1717/1716/0。本轮只改了 tools-fs.ts 与 read-hardlink.test.ts（git diff --name-only 核实），与 fsx-race 无关。既有 flaky 如实记录。 全量 1717/1716/0；破坏验证 3/3 抓到且还原干净；八脚本全绿。",
+      "testsBefore": 1716,
+      "testsAfter": 1717,
+      "accept": "新增 2 条测试全过；全量 1717/1716/0；破坏验证 3/3 抓到且还原干净；八脚本全绿；四条路径全部覆盖硬链接",
+      "acceptExit": 0,
+      "approach": "低成本完整性优先于挂缺口；断言缺陷的价值在修好时会挂；有效不等于可观测"
     }
   ],
   "blocked": [],
@@ -2086,7 +2100,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "给 list 的遍历加 nlink 过滤（补完最后一条读取路径）",
+  "next": "修既有 flaky 测试（fsx-race 的并发写同一路径 200 次）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2752,12 +2766,6 @@
       "evidence": "写 8MB+1 字节报的是\"补丁总量过大\"而非\"文件过大\"；破坏①抓不到。",
       "decision": "保留两个数字，如实标注死代码，并写成断言固化这个矛盾。",
       "next": "若将来有非 apply_patch 的写入路径，单文件上限才有意义。"
-    },
-    {
-      "what": "list 遍历时会列出硬链接的文件名与大小（不泄漏内容）",
-      "evidence": "read-hardlink.test.ts 断言 list 会列出 innocent.txt 且 entry 无 content 字段。",
-      "decision": "严重性低（文件名在工作区本来就可见），如实标注未修。",
-      "next": "若在意，在 list 的 walk 里对每个 file entry 判 nlink。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

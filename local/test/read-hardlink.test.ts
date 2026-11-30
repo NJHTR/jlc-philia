@@ -161,30 +161,51 @@ test('★★★ grep 直接指定硬链接路径 → 被拒', { timeout: 30_000 
 // ★★ list：只暴露名字与大小，不泄漏内容（如实标注）
 // ══════════════════════════════════════════════════
 
-test('★★ list 会列出硬链接的文件名（但**不泄漏内容**）', { timeout: 30_000 }, async () => {
+test('★★★ list 遍历时跳过硬链接（第 41 步修好了）', { timeout: 30_000 }, async () => {
   /*
-   * 〔这条记录一个**未修的次要问题**〕
-   * list 遍历目录时会列出共链接的文件名与大小。
-   * 那是"知道有个这个名字" —— 不是内容泄漏。
+   * 〔这条测试的历史〕
+   * 第 40 轮它断言「list 会列出硬链接的名字」—— 记录一个未修的缺口。
+   * 第 41 步修了 → 断言改成「不列出」。
    *
-   * 修它的代价：list 要额外 stat 每个 entry（已经 stat 了，取 nlink 就行）。
-   * 但**列出文件名不等于泄漏** —— 那个文件名在工作区里本来就可见。
-   *
-   * 所以如实标注：**未修，因为严重性低**。
+   * **这正是"断言缺陷存在"的价值**：
+   * 修好时测试会挂，提醒你更新 —— 而不是悄悄继续通过。
    */
   const s = setup();
   try {
     const tool = listTool();
     const r = await tool.execute({ path: '.', recursive: false }, s.ctx);
     const names = r.entries.map((e) => e.name);
-    assert.ok(names.includes('innocent.txt'), 'list 会列出硬链接的名字');
-    /*
-     * 〔关键：确认没泄漏内容〕
-     * ListEntry 只有 name / kind / size —— 没有 content 字段。
-     */
-    const entry = r.entries.find((e) => e.name === 'innocent.txt');
-    assert.notEqual(entry, undefined);
-    assert.equal('content' in (entry ?? {}), false, 'list 不带内容');
+    assert.equal(
+      names.includes('innocent.txt'),
+      false,
+      `硬链接不该出现在列表里（实际：${names.join(', ')}）`,
+    );
+    /* 普通文件仍在 */
+    assert.ok(names.includes('plain.txt'), '普通文件应仍被列出');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('★★ list 递归遍历时也跳过硬链接', { timeout: 30_000 }, async () => {
+  /*
+   * 〔为什么要测递归〕
+   * 非递归只扫一层。递归会走 walk —— 那是同一条代码路径，
+   * 但参数不同。补一条防止"只在 depth=0 生效"的 bug。
+   */
+  const s = setup();
+  try {
+    const sub = join(s.ws, 'sub');
+    mkdirSync(sub, { recursive: true });
+    const deepLink = join(sub, 'deep-link.txt');
+    linkSync(s.secret, deepLink);
+    writeFileSync(join(sub, 'deep-plain.txt'), 'x', 'utf8');
+
+    const tool = listTool();
+    const r = await tool.execute({ path: '.', recursive: true }, s.ctx);
+    const names = r.entries.map((e) => e.name);
+    assert.equal(names.includes('sub/deep-link.txt'), false, '递归时也不该列出硬链接');
+    assert.ok(names.includes('sub/deep-plain.txt'), '普通文件应仍被列出');
   } finally {
     s.cleanup();
   }
