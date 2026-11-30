@@ -72,28 +72,55 @@ test('★★★ 非法配额抛错（不让荒唐值进 policy.json）', () => {
   );
 });
 
-test('★★★ 未实现的配额不写进 policy（会被 serde 静默忽略）', () => {
+test('★★★ 第 44 步后没有"未实现"的配额了（四项全映射）', () => {
   /*
-   * 〔为什么重要〕
-   * Rust 侧没有 JOB_MEMORY / CPU 时间。
-   * 若写进去，serde 会**静默跳过** —— 于是 TS 侧以为设了、实际没设。
+   * 〔历史〕
+   * 第 34 步这条断言"JOB_MEMORY / CPU 时间不该写进 policy" ——
+   * 因为 Rust 侧那时没装，写进去会被 serde 静默跳过。
+   *
+   * 〔第 44 步〕四项全部实现 → 全部映射。
+   * 这条测试改成断言"四项都能映射"，防止将来有人把某项又删掉。
    */
   const p = toRustPolicy(
-    basePolicy({ limits: { maxCpuTimeMs: 5000, maxJobMemoryBytes: 64 * MiB } }),
+    basePolicy({
+      limits: {
+        maxProcesses: 1,
+        maxProcessMemoryBytes: 64 * MiB,
+        maxJobMemoryBytes: 128 * MiB,
+        maxCpuTimeMs: 1000,
+      },
+    }),
   );
-  assert.equal('max_processes' in p, false);
-  assert.equal('max_process_memory_bytes' in p, false);
+  assert.equal(p.max_processes, 1);
+  assert.equal(p.max_process_memory_bytes, 64 * MiB);
+  assert.equal(p.max_job_memory_bytes, 128 * MiB);
+  assert.equal(p.max_cpu_time_ms, 1000);
 });
 
-test('★★ 混合时只写有效的那些', () => {
+test('★★★ 混合时四项全部映射（第 44 步后 cpu 也映射了）', () => {
+  /*
+   * 〔历史〕
+   * 第 34 步时这条断言是 "不该有 cpu 字段" ——
+   * 因为那时 maxCpuTimeMs 未实测、Rust 侧没装，
+   * 传过去会被 serde 静默忽略（TS 侧以为设了、实际没设）。
+   *
+   * 〔第 43 步实测有效、第 44 步装进沙箱〕
+   * → 现在应该映射，否则就是"能表达但没传下去"。
+   */
   const p = toRustPolicy(
     basePolicy({
-      limits: { maxProcesses: 4, maxCpuTimeMs: 5000, maxProcessMemoryBytes: 256 * MiB },
+      limits: {
+        maxProcesses: 4,
+        maxCpuTimeMs: 5000,
+        maxProcessMemoryBytes: 256 * MiB,
+        maxJobMemoryBytes: 512 * MiB,
+      },
     }),
   );
   assert.equal(p.max_processes, 4);
   assert.equal(p.max_process_memory_bytes, 256 * MiB);
-  assert.equal(Object.keys(p).some((k) => k.includes('cpu')), false, '不该有 cpu 字段');
+  assert.equal(p.max_job_memory_bytes, 512 * MiB);
+  assert.equal(p.max_cpu_time_ms, 5000, '第 44 步后 cpu 时间应映射');
 });
 
 // ══════════════════════════════════════════════════

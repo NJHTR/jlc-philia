@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 151,
+  "iteration": 152,
   "currentTask": null,
   "completed": [
     "patch",
@@ -143,7 +143,8 @@
     "fix-read-hardlink",
     "fix-list-hardlink",
     "fix-flaky-rename",
-    "measure-job-memory-cpu"
+    "measure-job-memory-cpu",
+    "quota-four-enforce"
   ],
   "history": [
     {
@@ -2121,6 +2122,19 @@
       "accept": "新增 2 条测试全过；全量 1726/1725/0 且连续 4 次稳定；九脚本全绿；JOB_MEMORY 与 CPU 时间实测生效",
       "acceptExit": 0,
       "approach": "\"不编\"是有证据才写；修 flaky 要搜遍所有同类断言"
+    },
+    {
+      "n": 152,
+      "task": "quota-four-enforce",
+      "title": "四项配额全部装进沙箱（配置→强制链路完整）；CPU 单位换算坑；断言的诊断力",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/main.rs 的 apply_quota 装四项（加 JOB_MEMORY 与 PerJobUserTimeLimit）+ Policy 加 max_job_memory_bytes/max_cpu_time_ms + sandbox-provider.ts 的 RustPolicy 与 toRustPolicy 映射四项 + 8 条端到端测试 + 破坏验证 5 条；docs 升 v1.39 新增 §55。 ★★★实测四项全部端到端生效：①policy.json 四项全部落盘 ②JOB_MEMORY=64MB 单进程分配100MB→退出码1含ALLOC100=false ③maxCpuTimeMs=2000 忙循环60秒→5.7秒结束 ④对照组不设CPU限额跑完。 ★CPU 单位换算的坑：policy.json 给毫秒，Win32 用 100ns 单位，ms × 10_000 = 100ns。如果忘了乘，PerJobUserTimeLimit=2000 就是 2000×100ns=0.2毫秒——进程连 node 初始化都来不及就被 Job 杀掉。实测（故意破坏后）：耗时 0.00 秒，status=null。 ★★★破坏③三次才抓到——断言的问题逐层暴露：只断言elapsed<30抓不到（正确换算5.7s✓、错误换算0.0s✓两者都满足）；加elapsed>=1.8仍抓不到（诚实说我没能在第二次就抓到）；加status!==null才抓到。教训：断言要指向原因不只是发现问题——elapsed<30只说明\"没跑满\"太弱；elapsed>=1.8说明\"限额数值对\"但0秒时信息误导成\"太短\"；status!==null说明\"进程真的启动过\"直接指向\"被杀得太快\"。三个一起才有完整诊断力。 ★★两条过时的断言（同一类问题的第二次）：①\"混合时只写有效的那些\"原断言cpu字段不该出现→现在应该映射 ②\"未实现的配额不写进policy\"原断言JOB_MEMORY/CPU不该写→现在四项全映射。为什么原来是对的——第34步时这两项未实测、Rust侧没装，传过去serde会静默忽略（TS侧以为设了实际没设），不传是对的。为什么现在必须改——实测有效、沙箱真的装了，不传才是错的（那是\"能表达但没传下去\"）。教训：\"不改\"与\"改\"都可能是对的，关键是有没有新的证据。 破坏验证 5/5：①不装JOB_MEMORY抓1条 ②不装CPU时间抓1条 ③CPU单位换算错抓1条 ④不映射maxJobMemoryBytes（TS侧丢失）抓5条 ⑤不映射maxCpuTimeMs抓4条。④⑤抓到4-5条——TS侧丢失会让policy.json与端到端全部挂。 ★★配额链路最终状态：表达✅判定（五项全有实测依据）✅校验三层✅映射（四项全映射）✅落盘✅强制（四项全装）✅产品装配✅。五项落实情况：maxProcesses表达/映射/强制/实测全✅；maxProcessMemoryBytes全✅；maxJobMemoryBytes全✅；maxCpuTimeMs全✅；maxWallClockMs表达✅强制✅（由execConfined定时器实现，不需要映射到RustPolicy）。这一条链路（配置→强制）现在完整了。 全量 1734/1733/0；连续3次全量全部通过；破坏验证5/5；九脚本全绿。",
+      "testsBefore": 1726,
+      "testsAfter": 1734,
+      "accept": "新增 8 条测试全过；全量 1734/1733/0 且连续 3 次稳定；破坏验证 5/5 抓到且还原干净；九脚本全绿；五项配额配置→强制链路完整",
+      "acceptExit": 0,
+      "approach": "断言要指向原因不只是发现问题；\"不改\"与\"改\"都可能是对的，关键是有没有新证据"
     }
   ],
   "blocked": [],
@@ -2128,7 +2142,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "在 apply_quota 里装 JOB_MEMORY 与 CPU 时间（已实测有效但沙箱侧还没装）",
+  "next": "推进 §9.4 诊断 + 自修复（sandbox doctor），或 P4 性能门禁",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

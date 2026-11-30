@@ -58,7 +58,8 @@ use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_JOB_TIME,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
 };
 
 const EXIT_SANDBOX_FAILED: u8 = 125;
@@ -99,6 +100,24 @@ struct Policy {
     max_processes: Option<u32>,
     #[serde(default)]
     max_process_memory_bytes: Option<u64>,
+    /*
+     * ★ 第 44 步（实测见 §54.2）：整树内存上限。
+     *
+     * 〔与 max_process_memory_bytes 的区别〕
+     * 前者限制**单个**进程；这个限制**所有进程之和**。
+     * 两者独立检查，都设时以更严的为准。
+     */
+    #[serde(default)]
+    max_job_memory_bytes: Option<u64>,
+    /*
+     * ★ 第 44 步（实测见 §54.3）：整树 CPU 时间上限（毫秒）。
+     *
+     * 〔为什么单位是毫秒而不是 100ns〕
+     * policy.json 是给人看的；毫秒是自然单位。
+     * 换算成 Win32 的 100ns 在这里做。
+     */
+    #[serde(default)]
+    max_cpu_time_ms: Option<u64>,
 }
 
 fn default_write_scope() -> String {
@@ -1342,9 +1361,16 @@ unsafe fn apply_quota(process: HANDLE, policy: &Policy) -> Option<HANDLE> {
     unsafe {
         let want_processes = policy.max_processes;
         let want_memory = policy.max_process_memory_bytes;
+        /* ★ 第 44 步：两项新配额（实测有效） */
+        let want_job_memory = policy.max_job_memory_bytes;
+        let want_cpu_ms = policy.max_cpu_time_ms;
 
-        /* 两项都没设 → 不建 Job（省一次系统调用） */
-        if want_processes.is_none() && want_memory.is_none() {
+        /* 全都没设 → 不建 Job（省一次系统调用） */
+        if want_processes.is_none()
+            && want_memory.is_none()
+            && want_job_memory.is_none()
+            && want_cpu_ms.is_none()
+        {
             return None;
         }
 
@@ -1377,6 +1403,33 @@ unsafe fn apply_quota(process: HANDLE, policy: &Policy) -> Option<HANDLE> {
         if let Some(bytes) = want_memory {
             flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY.0;
             info.ProcessMemoryLimit = bytes as usize;
+        }
+
+        /*
+         * ★ 第 44 步：整树内存上限（实测有效，见 §54.2）。
+         *
+         * 〔为什么必须有〕PROCESS_MEMORY 只管单个进程；
+         * agent 起 20 个各 900 MB 的进程就能吃光内存。
+         * JOB_MEMORY 管**整树之和**，补上这个缺口。
+         */
+        if let Some(bytes) = want_job_memory {
+            flags |= JOB_OBJECT_LIMIT_JOB_MEMORY.0;
+            info.JobMemoryLimit = bytes as usize;
+        }
+
+        /*
+         * ★ 第 44 步：整树 CPU 时间上限（实测有效，见 §54.3）。
+         *
+         * 〔为什么用 PerJobUserTimeLimit 而不是 PerProcessUserTimeLimit〕
+         * 整树更符合"这条命令能用多少 CPU"的语义；
+         * 按进程算的话，起 N 个进程就变成 N 倍预算。
+         *
+         * 〔单位换算〕Win32 用 100ns 单位；policy 给的是毫秒。
+         * ms × 10_000 = 100ns。
+         */
+        if let Some(ms) = want_cpu_ms {
+            flags |= JOB_OBJECT_LIMIT_JOB_TIME.0;
+            info.BasicLimitInformation.PerJobUserTimeLimit = (ms as i64) * 10_000;
         }
 
         if flags == 0 {
@@ -1427,6 +1480,19 @@ unsafe fn apply_quota(process: HANDLE, policy: &Policy) -> Option<HANDLE> {
                 desc.push_str(", ");
             }
             desc.push_str(&format!("memory<={} MiB", b / 1048576));
+        }
+        /* ★ 第 44 步：新增两项也进 note（可观测性） */
+        if let Some(b) = want_job_memory {
+            if !desc.is_empty() {
+                desc.push_str(", ");
+            }
+            desc.push_str(&format!("job-memory<={} MiB", b / 1048576));
+        }
+        if let Some(ms) = want_cpu_ms {
+            if !desc.is_empty() {
+                desc.push_str(", ");
+            }
+            desc.push_str(&format!("cpu<={} ms", ms));
         }
         eprintln!("jlc-sandbox-note: 配额已装 —— {desc}");
 

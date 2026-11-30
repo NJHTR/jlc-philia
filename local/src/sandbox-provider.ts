@@ -98,6 +98,16 @@ export interface RustPolicy {
    */
   max_processes?: number;
   max_process_memory_bytes?: number;
+  /*
+   * ★ 第 44 步：整树内存与 CPU 时间（第 43 步实测有效）。
+   *
+   * 〔为什么现在才加〕
+   * 第 34 步时它们还是 unknown —— 传过去 Rust 侧没装，
+   * 于是 TS 侧以为设了、实际没设（静默失效）。
+   * 「未实测就不传」是对的；现在测过了，Rust 侧也装了，才传。
+   */
+  max_job_memory_bytes?: number;
+  max_cpu_time_ms?: number;
 }
 
 /**
@@ -200,6 +210,14 @@ export function toRustPolicy(policy: SandboxPolicy): RustPolicy {
       out.max_process_memory_bytes = limits.maxProcessMemoryBytes;
     }
 
+    /* ★ 第 44 步：这两项第 43 步才实测有效，Rust 侧也才装上 */
+    if (limits.maxJobMemoryBytes !== undefined) {
+      out.max_job_memory_bytes = limits.maxJobMemoryBytes;
+    }
+    if (limits.maxCpuTimeMs !== undefined) {
+      out.max_cpu_time_ms = limits.maxCpuTimeMs;
+    }
+
     /*
      * ★ 未实现的配额必须**报到 stderr**。
      *
@@ -207,12 +225,13 @@ export function toRustPolicy(policy: SandboxPolicy): RustPolicy {
      * 运维设了 `maxCpuTimeMs: 5000` 却什么都没发生 ——
      * 那比"报错"危险得多：它让人误以为有保护。
      */
-    if (limits.maxCpuTimeMs !== undefined) {
-      process.stderr.write('jlc: 配额 maxCpuTimeMs 未实现（未实测），已忽略 —— 不要依赖它\n');
-    }
-    if (limits.maxJobMemoryBytes !== undefined) {
-      process.stderr.write('jlc: 配额 maxJobMemoryBytes 未实现（未单独实测），已忽略 —— 不要依赖它\n');
-    }
+    /*
+     * 〔第 44 步〕原来这里对 maxCpuTimeMs / maxJobMemoryBytes 打"未实现，已忽略"。
+     * 现在两项都实测有效且 Rust 侧真的装了 → 警告去掉。
+     *
+     * 〔仍然存在的限制〕maxWallClockMs 由 execConfined 的定时器实现，
+     * 不经过 policy —— 它不需要映射到这个结构。
+     */
   }
 
   return out;
