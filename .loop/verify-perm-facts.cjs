@@ -158,7 +158,38 @@ check('★★ D2 已实现（默认关闭，实测会破坏功能）',
 check('★★ D3 已实现且默认生效',
   /temp_write_sid/.test(main) && /temp_dir: Option<PathBuf>/.test(main));
 check('★ 缺 WFP', !/Fwpm/.test(main));
-check('★ 缺 Job Object', !/CreateJobObject/.test(main));
+/*
+ * 〔反转，第 33 步〕Job Object **已实现** —— 但**只为配额**。
+ * §8.1.5.1 实测：嵌套下 ACTIVE_PROCESS / PROCESS_MEMORY 有效，
+ * 而 KILL_ON_JOB_CLOSE 无效。
+ *
+ * 所以正确的断言是两段：
+ *   ① 有 CreateJobObject        （配额需要）
+ *   ② **没有**设 KILL_ON_JOB_CLOSE（生命周期仍靠 PID 树）
+ *
+ * ② 是关键：加了它就等于给"进程会被自动清理"的假保证。
+ */
+check('★★ Job Object 已实现（为配额）', /CreateJobObjectW/.test(main));
+/*
+ * 〔这条断言有个**已知盲点**，如实标注〕
+ *
+ * 自检结果（用样本测判别力）：
+ *   ✓ `flags |= KILL_ON_JOB_CLOSE.0 | ...`  → 能抓到
+ *   ✓ `LimitFlags = KILL_ON_JOB_CLOSE`      → 能抓到
+ *   ✗ `let k = KILL_ON_JOB_CLOSE.0; flags |= k;` → **抓不到**
+ *
+ * 经中间变量间接设置会绕过这两条正则。
+ * 要完全覆盖需要解析 AST —— 超出核验脚本的合理范围。
+ *
+ * **如实记在这里，不假装它是铁证。**
+ */
+check('★★★ 但**没设** KILL_ON_JOB_CLOSE（嵌套下无效，不放假保证）',
+  !/KILL_ON_JOB_CLOSE\.0\s*\|/.test(main) &&
+  !/LimitFlags[^;]*KILL_ON_JOB_CLOSE/.test(main));
+check('★★ 配额确实装配额（SetInformationJobObject 有 ACTIVE_PROCESS）',
+  /SetInformationJobObject/.test(main) && /JOB_OBJECT_LIMIT_ACTIVE_PROCESS/.test(main));
+check('★★ 生命周期仍靠 PID 树（kill_pid_tree 仍在调用）',
+  /kill_pid_tree\(/.test(main));
 check('★ 缺常驻授权缓存', !/marker|refresh/i.test(main));
 check('★ 缺诊断', !/diagnose/i.test(main));
 check('★ 有 125/126 退出码', main.includes('EXIT_SANDBOX_FAILED: u8 = 125')

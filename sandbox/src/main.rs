@@ -50,10 +50,16 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+    ResumeThread,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
     CREATE_UNICODE_ENVIRONMENT, INFINITE,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+};
 
 const EXIT_SANDBOX_FAILED: u8 = 125;
 const EXIT_SANDBOX_DENIED: u8 = 126;
@@ -78,6 +84,21 @@ struct Policy {
      */
     #[serde(default)]
     temp_dir: Option<PathBuf>,
+
+    /*
+     * ★ 第 33 步：资源配额（§8.1.5.1 实测嵌套下有效）。
+     *
+     * 〔为什么全可选〕不设 = 不限制。给默认值会让运维以为"有保护"，
+     * 而合理配额取决于工作负载（npm install 与 grep 差几个数量级）。
+     *
+     * 〔为什么只这两项〕
+     * 只有 ACTIVE_PROCESS / PROCESS_MEMORY 被实测证明有效。
+     * JOB_MEMORY 与 CPU 时间**未实测** —— 不装，免得给出假保证。
+     */
+    #[serde(default)]
+    max_processes: Option<u32>,
+    #[serde(default)]
+    max_process_memory_bytes: Option<u64>,
 }
 
 fn default_write_scope() -> String {
@@ -408,7 +429,7 @@ fn run() -> Res<u8> {
     }
 
     // ⑦ 执行
-    let code = unsafe { spawn_with_token(token, &command) };
+    let code = unsafe { spawn_with_token(token, &command, &policy) };
     unsafe { let _ = CloseHandle(token); }
     drop((logon_buf, ws_sid_buf, everyone_buf));
 
@@ -1301,7 +1322,119 @@ fn kill_pid_tree(root: u32) -> usize {
     killed
 }
 
-unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
+/// 给子进程装配额（§8.1.5.1 实测嵌套下有效）。
+///
+/// 〔为什么只装两项〕
+/// 只有 `ACTIVE_PROCESS` / `PROCESS_MEMORY` 被实测证明有效。
+/// `JOB_MEMORY` 与 CPU 时间**未实测** —— 不装，免得给出假保证。
+///
+/// 〔为什么不设 `KILL_ON_JOB_CLOSE`〕
+/// 实测嵌套下无效（§21.3）。设了会给人一种"进程会被自动清理"的假象。
+/// **宁可不设，也不给假保证。**
+///
+/// 〔一个如实记录的时间窗〕
+/// 当前在 `CreateProcessAsUserW` **之后**才 Assign —— 所以进程启动到入 Job
+/// 之间有一个**极短窗口**（微秒级），这期间它不受配额约束。
+/// 用 `CREATE_SUSPENDED` + `ResumeThread` 可以消除这个窗口，
+/// 但要改 flags 并确保 Resume 一定被调用（忘了会死锁）。
+/// **当前没做，如实记在这里。**
+unsafe fn apply_quota(process: HANDLE, policy: &Policy) -> Option<HANDLE> {
+    unsafe {
+        let want_processes = policy.max_processes;
+        let want_memory = policy.max_process_memory_bytes;
+
+        /* 两项都没设 → 不建 Job（省一次系统调用） */
+        if want_processes.is_none() && want_memory.is_none() {
+            return None;
+        }
+
+        let job = match CreateJobObjectW(None, PCWSTR::null()) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("jlc-sandbox-note: 配额未生效 —— CreateJobObjectW 失败: {e}");
+                return None;
+            }
+        };
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        let mut flags = 0u32;
+
+        if let Some(n) = want_processes {
+            /*
+             * 〔为什么 n 必须 ≥ 1〕
+             * `ACTIVE_PROCESS = 0` 在 Win32 里表示"不限制" ——
+             * 而调用方写 0 很可能想说"一个都不许"。
+             * local 侧的 validateLimits 已经拒了 0，这里双保险。
+             */
+            if n == 0 {
+                eprintln!("jlc-sandbox-note: 配额未生效 —— max_processes=0 语义歧义（Win32 里表示不限制），已忽略");
+            } else {
+                flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS.0;
+                info.BasicLimitInformation.ActiveProcessLimit = n;
+            }
+        }
+
+        if let Some(bytes) = want_memory {
+            flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY.0;
+            info.ProcessMemoryLimit = bytes as usize;
+        }
+
+        if flags == 0 {
+            let _ = CloseHandle(job);
+            return None;
+        }
+
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT(flags);
+
+        let set = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if set.is_err() {
+            let e = windows::Win32::Foundation::GetLastError();
+            eprintln!("jlc-sandbox-note: 配额未生效 —— SetInformationJobObject 失败: {}", e.0);
+            let _ = CloseHandle(job);
+            return None;
+        }
+
+        /*
+         * AssignProcessToJobObject。
+         *
+         * 〔为什么可能失败〕
+         * 若本进程已在外部 Job 里，Windows 8+ **允许**嵌套 assign。
+         * 但某些 Job 配置会禁止嵌套 —— 那就会失败。
+         * 失败时报 note，不阻断命令。
+         */
+        if let Err(e) = AssignProcessToJobObject(job, process) {
+            eprintln!("jlc-sandbox-note: 配额未生效 —— AssignProcessToJobObject 失败: {e}");
+            let _ = CloseHandle(job);
+            return None;
+        }
+
+        /*
+         * 〔为什么打这个 note〕
+         * 让调用方能确认"配额真的装上了"。
+         * 没有这条，"配额没装"与"配额装了但没生效"无法区分。
+         */
+        let mut desc = String::new();
+        if let Some(n) = want_processes {
+            desc.push_str(&format!("processes<={n}"));
+        }
+        if let Some(b) = want_memory {
+            if !desc.is_empty() {
+                desc.push_str(", ");
+            }
+            desc.push_str(&format!("memory<={} MiB", b / 1048576));
+        }
+        eprintln!("jlc-sandbox-note: 配额已装 —— {desc}");
+
+        Some(job)
+    }
+}
+
+unsafe fn spawn_with_token(token: HANDLE, command: &[String], policy: &Policy) -> Res<u32> {
     unsafe {
         /*
          * ★ 先解析脚本类型 —— .cmd/.bat/.ps1 必须由解释器执行。
@@ -1377,6 +1510,22 @@ unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
             )
         })?;
 
+        /*
+         * ★ 第 33 步：给这个子进程装配额。
+         *
+         * 〔依据〕§8.1.5.1 实测：嵌套 Job 下 ACTIVE_PROCESS 与
+         * PROCESS_MEMORY **仍然有效**（与 KILL_ON_JOB_CLOSE 不同）。
+         *
+         * 〔为什么建独立 Job 而不是复用外层的〕
+         * 我们看不到外层 Job 的句柄 —— 它属于调用方（serve / DSH）。
+         * 建内层 Job 只为配额；生命周期仍靠 PID 树。
+         *
+         * 〔为什么不设 KILL_ON_JOB_CLOSE〕
+         * 实测嵌套下无效（§21.3）。设了会给人一种"进程会被自动清理"的假象 ——
+         * 而实际不会。**宁可不设，也不给假保证。**
+         */
+        let job = apply_quota(pi.hProcess, policy);
+
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut code: u32 = 0;
         GetExitCodeProcess(pi.hProcess, &mut code).map_err(|e| format!("GetExitCodeProcess: {e}"))?;
@@ -1395,6 +1544,18 @@ unsafe fn spawn_with_token(token: HANDLE, command: &[String]) -> Res<u32> {
          *
          * 〔为什么先杀孙子再杀父〕见 descendants_of 的注释。
          */
+        /*
+         * ★ 第 33 步：Job 句柄在这里关。
+         *
+         * 〔为什么在 PID 树清理之前关〕
+         * PID 树清理不依赖 Job。而且关掉句柄后 Job 会被销毁 ——
+         * 若将来加了 KILL_ON_JOB_CLOSE，那会**杀掉进程树**，
+         * 与 PID 树清理重复但无害。
+         */
+        if let Some(h) = job {
+            let _ = CloseHandle(h);
+        }
+
         let command_pid = pi.dwProcessId;
         let killed = kill_pid_tree(command_pid);
         if killed > 0 {

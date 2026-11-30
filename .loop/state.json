@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 140,
+  "iteration": 141,
   "currentTask": null,
   "completed": [
     "patch",
@@ -132,7 +132,8 @@
     "impl-step29-pre-execute",
     "impl-step30-command-rules",
     "impl-step31-wfp-network",
-    "impl-step32-quota"
+    "impl-step32-quota",
+    "impl-step33-quota-rs"
   ],
   "history": [
     {
@@ -1967,6 +1968,19 @@
       "accept": "新增 26 条测试全过；全量 1645/1644/0；破坏验证 9/9 抓到且还原干净；verify-probe 91 条；六脚本全绿；配额实测结论进文档 §8.1.5.1",
       "acceptExit": 0,
       "approach": "假阴性比假阳性更危险；判读门槛对齐被测量本身；没有对照组不能归因"
+    },
+    {
+      "n": 141,
+      "task": "impl-step33-quota-rs",
+      "title": "第二段第 33 步：沙箱 exe 真的装配额（5 项端到端实测 + 对照组）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/main.rs 加 apply_quota（约100行）+ Policy 加 max_processes/max_process_memory_bytes + 8 条端到端测试 + 破坏验证 5 条；docs 升 v1.28 新增 §46。 ★★实测五项全对：①不配额→无\"配额已装\"note ②max_processes=2→\"配额已装——processes<=2\" ③max_processes=0→\"语义歧义\"报出且命令仍成功 ④64MiB限额+分配256MiB→RangeError无ALLOCATED ⑤对照组不限额→ALLOCATED。④⑤是批判性的一对：没有⑤，\"分配失败\"可能归因于node环境而不是配额。 ★★为什么不设 KILL_ON_JOB_CLOSE：实测嵌套Job下无效（§21.3），设了会给人一种\"进程会被自动清理\"的假象而实际不会。宁可不设也不给假保证。生命周期仍走PID树。 ★为什么只装两项配额：只有 ACTIVE_PROCESS / PROCESS_MEMORY 被实测证明有效；JOB_MEMORY 与 CPU 时间未实测——不装，装了会让人以为有保证而实际没有。 ★★一个如实记录的时间窗：当前在 CreateProcessAsUserW 之后才 AssignProcessToJobObject，所以进程启动到入Job之间有一个极短窗口（微秒级）不受配额约束。用 CREATE_SUSPENDED + ResumeThread 可消除，但要改flags并确保Resume一定被调用（忘了会死锁）。当前没做，如实记在函数注释。 ★max_processes=0 的双保险：local侧 validateLimits 拒绝（≥1）+ Rust侧 apply_quota 报\"语义歧义\"且不装。因为 ACTIVE_PROCESS=0 在Win32里表示\"不限制\"而调用方写0很可能想说\"一个都不许\"，语义歧义必须在两层都拦。 ★★一条核验断言的前提过时了：verify-perm-facts 里有 check(\"缺 Job Object\", !/CreateJobObject/.test(main))，写于\"还没有Job\"的年代。第33步加了Job（为配额），它挂了。这不是回归是前提过时。改成四条更精确的：有CreateJobObjectW（配额需要）、没设KILL_ON_JOB_CLOSE（生命周期仍靠PID树）、有SetInformationJobObject+ACTIVE_PROCESS（配额真装了）、kill_pid_tree仍在调用（生命周期没退化）。 ★★★我给新断言做了判别力自检并发现盲点：用伪造样本测\"没设KILL_ON_JOB_CLOSE\"——flags |= KILL_ON_JOB_CLOSE.0 | ... 能抓到、LimitFlags = KILL_ON_JOB_CLOSE 能抓到、let k = KILL_ON_JOB_CLOSE.0; flags |= k; 抓不到。经中间变量间接设置会绕过这两条正则。要完全覆盖需要解析AST——超出核验脚本合理范围。如实记在脚本注释里不假装铁证。 破坏验证 5/5：①根本装配额（两个Option置None）抓3条 ②max_processes=0被放行抓1条 ③不设ACTIVE_PROCESS抓1条 ④不Assign到Job（装了但没生效）抓1条 ⑤不打\"配额已装\"note抓3条。④最重要：证明测试不是只看note而是真在测分配失败。 ★破坏⑤抓到\"内存限额\"测试值得说明：因为那条测试断言stderr里有\"配额已装\"，这是间接依赖（把note存在当作配额已装的证据）。部分能接受——note是唯一可观测信号；但更直接的断言应该是\"分配失败\"本身（!ALLOCATED已经在了）。note断言是冗余保险不是主要证据。 ★★仍未接的一段：quota.ts 有 ResourceLimits，但 sandbox-provider.ts 生成的 RustPolicy 还没有这几个字段。所以\"配额能表达、沙箱能强制\"中间还差一段接线。 全量 1653/1652/0；破坏验证 5/5 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1645,
+      "testsAfter": 1653,
+      "accept": "新增 8 条端到端测试全过；全量 1653/1652/0；破坏验证 5/5 抓到且还原干净；六脚本全绿；配额 5 项实测（含对照组）",
+      "acceptExit": 0,
+      "approach": "不设无效的 KILL_ON_JOB_CLOSE（不放假保证）；只装实测有效的配额；断言判别力自检"
     }
   ],
   "blocked": [],
@@ -1974,7 +1988,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 33 步：在沙箱 exe 里真正设置 Job 配额（让 quota.ts 的判定变成实际约束）",
+  "next": "第二段第 34 步：把 quota.ts 的 ResourceLimits 接进 sandbox-provider 的 RustPolicy",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2630,10 +2644,10 @@
       "next": "真正隔离需要提权账户路径（§8.4，未实现）。"
     },
     {
-      "what": "配额只做了表达与判定，沙箱 exe 里还没真正设置 Job 配额",
-      "evidence": "quota.ts 没有调用任何 Win32；sandbox/src/main.rs 里没有 SetInformationJobObject 配额代码。",
-      "decision": "本轮只做表达与判定；如实标注\"还没装上\"。",
-      "next": "在 sandbox/src/main.rs 里按 policy 调 SetInformationJobObject。"
+      "what": "quota.ts 的 ResourceLimits 还没写进 sandbox-provider 的 RustPolicy",
+      "evidence": "sandbox-provider.ts 的 RustPolicy 类型里没有 max_processes/max_process_memory_bytes。",
+      "decision": "本轮只做 Rust 侧强制；接线未做。",
+      "next": "把 ResourceLimits 映射到 RustPolicy。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

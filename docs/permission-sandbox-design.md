@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.27
+# 工作区 · 权限 · 沙箱：完整设计 v1.28
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.27**（终态设计 + 二十五轮实测） |
+| 版本 | **v1.28**（终态设计 + 二十六轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -50,6 +50,7 @@
 | **v1.25** | **工作区级命令白名单落地；run_command 在产品里可用（需显式配规则）** | 第二十三轮（见 §43） |
 | **v1.26** | **★ WFP 过滤器安装实测需要管理员 → 未提权路径不做网络隔离（设计修正）** | 第二十四轮（见 §8.2.1 / §44） |
 | **v1.27** | **★ Job 配额在嵌套下实测**有效**（推翻"可能同样无效"）；生命周期无效≠配额无效** | 第二十五轮（见 §8.1.5.1 / §45） |
+| **v1.28** | **沙箱 exe 真的装配额（5 项端到端实测 + 对照组）；不设 KILL_ON_JOB_CLOSE** | 第二十六轮（见 §46） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -6139,3 +6140,151 @@ verify-probe    91 条断言（+10）
 **第一行之后的第二行值得强调**：本步只做了「表达与判定」，
 **沙箱 exe 里还没有真正调 `SetInformationJobObject` 设配额**。
 **所以配额目前是"能表达、能判定、但还没装上"。**
+---
+
+## 46. 第二十六轮：在沙箱 exe 里真的设置 Job 配额
+
+> 产出：`sandbox/src/main.rs` 加 `apply_quota`（约 100 行）+ 8 条端到端测试 + 破坏验证 5 条
+
+### 46.1 修的是第 45.10 节记的缺口
+
+> 本步只做了「表达与判定」，沙箱 exe 里还没有真正调 `SetInformationJobObject`。
+> **所以配额目前是「能表达、能判定、但还没装上」。**
+
+**本轮装上。**
+
+### 46.2 ★★ 实测：五项全部正确
+
+```text
+[①] 不配额                → 无"配额已装" note            ✅
+[②] max_processes=2       → "配额已装 —— processes<=2"    ✅
+[③] max_processes=0       → "语义歧义" 报出，命令仍成功    ✅
+[④] 64MiB 限额 + 分配 256MiB → RangeError，无 ALLOCATED   ✅
+[⑤] 对照组不限额，同样分配  → ALLOCATED                   ✅
+```
+
+**[④⑤] 是批判性的一对**：没有 ⑤，「分配失败」可能归因于 node 环境而不是配额。
+
+### 46.3 ★★ 为什么不设 `KILL_ON_JOB_CLOSE`
+
+**实测：嵌套 Job 下它无效**（§21.3）。
+
+**设了会给人一种「进程会被自动清理」的假象 —— 而实际不会。**
+
+> **宁可不设，也不给假保证。**
+
+**生命周期仍走 PID 树**（已有）。
+
+### 46.4 ★ 为什么只装两项配额
+
+只有 `ACTIVE_PROCESS` / `PROCESS_MEMORY` 被实测证明有效。
+
+**`JOB_MEMORY` 与 CPU 时间未实测 —— 不装。**
+装了会让人以为有保证，而实际没有。
+
+### 46.5 ★★ 一个如实记录的时间窗
+
+当前在 `CreateProcessAsUserW` **之后**才 `AssignProcessToJobObject`。
+
+**所以进程启动到入 Job 之间有一个极短窗口（微秒级），这期间不受配额约束。**
+
+用 `CREATE_SUSPENDED` + `ResumeThread` 可以消除这个窗口，
+但要改 flags 并确保 Resume 一定被调用（**忘了会死锁**）。
+
+**当前没做，如实记在函数注释里。**
+
+### 46.6 ★ `max_processes=0` 的双保险
+
+| 层 | 行为 |
+|---|---|
+| `local/src/quota.ts` 的 `validateLimits` | 拒绝（`≥ 1`） |
+| `sandbox/src/main.rs` 的 `apply_quota` | 报「语义歧义」且不装 |
+
+**`ACTIVE_PROCESS = 0` 在 Win32 里表示「不限制」** ——
+而调用方写 0 很可能想说「一个都不许」。**语义歧义必须在两层都拦。**
+
+### 46.7 ★★ 一条核验断言的前提过时了
+
+```js
+check('★ 缺 Job Object', !/CreateJobObject/.test(main));
+```
+
+**这条写于「还没有 Job」的年代。第 33 步加了 Job（为配额），它挂了。**
+
+**〔这不是回归，是前提过时。〕**
+
+**改成更精确的四条：**
+
+| 断言 | 含义 |
+|---|---|
+| 有 `CreateJobObjectW` | 配额需要 |
+| **没设** `KILL_ON_JOB_CLOSE` | 生命周期仍靠 PID 树 |
+| 有 `SetInformationJobObject` + `ACTIVE_PROCESS` | 配额真装了 |
+| `kill_pid_tree` 仍在调用 | 生命周期没退化 |
+
+### 46.8 ★★★ 我给新断言做了判别力自检（并发现盲点）
+
+用伪造样本测「没设 `KILL_ON_JOB_CLOSE`」这条：
+
+| 样本 | 能否抓到 |
+|---|---|
+| `flags \|= KILL_ON_JOB_CLOSE.0 \| ...` | ✅ 抓到 |
+| `LimitFlags = KILL_ON_JOB_CLOSE` | ✅ 抓到 |
+| `let k = KILL_ON_JOB_CLOSE.0; flags \|= k;` | **❌ 抓不到** |
+
+**经中间变量间接设置会绕过这两条正则。**
+
+**要完全覆盖需要解析 AST —— 超出核验脚本的合理范围。**
+
+> **如实记在脚本注释里，不假装它是铁证。**
+
+### 46.9 破坏验证：5 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 根本装配额（两个 Option 置 None） | **3 条** |
+| ② | `max_processes=0` 被放行 | 1 条 |
+| ③ | 不设 `ACTIVE_PROCESS` | 1 条 |
+| ④ | **不 Assign 到 Job**（装了但没生效） | 1 条 |
+| ⑤ | 不打「配额已装」note | **3 条** |
+
+**④ 是最重要的一条**：它证明「测试不是只看 note」，而是真的在测分配失败。
+
+### 46.10 ★ 破坏 ⑤ 抓到「内存限额」测试 —— 值得说明
+
+破坏 ⑤（改 note 文本）连「64MiB 限额下分配 256MiB 失败」也抓到了 ——
+因为那条测试断言 `stderr` 里有「配额已装」。
+
+**这是间接依赖**：它把「note 存在」当作「配额已装」的证据。
+
+**能接受吗？** 部分能 —— note 是**唯一的可观测信号**说明配额装上了。
+但**更直接的断言应该是「分配失败」本身**，那已经在了（`!ALLOCATED`）。
+**note 断言是冗余保险，不是主要证据。**
+
+### 46.11 验证
+
+```text
+sandbox-quota-e2e 测试   8/8
+全量测试                 1,653 tests / 1,652 pass / 0 fail
+破坏验证                 5/5 抓到且还原干净
+verify-perm-facts        60 条断言（Job 断言已更新）
+六脚本                   全绿
+```
+
+### 46.12 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 沙箱真正装配额 | **✅ 已完成** |
+| `JOB_MEMORY` / CPU 时间 | **未实测，未装** |
+| 消除「启动到入 Job」的时间窗 | **未做**（需 `CREATE_SUSPENDED`） |
+| 配额从 `local` 传到 `policy.json` | **未接** —— `quota.ts` 还没写进 policy |
+| macOS / Linux 后端 | 仅设计 |
+| 提权账户路径 | 未做 |
+| 隐藏账户 + 生命周期 | 未做 |
+| 诊断 + 自修复（§9.4） | 未做 |
+| P4 性能门禁 | 未做 |
+
+**第四行值得强调**：`quota.ts` 有 `ResourceLimits`，
+但 `sandbox-provider.ts` 生成的 `RustPolicy` **还没有这几个字段**。
+**所以「配额能表达、沙箱能强制」中间还差一段接线。**
