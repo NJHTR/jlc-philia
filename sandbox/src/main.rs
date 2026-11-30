@@ -141,6 +141,23 @@ fn main() -> ExitCode {
 /// 修复：给目录补一条"当前用户完全控制"ACE。
 ///
 /// 〔返回什么〕退出码 —— **只有 verified 才返回 0**。
+/// 只验证：当前用户对该目录是否有完全控制（强验证）。
+///
+/// 〔为什么单独一个入口〕
+/// 证明「强验证 > 中强度」需要能把验证**单独观察**：
+///   · 修复前 → false（没有我们的 ACE）
+///   · 修复后 → true
+/// 只有这样才能证明它真的在读 ACE，而不是只看 API 返回值。
+fn run_check_full_access(target: &Path) -> Res<u8> {
+    if !target.is_dir() {
+        eprintln!("jlc-sandbox: --check-full-access 需要一个目录");
+        return Ok(EXIT_SANDBOX_DENIED);
+    }
+    let ok = acl_repair::check_full_access(target);
+    println!("has-full-access={ok}");
+    Ok(if ok { 0 } else { EXIT_SANDBOX_DENIED })
+}
+
 fn run_repair_grant(target: &Path) -> Res<u8> {
     if !target.exists() {
         eprintln!("jlc-sandbox: REPAIR_REFUSED —— 路径不存在: {}", target.display());
@@ -194,6 +211,13 @@ fn run() -> Res<u8> {
     if let Some(pos) = args.iter().position(|a| a == "--repair-grant") {
         let target = args.get(pos + 1).ok_or("--repair-grant 后面要跟目录路径")?;
         return run_repair_grant(Path::new(target));
+    }
+    /*
+     * ★ 第 47 步：只验证不修复 —— 用于证明强验证真的在比对 ACE。
+     */
+    if let Some(pos) = args.iter().position(|a| a == "--check-full-access") {
+        let target = args.get(pos + 1).ok_or("--check-full-access 后面要跟目录路径")?;
+        return run_check_full_access(Path::new(target));
     }
     if let Some(pos) = args.iter().position(|a| a == "--repair-remove-package") {
         let target = args.get(pos + 1).ok_or("--repair-remove-package 后面要跟目录路径")?;

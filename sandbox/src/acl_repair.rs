@@ -36,9 +36,9 @@ use windows::Win32::Security::Authorization::{
     GRANT_ACCESS, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetTokenInformation,
-    OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenUser,
+    ACE_FLAGS, ACL, ACCESS_ALLOWED_ACE, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
+    EqualSid, GetAce, GetTokenInformation, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -207,6 +207,108 @@ fn read_ace_count(path: &std::path::Path) -> Option<u32> {
     }
 }
 
+/* ── 强验证 ────────────────────────────────────── */
+
+/// 强验证：遍历 DACL，确认**当前用户有 FILE_ALL_ACCESS 的 ALLOW ACE**。
+///
+/// 〔为什么需要〕
+/// 第 46 步的验证是"API 成功 + 重新读取成功"—— **中等强度**。
+/// 它不能确认 ACE 真的授给了**正确的人**。
+/// 若 `SetEntriesInAclW` 构造 new_dacl 时用错了 SID，
+/// API 仍会成功，但权限授给了别人 —— 那必须被抓到。
+///
+/// 〔三条判据〕
+///   ① ACE 是 ACCESS_ALLOWED_ACE
+///   ② trustee SID == 当前用户 SID（用 EqualSid，不是字符串比较）
+///   ③ 掩码包含 FILE_ALL_ACCESS
+///
+/// 〔返回什么〕true = 强验证通过。
+pub fn has_full_access_for_user(path: &std::path::Path, sid: &[u8]) -> bool {
+    unsafe {
+        let w = to_wide(path);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let code: WIN32_ERROR = GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        );
+        if code.0 != 0 || dacl.is_null() {
+            if !sd.0.is_null() {
+                let _ = LocalFree(HLOCAL(sd.0));
+            }
+            return false;
+        }
+
+        /*
+         * 〔怎么读 AceCount〕
+         * ACL 布局：AclRevision(u8) Sbz1(u8) AclSize(u16) AceCount(u16) Sbz2(u16)
+         * AceCount 在偏移 4，2 字节小端。
+         */
+        let p = dacl as *const u8;
+        let ace_count = u16::from_le_bytes([*p.add(4), *p.add(5)]);
+
+        let mut found = false;
+        for i in 0..ace_count {
+            let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+            if GetAce(dacl, i as u32, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+                continue;
+            }
+
+            /*
+             * ACE 头：AceType(u8) AceFlags(u8) AceSize(u16)。
+             * ACCESS_ALLOWED_ACE = 0x00。
+             * ACCESS_DENIED_ACE  = 0x01 —— 那不算"授给了"。
+             */
+            let ace_type = *(ace_ptr as *const u8);
+            if ace_type != 0 {
+                continue;
+            }
+
+            /*
+             * ACCESS_ALLOWED_ACE 布局：
+             *   ACE_HEADER(4) Mask(u32) SidStart(DWORD=UINT) ...
+             * 所以 Mask 在偏移 4，SID 在偏移 8。
+             */
+            let ace_bytes = ace_ptr as *const u8;
+            let mask = u32::from_le_bytes([
+                *ace_bytes.add(4),
+                *ace_bytes.add(5),
+                *ace_bytes.add(6),
+                *ace_bytes.add(7),
+            ]);
+            let ace_sid = PSID(ace_bytes.add(8) as *mut c_void);
+
+            /*
+             * 〔为什么用 EqualSid 而不是比字节〕
+             * SID 的域与 RID 是**小端**存的多字节整数，
+             * 逐字节比较在跨域 SID 上会出错。EqualSid 是 Win32 的正确做法。
+             */
+            let same_user = EqualSid(ace_sid, PSID(sid.as_ptr() as *mut c_void)).is_ok();
+            if !same_user {
+                continue;
+            }
+
+            /*
+             * 〔为什么用 & 而不是 ==〕
+             * 掩码可能还带别的位。只要包含 FILE_ALL_ACCESS 就算有完全控制。
+             */
+            if (mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS {
+                found = true;
+                break;
+            }
+        }
+
+        let _ = LocalFree(HLOCAL(sd.0));
+        found
+    }
+}
+
 /* ── 修复 ──────────────────────────────────────── */
 
 /// 给目录补一条"当前用户完全控制"ACE。
@@ -348,7 +450,28 @@ pub fn grant_current_user_full_control(path: &std::path::Path) -> RepairOutcome 
          * 那需要解析 ACE 结构（ACE_HEADER + ACCESS_ALLOWED_ACE）。
          * **当前没做** —— 如实记在这里，不假装是强验证。
          */
-        let verified = after.is_some();
+        /*
+         * ★★★ 第 47 步：**强验证**。
+         *
+         * 〔第 46 步是什么强度〕
+         * `verified = after.is_some()` —— 中等强度：
+         * "API 成功 + 重新读取成功"，但**没确认 ACE 真的授给了正确的人**。
+         *
+         * 〔为什么中强度不够〕
+         * SetNamedSecurityInfoW 成功只说明"DACL 被写成了 new_dacl"。
+         * 若 SetEntriesInAclW 构造 new_dacl 时**用错了 SID**，
+         * API 仍会成功 —— 但权限授给了别人。
+         *
+         * 〔强验证做什么〕遍历 DACL 每个 ACE，确认：
+         *   ① 是 ACCESS_ALLOWED_ACE（不是 DENY）
+         *   ② trustee SID == 当前用户（EqualSid，不是字节比较）
+         *   ③ 掩码包含 FILE_ALL_ACCESS
+         *
+         * 〔顺带修了幂等问题〕
+         * 强验证检查"ACE 现在存在"，所以幂等时仍 true ——
+         * 那比之前的 `a > b` 更符合语义。
+         */
+        let verified = has_full_access_for_user(path, &sid);
 
         if !verified {
             eprintln!(
@@ -393,6 +516,17 @@ fn is_foreign_package_sid(sid: PSID) -> bool {
         let txt = String::from_utf16_lossy(slice);
         let _ = LocalFree(HLOCAL(s.0 as *mut c_void));
         txt.starts_with("S-1-15-2-")
+    }
+}
+
+/// ★ 第 47 步：对外的强验证入口（只检查，不改）。
+///
+/// 〔为什么单独包一层〕
+/// has_full_access_for_user 需要 SID；调用方不该自己取 SID。
+pub fn check_full_access(path: &std::path::Path) -> bool {
+    match current_user_sid() {
+        Some(sid) => has_full_access_for_user(path, &sid),
+        None => false,
     }
 }
 

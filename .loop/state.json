@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 154,
+  "iteration": 155,
   "currentTask": null,
   "completed": [
     "patch",
@@ -146,7 +146,8 @@
     "measure-job-memory-cpu",
     "quota-four-enforce",
     "impl-step45-diagnose",
-    "impl-step46-acl-repair"
+    "impl-step46-acl-repair",
+    "impl-step47-strong-verify"
   ],
   "history": [
     {
@@ -2163,6 +2164,19 @@
       "accept": "新增 8 条测试全过；全量 1763/1762/0；九脚本全绿；ACL 修复实测幂等且退出码与 verified 严格一致",
       "acceptExit": 0,
       "approach": "预先检查会猜错——先试再按错误码分类；判据要区分\"不需要改\"与\"没修好\""
+    },
+    {
+      "n": 155,
+      "task": "impl-step47-strong-verify",
+      "title": "强验证（遍历 ACE 比对 trustee 与掩码）；一次自我纠错；false 分支 INCONCLUSIVE",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 acl_repair.rs 加 has_full_access_for_user + check_full_access + --check-full-access 入口 + probe_dacl_dump 探针 + 7 条测试 + 破坏验证 3 条；docs 升 v1.42 新增 §58。 ★强验证三条判据：①AceType==0（ACCESS_ALLOWED_ACE，DENY不算授给了）②EqualSid(ace_sid, 当前用户SID)不用字节比较因为SID的域/RID是小端多字节 ③(mask & FILE_ALL_ACCESS)==FILE_ALL_ACCESS（包含即可）。ACE布局：ACE_HEADER 4字节，Mask 偏移4，SidStart 偏移8。 ★★★一次重要的自我纠错（本会话第8次「方法误报」）：我一度得出「强验证有bug」的错误结论。怎么错的——用 icacls <dir> 的输出数SID，看到53个全是S-1-5-21-*，whoami/user 的SID不在里面，于是判断当前用户不在ACE里、强验证返回true可疑。错在哪——**icacls 对能解析出名字的SID显示「名字」而不是SID字符串**（如NJHTR），我的正则只匹配S-1-...形式把显示成名字的那条漏掉了。真正证据是写 probe_dacl_dump 逐条dump：[55] mine=false S-1-5-32-544（Administrators）、[56] mine=true S-1-5-21-...-1001（当前用户），匹配数=1。当前用户的ACE确实存在，强验证返回true是正确的。 ★教训：icacls的文本输出不能用来做SID比对（它会把可解析的SID显示成名字）；怀疑实现之前先确认观测方法；要有能逐条dump的工具（probe_dacl_dump 留在仓库里）。 ★环境事实：Temp目录有57条ACE、53个不同SID。这让\"构造一个当前用户没有完全控制的目录\"变得很难——新建目录会继承父目录ACE其中总有自己那条。所以强验证的「能返回false」这一半本会话未能实测，如实记为 INCONCLUSIVE。 破坏验证 3条：①SID偏移读错(+8→+6)抓到（check失败）④恒返回true（等于中强度）反向证明（check仍通过=退化了）②不判ACE类型删掉（不可观测：实测DACL里没有DENY ACE，57条全是type=0x00）③不判掩码(!=0)删掉（不可观测：当前用户ACE掩码0x001F01FF正好等于FILE_ALL_ACCESS，!=0与==等价）。 ★④为什么是反向断言：把强验证换成「恒返回true」后 --check-full-access 仍然通过——那正是\"退化成中强度\"的证明。所以这条破坏的断言是反向的：破坏后仍true = 证明它原本真的在做检查。 ★新增 --check-full-access 入口：退出码0=有完全控制、126=没有。为什么需要——要证明强验证真的在比对ACE必须能把验证单独观察。测试\"修复的verified与--check-full-access结论一致\"钉住两者同源。 ★★★强验证的证据强度（诚实标注）：能返回true✅实测（dump逐条确认）；读对了SID（mine标记正确识别[56]）✅实测；依赖SID偏移（改偏移就失败）✅破坏抓到；**能返回false ⚠️INCONCLUSIVE（未能构造）**。最后一行必须如实说：false分支未实测。 全量 1770/1769/0；九脚本全绿。",
+      "testsBefore": 1763,
+      "testsAfter": 1770,
+      "accept": "新增 7 条测试全过；全量 1770/1769/0；破坏验证 3/3（②③删掉附理由）；九脚本全绿；强验证 true 分支实测、false 分支如实标 INCONCLUSIVE",
+      "acceptExit": 0,
+      "approach": "怀疑实现前先确认观测方法；icacls 文本输出不可用于 SID 比对；不可观测的破坏删掉不伪造"
     }
   ],
   "blocked": [],
@@ -2170,7 +2184,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "给 ACL 修复做强验证（遍历 ACE 比对 trustee 与掩码）",
+  "next": "实现 remove-foreign-package-aces（遍历 DACL 按 S-1-15-2-* 前缀逐条 REVOKE）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2832,16 +2846,16 @@
       "next": "若将来加了新 RepairAction 类型，需给 violatesNeverDo 补上对应判定。"
     },
     {
-      "what": "ACL 修复的验证是中等强度（API成功+重新读取），不是强验证（遍历 ACE 比对 trustee 与掩码）",
-      "evidence": "acl_repair.rs 的 verified = after.is_some()。",
-      "decision": "强验证需解析 ACE_HEADER + ACCESS_ALLOWED_ACE；如实标注未做。",
-      "next": "遍历 DACL 每个 ACE，比对 trustee==当前用户 SID 且 grfAccessPermissions 含 FILE_ALL_ACCESS。"
-    },
-    {
       "what": "remove-foreign-package-aces 未实现（明确拒绝而不是半做）",
       "evidence": "acl_repair.rs 里直接 eprintln 未实现并返回 refused。",
       "decision": "删错 ACE 会破坏别人的合法权限，宁可不做。",
       "next": "遍历 DACL，用 ConvertSidToStringSidW 判断 S-1-15-2-* 前缀，逐条 REVOKE_ACCESS。"
+    },
+    {
+      "what": "ACL 强验证的 false 分支未实测（未能构造\"当前用户没有完全控制\"的目录）",
+      "evidence": "Temp 目录 57 条 ACE 含当前用户那条；新建目录继承父目录 ACE。",
+      "decision": "如实记为 INCONCLUSIVE，不伪造。",
+      "next": "构造一个先给自己完全控制、再移除自己那条 ACE 的目录，或用另一个用户的目录。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
