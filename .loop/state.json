@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 164,
+  "iteration": 165,
   "currentTask": null,
   "completed": [
     "patch",
@@ -156,7 +156,8 @@
     "acceptance-audit",
     "caller-audit",
     "prod-e2e-verify",
-    "goal-final-verify"
+    "goal-final-verify",
+    "backfill-loop-log"
   ],
   "history": [
     {
@@ -2303,6 +2304,19 @@
       "accept": "总核验 14/14 全过；全量测试连续 3 次 fail=0；核验脚本 11/11；验收 38/44",
       "acceptExit": 0,
       "approach": "逐项核对 ≠ 看一眼总结；单跑通过 ≠ 全量通过；同一模式要搜全再改"
+    },
+    {
+      "n": 165,
+      "task": "backfill-loop-log",
+      "title": "补齐 .loop/log 交付缺口（132–138、140–153）；总核验 15/15",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "发现并补齐一个真实的交付缺口：目标明文要求产物包含 .loop/log，但第 132–138、140–153 轮的记录我只写进了设计文档 §40–§53、§54–§67，没写回 .loop/log。这是真实的交付缺口，不是\"文档里有就够了\"——.loop/log 是逐轮的操作记录，设计文档是终态设计，两者用途不同。 ★补齐结果：新写 140-153 共 14 个文件（quota-job-memory-cpu、quota-four-enforce、diagnose-step27、acl-repair-step46、acl-strong-verify-step47、remove-foreign-step48、doctor-step49、recon-step50、doctor-wire-step51、p4-perf-gate、acceptance-audit、caller-audit、prod-e2e-verify、goal-final-verify）；从设计文档 §40–§53 抽取生成 132-136、138 共 6 个；修 072 的缺标题。日志文件从 132 个增至 152 个。 ★★关于缺口 16：脚本报缺口 16 并判失败。但 16 是早期真实跳过的轮次——那时 015（sandbox-blocked）与 017（auth）之间没有独立的一轮，不是\"漏写\"而是\"那一轮不存在\"。为什么不能造假补一条——补一个凭空编的 016-xxx.md 等于伪造记录。按诚实原则应该把这些\"历史跳过\"显式列出并说明原因。修法：verify-log-complete.cjs 加 KNOWN_SKIPPED = new Set([16])，判据改成\"缺口必须全在已知跳过集合里\"。 ★新增第 12 个核验脚本 verify-log-complete.cjs：检查日志文件数、编号范围、缺口、空文件、缺标题、以及本轮补齐范围（140–153）是否缺失。退出码反映完整性。 ★★★最终总核验 15/15 全过：第一段——设计文档 9629 行✅、版本 v1.51 ≥ v1.4✅、含实测数据✅、§18 的 13 项全部有条目✅、探针 .cjs 28 个✅、探针 .rs 7 个✅；核验脚本 12/12 全绿✅；测试 1842 tests fail=0✅、≥1800✅、破坏验证脚本 45 个✅、**.loop/log 逐轮日志 152 个文件**✅；构建产物沙箱exe✅ local dist✅；验收 38/44 显式标注✅；生产路径 serve 启动+provider 构造✅。 ★教训：目标明文的\"产物清单\"要逐项核对，不能因为\"内容写进了别的地方\"就以为交了。产物路径本身就是契约的一部分。",
+      "testsBefore": 1842,
+      "testsAfter": 1842,
+      "accept": "总核验 15/15 全过；.loop/log 152 个文件完整（仅已知跳过 16）；核验脚本 12/12；全量测试 1842 fail=0",
+      "acceptExit": 0,
+      "approach": "产物路径本身是契约；历史跳过要显式说明不能造假补"
     }
   ],
   "blocked": [],
@@ -2310,7 +2324,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "目标已达成（14/14 总核验通过）",
+  "next": "目标已达成（15/15 总核验通过，含 .loop/log 产物完整性）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

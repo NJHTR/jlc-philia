@@ -55,7 +55,7 @@ console.log('\n[核验脚本]');
 const VERIFIES = [
   'verify-perm', 'verify-perm-facts', 'verify-perm-coverage', 'verify-goal',
   'verify-probe', 'verify-sandbox2', 'verify-acceptance', 'verify-acc-25-42',
-  'verify-race-capacity', 'verify-callers', 'verify-prod-e2e',
+  'verify-race-capacity', 'verify-callers', 'verify-prod-e2e', 'verify-log-complete',
 ];
 let verifyFailed = 0;
 for (const v of VERIFIES) {
@@ -75,6 +75,10 @@ ck('测试数量 ≥ 1800', mTests !== null && Number(mTests[1]) >= 1800, mTests
 /* ── ⑤ 破坏验证脚本 ── */
 const destroys = fs.readdirSync('.loop').filter((f) => /^destroy-.*\.cjs$/.test(f));
 ck('破坏验证脚本入仓', destroys.length >= 25, `${destroys.length} 个`);
+
+/* ── ⑤b .loop/log 产物（目标明文要求） ── */
+const logs = fs.readdirSync('.loop/log').filter((f) => /^\d{3}-.*\.md$/.test(f));
+ck('.loop/log 逐轮日志存在', logs.length >= 100, `${logs.length} 个文件`);
 
 /* ── ⑥ 构建产物 ── */
 console.log('\n[构建产物]');
