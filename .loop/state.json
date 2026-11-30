@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 147,
+  "iteration": 148,
   "currentTask": null,
   "completed": [
     "patch",
@@ -139,7 +139,8 @@
     "verify-acceptance-matrix",
     "impl-step37-write-quota",
     "acceptance-25-42",
-    "fix-hardlink-nlink"
+    "fix-hardlink-nlink",
+    "fix-read-hardlink"
   ],
   "history": [
     {
@@ -2065,6 +2066,19 @@
       "accept": "新增 8 条测试全过；全量 1707/1706/0；破坏验证 5/5 抓到且还原干净；八脚本全绿；硬链接写侧已修、读侧如实标注未修",
       "acceptExit": 0,
       "approach": "先验证计划是否可行（realpath 不行）；误伤调查后再上线；未修的部分用断言钉住"
+    },
+    {
+      "n": 148,
+      "task": "fix-read-hardlink",
+      "title": "修读侧硬链接泄漏；发现 grep 遍历完全绕过路径检查（第二条读取路径）",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出 tools-fs.ts 在 resolveInWorkspace 加 rejectHardlink + grep 遍历加 nlink 检查 + 9 条测试 + 破坏验证 5 条；docs 升 v1.35 新增 §52。 ★修的是第51.6节记的缺口：FileFence 只管写不管读，所以\"读一个跨边界硬链接会读到工作区外的内容\"仍然存在。 ★放在 resolveInWorkspace 而不是 FileFence：三个读工具（read_file/grep/list）全部经过 resolveInWorkspace，在那里加一次检查三条入口全覆盖。为什么不给 FenceOp 加 read——那要改 FenceResult/调用方/测试的语义，而读工具的路径解析本来就不经过 FileFence。 ★★★顺带发现：grep 完全绕过路径检查。resolveInWorkspace 只在入口检查用户给的路径，但 grep 会遍历目录对每个 entry 直接 readFile(full)——不经过它。所以工作区里放一个硬链接文件，grep 会遍历到它直接读内容，泄漏照旧。为什么只加在 resolveInWorkspace 上不够——那条只挡住\"用户明确指定这个文件\"，遍历是一条独立的读取路径，两条都要覆盖。修法：遍历循环里复用已有的 stat 结果（多取一个 nlink），零额外成本。 ★★list 也遍历但只泄漏名字不泄漏内容（知道有个这个名字不等于内容泄漏，那个文件名在工作区里本来就可见）。修它的代价很低但严重性低，本轮如实标注未修，并在测试里钉住\"list 不带 content 字段\"。 ★★一个必须放行的情形：文件不存在时必须返回 null 而不是抛错。原因：不存在的路径不可能是硬链接；若这里抛错，read_file 对\"文件不存在\"会报 forbidden 而不是 not_found，模型会以为是权限问题而反复重试。破坏④抓到1条正是防这个。 ★★实测修复生效：resolveInWorkspace(plain.txt)→ok、resolveInWorkspace(innocent.txt)→forbidden(nlink=2)、read_file(plain.txt)→读到normal content、read_file(innocent.txt)→forbidden、grep(TOP-SECRET,\".\")→0条匹配不泄漏、grep(normal content,\".\")→找到plain.txt没误伤、grep(TOP-SECRET,\"innocent.txt\")→forbidden。 破坏验证 5/5：①resolveInWorkspace不检查抓3条 ②grep遍历时不查nlink（最隐蔽）抓1条 ③阈值写成>0误伤所有文件抓5条 ④不存在时也抛错抓1条 ⑤grep的nlink取自错字段抓1条。③抓到5条——误伤所有文件会让所有读工具全挂，覆盖面最广。 ★★这一轮的模式：同一个漏洞有多条路径。写(apply_patch)→FileFence✅第39步；读(用户指定)→resolveInWorkspace✅本轮；读(grep遍历)→grep的walk循环✅本轮；读(list遍历)→未修只泄漏名字。\"修了一个地方\"不等于\"修了所有地方\"，每加一道检查都要问：还有别的路径吗？ 全量 1716/1715/0；破坏验证 5/5 抓到且还原干净；八脚本全绿。",
+      "testsBefore": 1707,
+      "testsAfter": 1716,
+      "accept": "新增 9 条测试全过；全量 1716/1715/0；破坏验证 5/5 抓到且还原干净；八脚本全绿",
+      "acceptExit": 0,
+      "approach": "同一漏洞有多条路径——每加一道检查都要问\"还有别的路径吗\""
     }
   ],
   "blocked": [],
@@ -2072,7 +2086,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "修读侧硬链接泄漏（给 FenceOp 加 read，或在 resolveInWorkspace 做 nlink 检查）",
+  "next": "给 list 的遍历加 nlink 过滤（补完最后一条读取路径）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2740,10 +2754,10 @@
       "next": "若将来有非 apply_patch 的写入路径，单文件上限才有意义。"
     },
     {
-      "what": "读跨边界硬链接仍会泄漏工作区外内容（FileFence 的 FenceOp 没有 read）",
-      "evidence": "file-fence-hardlink.test.ts 断言 FenceOp 至今无 read。",
-      "decision": "本轮只修写侧；读侧由 resolveInWorkspace 负责，而它同样看不出硬链接。",
-      "next": "给 FenceOp 加 read，或在 resolveInWorkspace 里做 nlink 检查。"
+      "what": "list 遍历时会列出硬链接的文件名与大小（不泄漏内容）",
+      "evidence": "read-hardlink.test.ts 断言 list 会列出 innocent.txt 且 entry 无 content 字段。",
+      "decision": "严重性低（文件名在工作区本来就可见），如实标注未修。",
+      "next": "若在意，在 list 的 walk 里对每个 file entry 判 nlink。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

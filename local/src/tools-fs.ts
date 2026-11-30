@@ -13,6 +13,7 @@
  */
 
 import { readFile, readdir, stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import {
   ToolError,
@@ -26,6 +27,45 @@ import {
  * **这是权限的执行点**（范式 §2.2："权限范围：工具是权限的执行点，不是提示词"）。
  * 三重检查：① 必须有工作区授权 ② 不能是绝对路径 ③ 解析后必须在工作区内。
  */
+/**
+ * ★ 第 40 步：目标是硬链接时拒绝。
+ *
+ * 〔为什么需要〕硬链接不是"链接文件"，而是**同一份 inode 的多个名字**。
+ * 所以：
+ *   · 词法检查看不出（路径真的在根内）
+ *   · `realpath` 也看不出（实测两个名字的 realpath 不同）
+ * 只有 `nlink > 1` 能告诉你"这个文件还有别的名字"。
+ *
+ * 〔为什么读也要拒〕
+ * 读一个跨边界硬链接 = 读到工作区外的内容 = **数据泄漏**。
+ * 写侧已在 FileFence 修过（第 39 步）；这里是读侧。
+ *
+ * 〔为什么不区分"另一个名字是否在工作区外"〕
+ * 要知道那个必须枚举 inode 的所有名字 —— 全盘扫描，代价不可接受。
+ * 保守拒绝：多名字文件本来就罕见。
+ *
+ * 〔误伤调查〕实测 git clone --local 的仓库里，nlink>1 的文件
+ * 全在 .git/objects 下；而 .git 本来就不在"可读工具"的典型用途里
+ * （grep 会遍历它，但那会因为 deny 规则跳过）。
+ *
+ * 〔不存在时怎么办〕返回 null —— 新建/不存在的路径不可能是硬链接。
+ */
+function rejectHardlink(target: string, requested: string): void {
+  let st;
+  try {
+    st = statSync(target);
+  } catch {
+    /* 不存在 → 不可能是硬链接（新建会得到新 inode） */
+    return;
+  }
+  if (st.nlink > 1) {
+    throw new ToolError(
+      'forbidden',
+      `路径是硬链接（nlink=${String(st.nlink)}），可能指向工作区外，拒绝访问：${requested}`,
+    );
+  }
+}
+
 export function resolveInWorkspace(ctx: ToolRunContext, requested: string): string {
   if (ctx.workspaceRoot === null) {
     throw new ToolError('forbidden', '这个 agent 没有工作区授权');
@@ -39,6 +79,16 @@ export function resolveInWorkspace(ctx: ToolRunContext, requested: string): stri
   if (target !== base && !target.startsWith(base + sep)) {
     throw new ToolError('forbidden', `路径越界：${requested}`);
   }
+
+  /*
+   * ★ 第 40 步：词法检查之后，再做一次 inode 层面的检查。
+   *
+   * 〔为什么必须在词法之后〕
+   * 词法检查便宜（无 IO），能挡住绝大多数越界。
+   * inode 检查要 stat，有 IO 成本 —— 只在路径合法之后才值得做。
+   */
+  rejectHardlink(target, requested);
+
   return target;
 }
 
@@ -254,11 +304,23 @@ export function grepTool(): ToolDefinition<GrepArgs, GrepOutput> {
           if (!entry.isFile()) continue;
 
           let size: number;
+          let nlink: number;
           try {
-            size = (await stat(full)).size;
+            const st = await stat(full);
+            size = st.size;
+            nlink = st.nlink;
           } catch {
             continue;
           }
+          /*
+           * ★ 第 40 步：遍历时必须自己查硬链接。
+           *
+           * 〔为什么不能靠 resolveInWorkspace〕
+           * 那个只在**入口**检查用户给的路径。
+           * grep 遍历目录时对每个 entry 直接 readFile —— **不经过它**。
+           * 所以工作区里放一个硬链接文件，grep 会照读，泄漏照旧。
+           */
+          if (nlink > 1) continue;
           // 跳过超大文件：二进制/日志会把一次 grep 变成几秒
           if (size > MAX_FILE_BYTES) continue;
 

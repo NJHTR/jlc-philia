@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.34
+# 工作区 · 权限 · 沙箱：完整设计 v1.35
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.34**（终态设计 + 三十二轮实测） |
+| 版本 | **v1.35**（终态设计 + 三十三轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -57,6 +57,7 @@
 | **v1.32** | **★ 补 §12.2 两条写配额；发现它们互相矛盾（单文件那条是死代码）；顺带修复多文件 add 丢内容** | 第三十轮（见 §12.2.1 / §50） |
 | **v1.33** | **★ 验收 42 分两层实测：agent 造链接被拒，但预置的跨边界硬链接可被写入（防御纵深缺口）** | 第三十一轮（见 §15.2.1 / §51） |
 | **v1.34** | **★ 修硬链接缺口：realpath 行不通，改用 nlink>1；读侧仍未覆盖** | 第三十二轮（见 §51） |
+| **v1.35** | **★ 修读侧硬链接泄漏；发现 grep 遍历完全绕过路径检查；list 只泄漏名字未修** | 第三十三轮（见 §52） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -7148,6 +7149,144 @@ file-fence-hardlink 测试   8/8
 |---|---|
 | 写跨边界硬链接 | **✅ 已修** |
 | **读跨边界硬链接** | **仍存在**（`FenceOp` 无 read） |
+| Flaky 测试（`fsx-race`） | 既有，未修 |
+| #29–36（安装/账号） | 设计上不做（E3） |
+| `JOB_MEMORY` / CPU 时间实测 | 未做 |
+| macOS / Linux 后端 | 仅设计 |
+| 诊断 + 自修复（§9.4） | 未做 |
+| P4 性能门禁 | 未做 |
+---
+
+## 52. 第三十三轮：修读侧硬链接泄漏 —— 顺带发现 `grep` **完全绕过**路径检查
+
+> 产出：`tools-fs.ts` 加读侧 `nlink` 检查（入口 + grep 遍历）+ 9 条测试 + 破坏验证 5 条
+
+### 52.1 修的是第 51.6 节记的缺口
+
+> `FileFence` 只管写，不管读。
+> 所以「**读**一个跨边界硬链接会读到工作区外的内容」仍然存在。
+
+**本轮修了。**
+
+### 52.2 放在 `resolveInWorkspace` 而不是 `FileFence`
+
+**三个读工具（`read_file` / `grep` / `list`）全部经过 `resolveInWorkspace`** ——
+在那里加一次检查，三条入口全覆盖。
+
+**〔为什么不给 `FenceOp` 加 `'read'`〕**
+那要改 `FenceResult` / 调用方 / 测试的语义 —— 而读工具的路径解析
+本来就不经过 `FileFence`。**在 `resolveInWorkspace` 加更直接。**
+
+### 52.3 ★★★ 顺带发现：`grep` 完全绕过路径检查
+
+**`resolveInWorkspace` 只在入口检查用户给的路径。**
+
+**但 `grep` 会遍历目录**，对每个 entry 直接 `readFile(full)` —— **不经过它**。
+
+```ts
+// 修之前
+for (const entry of entries) {
+  ...
+  text = await readFile(full, 'utf8');   // ← 完全没检查
+}
+```
+
+**所以：工作区里放一个硬链接文件 → grep 会遍历到它 → 直接读内容 → 泄漏照旧。**
+
+**〔为什么只加在 `resolveInWorkspace` 上不够〕**
+那条只挡住「用户明确指定这个文件」；
+**遍历是一条独立的读取路径** —— 两条都要覆盖。
+
+**修法**：遍历循环里复用已有的 `stat` 结果（多取一个 `nlink`）：
+
+```ts
+const st = await stat(full);
+size = st.size;
+nlink = st.nlink;
+...
+if (nlink > 1) continue;   // ← 新增
+```
+
+**〔为什么复用而不是再 stat 一次〕** 上面已经 `await stat(full)` 拿 `size`
+—— 顺手取 `nlink` 零额外成本。
+
+### 52.4 ★★ `list` 也遍历，但**只泄漏名字不泄漏内容**
+
+`list` 遍历目录时会列出硬链接的**文件名与大小**。
+
+**那是「知道有个这个名字」，不是内容泄漏** ——
+那个文件名在工作区里本来就可见。
+
+**修它的代价很低**（已经 stat 了，取 nlink 就行），但**严重性低**。
+**本轮如实标注未修，并在测试里钉住「list 不带 content 字段」。**
+
+### 52.5 ★★ 一个必须放行的情形
+
+```ts
+try { st = statSync(target); }
+catch { return; }   // ← 不存在 → 放行
+```
+
+**〔为什么必须放行〕**
+不存在的路径**不可能是硬链接**。
+若这里抛错，`read_file` 对「文件不存在」会报 `forbidden` 而不是 `not_found`
+—— **那是错误的错误码**，模型会以为是权限问题而反复重试。
+
+**破坏 ④（不存在时也抛错）抓到 1 条** —— 正是防这个。
+
+### 52.6 实测：修复生效
+
+```text
+resolveInWorkspace(plain.txt)      → ok
+resolveInWorkspace(innocent.txt)   → forbidden（nlink=2）
+read_file(plain.txt)               → 读到 "normal content"
+read_file(innocent.txt)            → forbidden
+grep("TOP-SECRET", ".")            → 0 条匹配（不泄漏）
+grep("normal content", ".")        → 找到 plain.txt（没误伤）
+grep("TOP-SECRET", "innocent.txt") → forbidden
+```
+
+### 52.7 破坏验证：5 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | `resolveInWorkspace` 不检查 | **3 条** |
+| ② | **grep 遍历时不查 nlink**（最隐蔽） | 1 条 |
+| ③ | 阈值写成 `> 0`（误伤所有文件） | **5 条** |
+| ④ | 不存在时也抛错（错误码变 forbidden） | 1 条 |
+| ⑤ | grep 的 nlink 取自错字段（永远 1） | 1 条 |
+
+**③ 抓到 5 条** —— 误伤所有文件会让所有读工具全挂，覆盖面最广。
+
+### 52.8 ★★ 这一轮的模式：同一个漏洞有**多条路径**
+
+| 路径 | 检查点 | 状态 |
+|---|---|---|
+| 写（`apply_patch`） | `FileFence` | ✅ 第 39 步 |
+| 读（用户指定） | `resolveInWorkspace` | ✅ 本轮 |
+| 读（grep 遍历） | grep 的 walk 循环 | ✅ 本轮 |
+| 读（list 遍历） | —— | ⚠️ 只泄漏名字，未修 |
+
+> **「修了一个地方」不等于「修了所有地方」。**
+> **每加一道检查，都要问：还有别的路径吗？**
+
+### 52.9 验证
+
+```text
+read-hardlink 测试   9/9
+全量测试             1,716 tests / 1,715 pass / 0 fail
+破坏验证             5/5 抓到且还原干净
+八脚本               全绿
+```
+
+### 52.10 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 写侧硬链接 | ✅ |
+| 读侧（指定路径） | ✅ |
+| 读侧（grep 遍历） | ✅ |
+| **list 遍历泄漏文件名** | **未修**（严重性低） |
 | Flaky 测试（`fsx-race`） | 既有，未修 |
 | #29–36（安装/账号） | 设计上不做（E3） |
 | `JOB_MEMORY` / CPU 时间实测 | 未做 |
