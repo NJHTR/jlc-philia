@@ -98,7 +98,7 @@ test('并发写不同路径：互不干扰', async () => {
  * 这条测试同时检查三件事：互斥（maxActive === 1）、不丢更新（counter === N）、
  * 锁最终被释放。
  */
-test('withLock 并发时真正互斥，不丢更新，且最终释放锁', async () => {
+test('验收 15：并发写同一文件不丢更新（withLock 真正互斥）', async () => {
   await withTempDir(async (dir) => {
     const lockPath = join(dir, 'counter.lock');
     const N = 16;

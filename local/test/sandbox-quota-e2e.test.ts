@@ -131,7 +131,7 @@ test('★★★ max_processes=0 → 报"语义歧义"且不装（命令仍成功
 
 const ALLOC_256M = 'const a = Buffer.alloc(256*1024*1024); a.fill(1); console.log("ALLOCATED");';
 
-test('★★★ 64 MiB 限额下分配 256 MiB 失败', { timeout: TEST_TIMEOUT }, () => {
+test('★★★ 验收 26：内存受限（64 MiB 限额下分配 256 MiB 失败）', { timeout: TEST_TIMEOUT }, () => {
   if (!hasExe) return;
   const s = setup();
   try {

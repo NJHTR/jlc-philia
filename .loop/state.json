@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 143,
+  "iteration": 144,
   "currentTask": null,
   "completed": [
     "patch",
@@ -135,7 +135,8 @@
     "impl-step32-quota",
     "impl-step33-quota-rs",
     "impl-step34-limits-wiring",
-    "impl-step35-agent-limits"
+    "impl-step35-agent-limits",
+    "verify-acceptance-matrix"
   ],
   "history": [
     {
@@ -2009,6 +2010,19 @@
       "accept": "新增 12 条测试全过；全量 1675/1674/0；破坏验证 5/5 抓到且还原干净；六脚本全绿；配额配置→强制全链路实测",
       "acceptExit": 0,
       "approach": "两档降级（类型错丢字段/语义错丢整组）；注释必须与代码一致；破坏只改一行"
+    },
+    {
+      "n": 144,
+      "task": "verify-acceptance-matrix",
+      "title": "验收标准逐条核对（首次系统化）：32/44 有标注，4 缺测试，8 无实现",
+      "outcome": "PASS",
+      "strategy": "VERIFY",
+      "note": "产出 .loop/verify-acceptance.cjs（新核验脚本）+ acceptance-core.test.ts（5 条测试）+ 9 条验收标注；docs 升 v1.31 新增 §49。 ★目标要求\"验收标准 38 条逐条有对应测试\"，此前从未系统核对过。而且设计文档说\"38 条\"但 §15.2 表格实际列了 44 条——这是文档内部不一致，如实记下并修正标题。 ★★第一版核验脚本自己就错了（又一次\"先怀疑脚本\"）：按\"文件+关键词\"匹配报了33条找不到，但 local/test 里明明有101个文件。根因是 path.basename(\"sandbox-exec.test.ts\", \".ts\") → \"sandbox-exec.test\"，而前缀写的是 \"sandbox-exec.test.ts\"，startsWith 为 false。我把\"文件名\"当成了\"前缀\"而前缀多了一个 .ts。修法两边都归一化。这是本会话第7次核验脚本误报。 ★★第二版判据换硬了：只看测试名里显式的\"验收 N\"标注——关键词可能碰巧出现，注解是刻意的。结果：32/44 有标注，4 无标注（#16 #22 #25 #42），8 无实现（#29-#36）。 ★补了9条标注（只标真的在验的）：#2→tools-run的\"沙箱挡住写工作区外\"、#5→agent-workspace的\"agent真的能读文件\"、#10→network-policy的\"deny+未提权→unenforced\"、#15→fsx-race的\"withLock真正互斥\"、#22→mode-gate的\"缺justification\"、#23、#24→session-temp、#26→quota-e2e、#27→sandbox-provider的probe、#28→agent-activity的结构化错误码。 ★★新写了3条真测试（acceptance-core.test.ts）：#1 沙箱内能跑外部exe（原来sandbox-exec-class只验\"退出码0→succeeded\"，用一个直接exit 0的假进程也能过）；#3 写工作区成功（原来file-fence只验围栏判定allow，不证明文件真的写成功）；#11 进程树被杀（完全没有测试）。每条都配了对照组（§15.1方法论）。 ★★★验收11做了判别力自检：无沙箱跑\"后台spawn+父进程退出\"→孙进程PID 16476仍活着；沙箱内跑同样代码→孙进程被PID树清理。两者不同→测试有判别力。若两者相同测试就是假阳性。这是本轮唯一做了判别力自检的验收测试。 ★★8条无实现不是\"没测\"是\"功能不存在\"：#29install/#30status/#31uninstall/#32doctor/#33隐藏账号/#34提权账号/#35不建账号/#36helper——这一族全是\"安装/账号/helper\"，§16 E3 明说不做服务。所以是\"设计上不做\"不是\"忘了做\"，但验收标准里仍列着，文档应标注它们的例外状态。 ★仍未标注的4条：#22是标注识别问题（mode-gate里有测试）；#16单文件超8MB被拒/#25系统TEMP不可写/#42跨边界硬链接被拒是真缺测试。 ★★这份核对的真正价值：把\"逐条核对\"从\"靠记忆\"变成\"跑一个脚本\"，并且诚实区分三类（有标注/无标注/无实现）——混在一起会让人以为\"补个测试就行\"。 全量 1680/1679/0；七脚本全绿（新增 verify-acceptance）。",
+      "testsBefore": 1675,
+      "testsAfter": 1680,
+      "accept": "新增 5 条测试全过；全量 1680/1679/0；七脚本全绿；验收核对 32/44 有标注、4 缺测试、8 无实现",
+      "acceptExit": 0,
+      "approach": "核验脚本先自检；判据用显式注解而非关键词；验收 11 做判别力自检"
     }
   ],
   "blocked": [],
@@ -2016,7 +2030,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "系统核对验收标准 38 条逐条是否有对应测试（第二段完成条件之一）",
+  "next": "给 §15.2 表格里 #29-#36 标注 E3 例外状态；补 #16 #25 #42 三条测试",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2670,6 +2684,18 @@
       "evidence": "probe_wfp_filter.rs 实测 FwpmSubLayerAdd0/FwpmFilterAdd0 均返回 5 ERROR_ACCESS_DENIED。",
       "decision": "如实标注 unenforced + 礼貌性代理黑洞；不做假网络隔离。",
       "next": "真正隔离需要提权账户路径（§8.4，未实现）。"
+    },
+    {
+      "what": "验收 #16（单文件超 8 MB 被拒）、#25（系统 TEMP 不可写）、#42（跨边界硬链接被拒）缺测试",
+      "evidence": "verify-acceptance.cjs 报这 3 条无任何测试名匹配。",
+      "decision": "本轮只核对不补测试。",
+      "next": "各写一条测试。"
+    },
+    {
+      "what": "验收 #29-#36 共 8 条无实现（安装/账号/helper 一族，§16 E3 说不做服务）",
+      "evidence": "没有 install/status/uninstall/doctor 命令，未实现提权账号路径。",
+      "decision": "设计上不做，不是遗漏；但验收表仍列着，应在文档标注例外状态。",
+      "next": "在 §15.2 表格里给这 8 条标注\"E3 例外\"。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

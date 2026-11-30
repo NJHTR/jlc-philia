@@ -111,7 +111,7 @@ test('解析：多个工作区时取第一个（当前策略），全部列在 d
 // ② 工具真的能读（有授权）
 // ══════════════════════════════════════════════════
 
-test('★ 有授权：agent 真的能读文件（上上轮它说"我没有读文件的能力"）', async () => {
+test('★ 验收 5：读工作区成功（有授权时 agent 真的能读文件）（上上轮它说"我没有读文件的能力"）', async () => {
   await withRoot(async (root) => {
     const proj = join(root, 'proj');
     await mkdir(proj, { recursive: true });

@@ -68,7 +68,7 @@ test('★★ 未实现的后端 → unknown（不编）', () => {
 // ★★★ checkNetwork 的三种结果
 // ══════════════════════════════════════════════════
 
-test('★★★ deny + 未提权 → unenforced（不是 enforced，也不是错误）', () => {
+test('★★★ 验收 10：网络默认禁（deny）；未提权时如实报 unenforced', () => {
   const v = checkNetwork({ kind: 'deny' }, 'windows-restricted-token', false);
   assert.equal(v.kind, 'unenforced');
   if (v.kind === 'unenforced') {

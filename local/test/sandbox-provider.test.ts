@@ -224,7 +224,7 @@ test('★★ probe：exe 存在 → true', async () => {
   }
 });
 
-test('★★ probe：exe 不存在 → false', async () => {
+test('★★ 验收 27：沙箱就绪检查（probe：exe 不存在 → false）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sp-'));
   try {
     const p = new WindowsRestrictedTokenProvider({

@@ -119,7 +119,7 @@ test('★★★ read-only 可直接升到 danger-full-access（阶梯允许）',
 // ★★ 一次限制
 // ══════════════════════════════════════════════════
 
-test('★★★ 同一条命令只能升权一次', () => {
+test('★★★ 验收 23：同一条命令只能升权一次', () => {
   const ledger = new EscalationLedger();
   const argv = ['npm', 'install'];
 

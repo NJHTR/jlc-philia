@@ -219,7 +219,7 @@ test('L2：工具步骤带名字、参数摘要、结果摘要、耗时', () => 
   assert.equal(tool?.durationMs, 12);
 });
 
-test('L2：失败的工具有结构化错误码（不是让人猜文案）', () => {
+test('验收 28：错误码可区分（失败的工具有结构化错误码）', () => {
   const view = toStepView(step({
     results: [{
       call: { id: 'c', type: 'function', function: { name: 'read_file', arguments: '{"path":"x"}' } },

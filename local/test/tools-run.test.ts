@@ -139,7 +139,7 @@ test('★★★ 命令失败 → command-failed 且带退出码', { timeout: TES
   }
 });
 
-test('★★★ 沙箱挡住写工作区外（整条链真的过了沙箱）', { timeout: TEST_TIMEOUT }, async () => {
+test('★★★ 验收 2：写工作区外被拒（整条链真的过了沙箱）', { timeout: TEST_TIMEOUT }, async () => {
   const s = setup();
   try {
     const outside = join(s.dir, 'outside.txt');
