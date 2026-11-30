@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 159,
+  "iteration": 160,
   "currentTask": null,
   "completed": [
     "patch",
@@ -151,7 +151,8 @@
     "impl-step48-remove-foreign",
     "impl-step49-doctor",
     "impl-step50-recon",
-    "impl-step51-doctor-wire"
+    "impl-step51-doctor-wire",
+    "impl-step52-p4-gate"
   ],
   "history": [
     {
@@ -2233,6 +2234,19 @@
       "accept": "新增 16 条测试全过；全量 1831/1830/0；破坏验证 7/7 抓到且还原干净；九脚本全绿",
       "acceptExit": 0,
       "approach": "两个独立依据都要（marker 强 + 前缀弱）；\"看不清\"要单独区分于\"没问题\""
+    },
+    {
+      "n": 160,
+      "task": "impl-step52-p4-gate",
+      "title": "P4 性能门禁 PASS（0.07/0.03 ms，285 倍余量）；第 9 次方法误报；四门槛全部实测",
+      "outcome": "PASS",
+      "strategy": "IMPL+PROBE",
+      "note": "产出 .loop/probe-p4-perf.cjs（门禁）+ local/test/p4-output.test.ts 11 条 + 破坏验证 7 条；docs 升 v1.47 新增 §63。 ★★★实测 P4 PASS 两个数量级余量：输入 1MB、上限 20480 字节、门槛 <20ms（中位数 11 次）。truncate() 中位数 0.07ms（min 0.06 p95 0.53 max 0.53）；流式 collect 中位数 0.03ms（min 0.02 p95 0.09 max 0.09）。门槛 20ms 实测 0.07ms——285 倍余量。 ★为什么测两条路径：truncate(buf,limit) 用于已有一整块 Buffer 时；流式 collect 用于生产路径（execConfined 内部边收边丢）。流式那条更重要——它是 §13.2「不用缓全量再截」的实现。 ★★★第 9 次方法误报——我误判 truncate() 有 bug。现象：探针第一次跑报 truncated=true 输出字节=20484 超过上限 20480，看起来是 truncate() 没守住上限，我差点就这么写进文档。实际原因：探针自己的 makeOneMb 里 buf[0]=seed&0xff，「中」的 UTF-8 是 E4 B8 AD，把首字节改成 0x01 后后续 B8 AD 成了孤立续字节→解码器失步→整段产出替换符 U+FFFD（每个3字节）→输出 20484>20480。对照实验：corruptFirst=false→20480无FFFD；corruptFirst=true→20484含FFFD。确认是探针写坏数据，truncate() 本身没问题。第二次尝试也错了：改成 buf[mid]=ASCII，mid 落在某个多字节字符中间同样破坏编码。结论：任何对多字节内容的位置无关篡改都会破坏 UTF-8 流；而\"让每次输入不同\"本身没价值（Buffer.alloc 每次都是新内存）。最终写法：不做任何修改。 ★★规律：第9次误报几乎每次都发生在\"我为了测试方便改了一点数据\"的时候。 ★★★破坏①抓不到——这次是用例没造对。破坏把 UTF-8 边界回退的 end-=1 换成 break（退0步）。为什么抓不到：我原来的测试数据是「中文输出测试 abc 0123456789 」重复（每轮33字节），20480 恰好落在字符边界上，正常实现也退0步，破坏前后行为完全相同。修法：造一个\"截断点必然落在字符中间\"的输入（全填3字节汉字，limit=3n+1）。修后破坏①被抓到。 ★★破坏③抓不到——破坏本身写错了。我原来在 if 块后插入 if(limit<0) return{truncated:false}，那是不可达代码，真正的 return{truncated:true} 没被改。修法：直接改那个 return 里的 true→false。 ★★两种\"抓不到\"要分清：代码不可观测→删掉破坏写明理由；用例没造对→补测试；破坏写错了→重写破坏。本轮①是第二种③是第三种，都不是\"代码不可观测\"。 ★★性能断言为什么只放一条极宽松的：文档门槛 20ms 已在 probe-p4-perf.cjs 里测（0.07ms）。测试套件里放 20ms 会在并发负载下 flaky（§12.1.2：容量指标不该进共享测试）。所以测试套件里放 200ms——有 2857 倍余量，仍能抓到\"退化成先缓全量再截\"这类数量级回归。 破坏验证 7/7：①不做UTF-8边界回退（补测试后）②截断点用buf.length不截断抓到2条③截断分支truncated:false（重写破坏后）④<=写成< ⑤stdout上限20KB→80KB ⑥stderr上限8KB→80KB。 ★★四门槛最终状态：P1冷启动<300ms 实测46.2ms PASS；P2热路径<100ms 实测46.4ms PASS；P3已删除（授权本身0.137ms，无意义）；P4 1MB截断<20ms 实测0.07/0.03ms PASS本轮。四门槛（实际三项）全部实测可达。 全量 1842/1841/0；P4门禁 exit=0；九脚本全绿。",
+      "testsBefore": 1831,
+      "testsAfter": 1842,
+      "accept": "新增 11 条测试全过；全量 1842/1841/0；P4 门禁 PASS；破坏验证 7/7 抓到且还原干净；九脚本全绿",
+      "acceptExit": 0,
+      "approach": "为了测试方便改数据是最容易引入误报的地方；\"抓不到\"要分清是代码不可观测还是用例没造对"
     }
   ],
   "blocked": [],
@@ -2240,7 +2254,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "给 doctor 加 CLI 入口（jlc sandbox doctor），或转 P4 性能门禁",
+  "next": "给 doctor 加 CLI 入口（jlc sandbox doctor）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
