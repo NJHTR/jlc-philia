@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.37
+# 工作区 · 权限 · 沙箱：完整设计 v1.38
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.37**（终态设计 + 三十五轮实测） |
+| 版本 | **v1.38**（终态设计 + 三十六轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -60,6 +60,7 @@
 | **v1.35** | **★ 修读侧硬链接泄漏；发现 grep 遍历完全绕过路径检查；list 只泄漏名字未修** | 第三十三轮（见 §52） |
 | **v1.36** | **★ 补完 list 遍历 —— 四条路径（写/指定读/grep/list）全部覆盖硬链接** | 第三十四轮（见 §53） |
 | **v1.37** | **★ 修 rename 重试预算（时间预算+抖动）；实测 Windows 并发 rename 成功率恒 ~75%，800 是上限** | 第三十五轮（见 §12.1.1 / §54） |
+| **v1.38** | **★ JOB_MEMORY 与 CPU 时间限额实测有效（两项 unknown → enforced）；又修一条漏网 flaky** | 第三十六轮（见 §54） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -1761,6 +1762,8 @@ agent 跑 `node server.js &`
 |---|---|---|
 | 进程数上限 `ACTIVE_PROCESS` | 是 | **★ 实测有效**（见下） |
 | 内存上限 `PROCESS_MEMORY` | 是 | **★ 实测有效**（见下） |
+| 整树内存 `JOB_MEMORY` | 是 | **★ 实测有效**（第 43 步，见 §54.2） |
+| CPU 时间 `PerJobUserTimeLimit` | 是 | **★ 实测有效**（第 43 步，见 §54.3） |
 | `KILL_ON_JOB_CLOSE` | 是 | **实测无效** |
 
 **→ ★ 修正：配额**可以**依赖 Job；只有**生命周期**不能。**
@@ -7503,6 +7506,142 @@ read-hardlink 测试   10/10（新增 2 条）
 | Flaky 测试（`fsx-race`） | 既有，未修 |
 | #29–36（安装/账号） | 设计上不做（E3） |
 | `JOB_MEMORY` / CPU 时间实测 | 未做 |
+| macOS / Linux 后端 | 仅设计 |
+| 诊断 + 自修复（§9.4） | 未做 |
+| P4 性能门禁 | 未做 |
+---
+
+## 54. 第三十六轮：`JOB_MEMORY` 与 CPU 时间限额 —— 补完两项 `unknown`
+
+> 探针：`sandbox/src/bin/probe_job_quota.rs`（扩展）
+> 产出：`quota.ts` 两项 `unknown` → `enforced` + 28 条测试（+2）
+
+### 54.1 补的是 §45.5 留下的两项
+
+| 配额 | 第 32 步 | 第 43 步 |
+|---|---|---|
+| `maxProcesses` | enforced | enforced |
+| `maxProcessMemoryBytes` | enforced | enforced |
+| `maxJobMemoryBytes` | **unknown** | **enforced** |
+| `maxCpuTimeMs` | **unknown** | **enforced** |
+| `maxWallClockMs` | enforced | enforced |
+
+**当时标 `unknown` 的理由是「未实测」** ——
+而「同族 ≠ 同一个」是对的顾虑。**现在测了。**
+
+### 54.2 ★★★ 实测：`JOB_MEMORY` 有效
+
+```text
+[5] JOB_MEMORY = 64 MB（起 2 个各分配 ~100 MB 的进程）
+    SetInformationJobObject(JOB_MEMORY=64MB) → 0 (ERROR_SUCCESS)
+    进程 1 PID=2420  Assign → 0
+    进程 2 PID=28304 Assign → 0
+    PID=2420  退出码 = 4294901760 (0xFFFF0000)
+    PID=28304 退出码 = 4294901760 (0xFFFF0000)
+    Job 峰值内存：进程 59.9 MB / Job 64.5 MB
+    → 配额生效（峰值 64 MB ≥ 限额 64 MB 且有进程被杀）
+```
+
+**〔为什么必须起 2 个进程〕**
+`JOB_MEMORY` 是**整树**限额。单进程测不出来 —— 那是 `PROCESS_MEMORY`。
+两个进程各 ~100 MB → 合计 200 MB > 64 MB 才触发。
+
+**〔关键证据〕** 峰值卡在 **64.5 MB**（正好是限额），两个进程都被杀。
+
+### 54.3 ★★★ 实测：CPU 时间限额有效
+
+```text
+[6] PerJobUserTimeLimit = 2 秒（跑一个忙循环 60 秒的进程）
+    SetInformationJobObject(JOB_TIME=2s) → 0 (ERROR_SUCCESS)
+    子进程 PID=30480 Assign → 0
+    实际耗时 2.6 秒，退出码 3221225540
+    → 配额生效（2.6s 就结束，远短于 60s）
+```
+
+**〔诚实说明〕** 2.6 秒 vs 2 秒限额 —— 多出的 0.6 秒是**进程启动与 PowerShell 初始化**。
+限额是「用户 CPU 时间」，不含启动开销，所以略超是正常的。
+
+**〔这是嵌套场景下的实测〕** 探针自己在外部 Job 内（`[1] 本进程在外部 Job 内：true`）
+—— 所以「嵌套下 CPU 时间限额也有效」是有实测依据的。
+
+### 54.4 ★★ 为什么这次敢把 `unknown` 改成 `enforced`
+
+**第 32 步的顾虑是对的**：
+
+> 我们只实测了 `PROCESS_MEMORY`，没有单独测 `JOB_MEMORY`。
+> 两者同族，但**同族不等于同一个** —— 不编。
+
+**现在有了独立的实测证据**（各自的探针分支、各自的判读）。
+
+> **「不编」不是永远不写，而是「没有证据就不写」。有了证据就能写。**
+
+### 54.5 ★ 测试的更新（5 条，全部有依据）
+
+| 测试 | 改动 | 依据 |
+|---|---|---|
+| `maxJobMemoryBytes 是 unknown` | → `已实测有效（第 43 步）` | [5] 峰值卡 64.5MB |
+| `maxCpuTimeMs 是 unknown` | → `已实测有效（第 43 步）` | [6] 2.6s 结束 |
+| `describeQuotas 用 ✓ ✗ ?` | `?` → `✓`，并断言「没有 `?` 了」 | 全部 enforced |
+| `unenforcedQuotas 只留未强制` | 改用 `'none'` 后端造缺口 | Windows 下已无缺口 |
+| `hint 明确列出` | 同上，改用 `'none'` | 同上 |
+
+**〔为什么后三条要用 `'none'` 后端〕**
+Windows 后端下**所有 Job 配额都已是 enforced** ——
+「有缺口」的场景只能用没有 Job 的后端来构造。
+
+**这不是「改断言让它过」** —— 是**缺口消失后，测试的构造方式必须改变**。
+
+### 54.6 ★★★ 又一条 flaky 被修（第 150 轮的漏网）
+
+```text
+not ok 394 - ★★★ 200 并发写同一路径：全部成功、无残留
+```
+
+**这是那条原始 flaky 测试**（`fsx-race.test.ts`）。
+
+**第 150 轮我只改了新写的 `fsx-race-retry.test.ts`，漏了这条旧的** ——
+于是它继续偶发失败。
+
+**本轮按同样的推理改成「失败率 ≤ 5%」**，并注明严格容量断言在哪。
+
+**〔教训〕修一条 flaky 时，要搜遍所有同类断言** ——
+**同一个错误模式往往出现在不止一处。**
+
+**验证：连续跑 4 次全量，全部 `# fail 0`。**
+
+### 54.7 验证
+
+```text
+quota 测试          28/28（+2）
+全量测试            1,726 tests / 1,725 pass / 0 fail
+稳定性              连续 4 次全量全部通过
+探针                JOB_MEMORY 与 CPU 时间均实测生效
+```
+
+### 54.8 ★★ 配额链路的最终状态
+
+| 环节 | 状态 |
+|---|---|
+| 表达（`ResourceLimits`） | ✅ |
+| 判定（`quotaStatus`，**五项全部有实测依据**） | ✅ |
+| 校验（三层） | ✅ |
+| 映射（`toRustPolicy`） | ✅ |
+| 落盘（`policy.json`） | ✅ |
+| 强制（`apply_quota`） | ✅ 实现了两项 |
+| **产品装配**（agent 配置 → 强制） | ✅ |
+
+**〔仍未做〕`apply_quota` 只装了 `ACTIVE_PROCESS` 与 `PROCESS_MEMORY`。**
+`JOB_MEMORY` 与 CPU 时间**已实测有效，但沙箱侧还没装**。
+
+**→ 这是下一步。**
+
+### 54.9 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| `JOB_MEMORY` / CPU 时间**实测** | **✅ 本轮** |
+| `JOB_MEMORY` / CPU 时间**在沙箱里装** | **未做** |
+| #29–36（安装/账号） | 设计上不做（E3） |
 | macOS / Linux 后端 | 仅设计 |
 | 诊断 + 自修复（§9.4） | 未做 |
 | P4 性能门禁 | 未做 |

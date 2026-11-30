@@ -47,6 +47,7 @@ use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_JOB_TIME,
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, WaitForSingleObject, CREATE_NO_WINDOW,
@@ -54,6 +55,12 @@ use windows::Win32::System::Threading::{
 };
 
 const MEM_LIMIT_MB: usize = 32;
+
+/// JOB_MEMORY 限额（整树）
+const JOB_MEM_LIMIT_MB: usize = 64;
+
+/// CPU 时间限额（秒）
+const CPU_LIMIT_SECS: u32 = 2;
 const MEM_ALLOC_MB: usize = 256;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -203,6 +210,46 @@ fn query_active(job: HANDLE) -> Option<u32> {
             return None;
         }
         Some(info.ActiveProcesses)
+    }
+}
+
+/// 设 JOB_MEMORY 上限（整树，字节）。
+fn set_job_mem_limit(job: HANDLE, bytes: usize) -> u32 {
+    unsafe {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+        info.JobMemoryLimit = bytes;
+        let r = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if r.is_err() {
+            windows::Win32::Foundation::GetLastError().0
+        } else {
+            0
+        }
+    }
+}
+
+/// 设 PerJobUserTimeLimit（整树 CPU 时间，单位 100ns）。
+fn set_job_time_limit(job: HANDLE, hundred_ns: i64) -> u32 {
+    unsafe {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_TIME;
+        info.BasicLimitInformation.PerJobUserTimeLimit = hundred_ns;
+        let r = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if r.is_err() {
+            windows::Win32::Foundation::GetLastError().0
+        } else {
+            0
+        }
     }
 }
 
@@ -471,6 +518,144 @@ fn main() -> std::process::ExitCode {
     }
 
     // ── ④ 结论
+    // ── ⑤ JOB_MEMORY（整树内存）
+    /*
+     * 〔为什么要起 2 个进程〕
+     * JOB_MEMORY 是**整树**限额。单进程测不出来 —— 那是 PROCESS_MEMORY。
+     * 两个进程各分配 ~100 MB → 合计 200 MB > 64 MB 限额。
+     */
+    println!("\n[5] JOB_MEMORY = {} MB（起 2 个各分配 ~100 MB 的进程）", JOB_MEM_LIMIT_MB);
+    let mut job_mem_ok: Option<bool> = None;
+    unsafe {
+        let job = match CreateJobObjectW(None, PCWSTR::null()) {
+            Ok(h) => h,
+            Err(e) => {
+                println!("    CreateJobObjectW 失败: {e}");
+                return std::process::ExitCode::SUCCESS;
+            }
+        };
+        let sc = set_job_mem_limit(job, JOB_MEM_LIMIT_MB * 1024 * 1024);
+        println!("    SetInformationJobObject(JOB_MEMORY={}MB) → {} ({})", JOB_MEM_LIMIT_MB, sc, explain(sc));
+
+        if sc == 0 {
+            let alloc_code = format!(
+                "cmd /c powershell -NoProfile -Command \"$b=New-Object System.Collections.ArrayList; for($i=0;$i -lt 13;$i++){{ $x=New-Object byte[] 8388608; for($j=0;$j -lt $x.Length;$j+=4096){{$x[$j]=1}}; [void]$b.Add($x) }}; Write-Output DONE\""
+            );
+            let mut handles: Vec<(HANDLE, u32)> = Vec::new();
+            for n in 0..2 {
+                match spawn(&alloc_code) {
+                    Some((h, pid)) => {
+                        let a = AssignProcessToJobObject(job, h);
+                        let aerr = if a.is_err() { windows::Win32::Foundation::GetLastError().0 } else { 0 };
+                        println!("    进程 {} PID={pid} Assign → {} ({})", n + 1, aerr, explain(aerr));
+                        handles.push((h, pid));
+                    }
+                    None => println!("    进程 {} 创建失败", n + 1),
+                }
+            }
+
+            let mut any_killed = false;
+            for (h, pid) in &handles {
+                match wait_exit(*h, 90_000) {
+                    Some(code) => {
+                        println!("    PID={pid} 退出码 = {code} (0x{:08X})", code);
+                        if code != 0 {
+                            any_killed = true;
+                        }
+                    }
+                    None => println!("    PID={pid} 90s 未退出"),
+                }
+            }
+
+            let peak = query_peak_mem(job);
+            match peak {
+                Some((p, j)) => println!(
+                    "    Job 峰值内存：进程 {:.1} MB / Job {:.1} MB",
+                    p as f64 / 1048576.0,
+                    j as f64 / 1048576.0
+                ),
+                None => println!("    查不到 Job 峰值内存"),
+            }
+
+            /*
+             * 〔判读〕
+             * JOB 峰值 > 限额 → 限额没拦住
+             * JOB 峰值 ≈ 限额 且 有进程异常退出 → 限额生效
+             */
+            let job_peak = peak.map(|(_, j)| j).unwrap_or(0);
+            let limit_bytes = JOB_MEM_LIMIT_MB * 1024 * 1024;
+            if job_peak < limit_bytes / 2 {
+                println!("    → **测试无效**：JOB 峰值仅 {:.1} MB，几乎没分配", job_peak as f64 / 1048576.0);
+                job_mem_ok = None;
+            } else if job_peak >= limit_bytes && any_killed {
+                job_mem_ok = Some(true);
+                println!("    → 配额生效（峰值 {:.0} MB ≥ 限额 {} MB 且有进程被杀）", job_peak as f64 / 1048576.0, JOB_MEM_LIMIT_MB);
+            } else if job_peak >= limit_bytes && !any_killed {
+                job_mem_ok = Some(false);
+                println!("    → **配额未生效**（峰值超限但无进程被杀）");
+            } else {
+                job_mem_ok = None;
+                println!("    → 结果不确定：峰值 {:.0} MB，any_killed={any_killed}", job_peak as f64 / 1048576.0);
+            }
+
+            for (h, _) in &handles {
+                let _ = CloseHandle(*h);
+            }
+        }
+        let _ = CloseHandle(job);
+    }
+
+    // ── ⑥ CPU 时间（PerJobUserTimeLimit）
+    println!("\n[6] PerJobUserTimeLimit = {} 秒（跑一个忙循环 30 秒的进程）", CPU_LIMIT_SECS);
+    let mut cpu_ok: Option<bool> = None;
+    unsafe {
+        let job = match CreateJobObjectW(None, PCWSTR::null()) {
+            Ok(h) => h,
+            Err(e) => {
+                println!("    CreateJobObjectW 失败: {e}");
+                return std::process::ExitCode::SUCCESS;
+            }
+        };
+        /* 单位 100ns */
+        let hundred_ns = (CPU_LIMIT_SECS as i64) * 10_000_000;
+        let sc = set_job_time_limit(job, hundred_ns);
+        println!("    SetInformationJobObject(JOB_TIME={}s) → {} ({})", CPU_LIMIT_SECS, sc, explain(sc));
+
+        if sc == 0 {
+            let busy = "cmd /c powershell -NoProfile -Command \"$s=Get-Date; while(((Get-Date)-$s).TotalSeconds -lt 60){ $x=1; for($i=0;$i -lt 100000;$i++){$x=$x+1} }\"";
+            match spawn(busy) {
+                Some((h, pid)) => {
+                    let a = AssignProcessToJobObject(job, h);
+                    let aerr = if a.is_err() { windows::Win32::Foundation::GetLastError().0 } else { 0 };
+                    println!("    子进程 PID={pid} Assign → {} ({})", aerr, explain(aerr));
+
+                    let t0 = std::time::Instant::now();
+                    let exit = wait_exit(h, 120_000);
+                    let elapsed = t0.elapsed().as_secs_f64();
+                    println!("    实际耗时 {elapsed:.1} 秒，退出码 {:?}", exit);
+
+                    /*
+                     * 〔判读〕
+                     * 限额 {} 秒，若能杀掉 → 耗时应接近 {} 秒（而不是 60 秒）
+                     */
+                    if elapsed < (CPU_LIMIT_SECS as f64) + 10.0 {
+                        cpu_ok = Some(true);
+                        println!("    → 配额生效（{:.1}s 就结束，远短于 60s）", elapsed);
+                    } else if elapsed >= 55.0 {
+                        cpu_ok = Some(false);
+                        println!("    → **配额未生效**（跑满 {:.1}s）", elapsed);
+                    } else {
+                        cpu_ok = None;
+                        println!("    → 结果不确定（{:.1}s）", elapsed);
+                    }
+                    let _ = CloseHandle(h);
+                }
+                None => println!("    子进程创建失败"),
+            }
+        }
+        let _ = CloseHandle(job);
+    }
+
     println!("\n[结论]");
     println!("    嵌套 Job：{nested}");
     println!("    ACTIVE_PROCESS 有效：{}", match active_ok {
@@ -484,6 +669,16 @@ fn main() -> std::process::ExitCode {
         None => "测不出",
     });
 
+    println!("    JOB_MEMORY 有效：{}", match job_mem_ok {
+        Some(true) => "是",
+        Some(false) => "**否**",
+        None => "测不出",
+    });
+    println!("    CPU 时间限额有效：{}", match cpu_ok {
+        Some(true) => "是",
+        Some(false) => "**否**",
+        None => "测不出",
+    });
     println!("    对照组（无限额）成功：{}", match control_ok {
         Some(true) => "是",
         Some(false) => "**否**",

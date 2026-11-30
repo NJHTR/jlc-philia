@@ -40,21 +40,39 @@ test('★★★ windows 后端下 maxProcessMemoryBytes 是 enforced（实测）
   if (s[0] !== undefined) assert.match(s[0].note, /对照|峰值|PROCESS_MEMORY/);
 });
 
-test('★★★ maxJobMemoryBytes 是 unknown（未单独实测，不编 enforced）', () => {
+test('★★★ 验收 43：maxJobMemoryBytes 已实测有效（第 43 步）', () => {
   /*
-   * 〔为什么不编〕
-   * 我们只实测了 PROCESS_MEMORY。
-   * JOB_MEMORY 同族 —— 但同族不等于同一个。
+   * 〔历史〕第 32 步时它是 unknown —— 我们只测了 PROCESS_MEMORY，
+   * 而"同族不等于同一个"是对的顾虑。
+   *
+   * 〔第 43 步实测〕JOB_MEMORY = 64 MB，2 个进程各分配 ~100 MB：
+   *   → Job 峰值卡在 64.5 MB，两个进程退出码 0xFFFF0000。
    */
   const s = quotaStatus({ maxJobMemoryBytes: 64 * MiB }, 'windows-restricted-token');
-  assert.equal(s[0]?.enforcement, 'unknown');
-  if (s[0] !== undefined) assert.match(s[0].note, /未单独实测/);
+  assert.equal(s[0]?.enforcement, 'enforced');
+  if (s[0] !== undefined) assert.match(s[0].note, /实测有效/);
 });
 
-test('★★★ maxCpuTimeMs 是 unknown（从未测过）', () => {
+test('★★★ 没有 Job 的后端下 maxJobMemoryBytes 仍是 not-enforced', () => {
+  const s = quotaStatus({ maxJobMemoryBytes: 64 * MiB }, 'none');
+  assert.equal(s[0]?.enforcement, 'not-enforced');
+});
+
+test('★★★ 验收 43：maxCpuTimeMs 已实测有效（第 43 步）', () => {
+  /*
+   * 〔历史〕第 32 步时它是 unknown —— CPU 时间限制从未测过。
+   *
+   * 〔第 43 步实测〕PerJobUserTimeLimit = 2 秒，子进程忙循环 60 秒：
+   *   → 实际 2.6 秒就结束。
+   */
   const s = quotaStatus({ maxCpuTimeMs: 5000 }, 'windows-restricted-token');
-  assert.equal(s[0]?.enforcement, 'unknown');
-  if (s[0] !== undefined) assert.match(s[0].note, /未实测/);
+  assert.equal(s[0]?.enforcement, 'enforced');
+  if (s[0] !== undefined) assert.match(s[0].note, /实测有效/);
+});
+
+test('★★★ 没有 Job 的后端下 maxCpuTimeMs 是 not-enforced', () => {
+  const s = quotaStatus({ maxCpuTimeMs: 5000 }, 'none');
+  assert.equal(s[0]?.enforcement, 'not-enforced');
 });
 
 test('★★★ maxWallClockMs 是 enforced（定时器，不依赖 Job）', () => {
@@ -150,10 +168,13 @@ test('★★ describeQuotas 用 ✓ ✗ ? 区分三种', () => {
     'windows-restricted-token',
   );
   const d = describeQuotas(s);
+  /*
+   * 〔第 43 步之后〕maxJobMemoryBytes 与 maxCpuTimeMs 都已是 enforced → ✓
+   */
   assert.match(d, /✓ maxProcesses/);
-  /* maxJobMemoryBytes 是 unknown → ? */
-  assert.match(d, /\? maxJobMemoryBytes/);
-  assert.match(d, /\? maxCpuTimeMs/);
+  assert.match(d, /✓ maxJobMemoryBytes/);
+  assert.match(d, /✓ maxCpuTimeMs/);
+  assert.ok(!d.includes('?'), '第 43 步后所有配额都应是 ✓ 或 ✗，没有 ?');
 });
 
 test('★★ 未设配额时 describeQuotas 说"未设置"', () => {
@@ -161,13 +182,17 @@ test('★★ 未设配额时 describeQuotas 说"未设置"', () => {
 });
 
 test('★★★ unenforcedQuotas 只留未强制/未知的', () => {
+  /*
+   * 〔第 43 步之后〕maxCpuTimeMs 也是 enforced 了 ——
+   * 所以用"没有 Job 的后端"来造缺口。
+   */
   const s = quotaStatus(
-    { maxProcesses: 4, maxCpuTimeMs: 1000 },
-    'windows-restricted-token',
+    { maxProcesses: 4, maxCpuTimeMs: 1000, maxWallClockMs: 60_000 },
+    'none',
   );
   const gaps = unenforcedQuotas(s);
-  assert.equal(gaps.length, 1);
-  assert.equal(gaps[0]?.name, 'maxCpuTimeMs');
+  assert.equal(gaps.length, 2);
+  assert.deepEqual(gaps.map((g) => g.name).sort(), ['maxCpuTimeMs', 'maxProcesses']);
 });
 
 test('★★★ 全部强制时 hint 为空（不刷屏）', () => {
@@ -176,11 +201,15 @@ test('★★★ 全部强制时 hint 为空（不刷屏）', () => {
 });
 
 test('★★★ 有缺口时 hint 明确列出', () => {
-  const s = quotaStatus({ maxCpuTimeMs: 1000, maxProcesses: 4 }, 'windows-restricted-token');
+  /*
+   * 〔第 43 步之后〕Windows 后端下所有 Job 配额都已 enforced ——
+   * 用没有 Job 的后端来造缺口。
+   */
+  const s = quotaStatus({ maxProcesses: 4, maxCpuTimeMs: 1000 }, 'none');
   const h = unenforcedQuotaHint(s);
   assert.match(h, /未生效/);
+  assert.match(h, /maxProcesses/);
   assert.match(h, /maxCpuTimeMs/);
-  assert.match(h, /未验证/);
   assert.match(h, /不要依赖它们做边界/);
 });
 

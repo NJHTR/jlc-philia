@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 150,
+  "iteration": 151,
   "currentTask": null,
   "completed": [
     "patch",
@@ -142,7 +142,8 @@
     "fix-hardlink-nlink",
     "fix-read-hardlink",
     "fix-list-hardlink",
-    "fix-flaky-rename"
+    "fix-flaky-rename",
+    "measure-job-memory-cpu"
   ],
   "history": [
     {
@@ -2107,6 +2108,19 @@
       "accept": "新增 7 条测试全过；全量 1724/1723/0 且连续 4 次稳定；破坏验证 3/3；容量探针通过；八脚本全绿",
       "acceptExit": 0,
       "approach": "容量指标≠正确性指标——容量进探针、正确性进套件；EPERM 歧义靠文件系统状态而非错误消息区分"
+    },
+    {
+      "n": 151,
+      "task": "measure-job-memory-cpu",
+      "title": "JOB_MEMORY 与 CPU 时间限额实测有效（两项 unknown → enforced）；又修一条漏网 flaky",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/bin/probe_job_quota.rs 扩展 [5] JOB_MEMORY 与 [6] CPU 时间 + quota.ts 两项 unknown→enforced + 28 条测试（+2）；docs 升 v1.38 新增 §54。 ★★★实测 JOB_MEMORY 有效：JOB_MEMORY=64MB 起2个各分配~100MB的进程→两个进程退出码都是 0xFFFF0000，Job峰值卡在64.5MB（正好是限额）。为什么必须起2个进程——JOB_MEMORY是整树限额，单进程测不出来那是PROCESS_MEMORY，两个进程各~100MB合计200MB>64MB才触发。 ★★★实测 CPU 时间限额有效：PerJobUserTimeLimit=2秒跑一个忙循环60秒的进程→实际2.6秒就结束（退出码3221225540）。诚实说明：2.6秒vs2秒限额，多出的0.6秒是进程启动与PowerShell初始化，限额是\"用户CPU时间\"不含启动开销所以略超正常。这是在嵌套场景下实测的（探针自己在外部Job内）。 ★★为什么这次敢把 unknown 改成 enforced：第32步的顾虑是对的——\"我们只实测了PROCESS_MEMORY没有单独测JOB_MEMORY，两者同族但同族不等于同一个，不编\"。现在有了独立的实测证据（各自的探针分支、各自的判读）。\"不编\"不是永远不写，而是\"没有证据就不写\"，有了证据就能写。 ★5条测试更新全部有依据：maxJobMemoryBytes是unknown→已实测有效、maxCpuTimeMs是unknown→已实测有效、describeQuotas的?→✓并断言没有?了、unenforcedQuotas改用none后端造缺口、hint改用none。为什么后三条要用none后端——Windows后端下所有Job配额都已是enforced，\"有缺口\"的场景只能用没有Job的后端构造。这不是\"改断言让它过\"而是缺口消失后测试构造方式必须改变。 ★★★又一条 flaky 被修（第150轮的漏网）：not ok 394 - 200并发写同一路径全部成功无残留，这是那条**原始** flaky 测试（fsx-race.test.ts）。第150轮我只改了新写的 fsx-race-retry.test.ts 漏了这条旧的，于是它继续偶发失败。本轮按同样推理改成\"失败率≤5%\"并注明严格容量断言在哪。教训：修一条 flaky 时要搜遍所有同类断言——同一个错误模式往往出现在不止一处。验证连续跑4次全量全部 # fail 0。 ★★配额链路最终状态：表达✅ 判定（五项全部有实测依据）✅ 校验三层✅ 映射✅ 落盘✅ 强制（apply_quota只装了两项）✅ 产品装配✅。仍未做：apply_quota 只装了 ACTIVE_PROCESS 与 PROCESS_MEMORY，JOB_MEMORY 与 CPU 时间已实测有效但沙箱侧还没装——这是下一步。 全量 1726/1725/0；连续跑4次全量全部通过；九脚本全绿。",
+      "testsBefore": 1724,
+      "testsAfter": 1726,
+      "accept": "新增 2 条测试全过；全量 1726/1725/0 且连续 4 次稳定；九脚本全绿；JOB_MEMORY 与 CPU 时间实测生效",
+      "acceptExit": 0,
+      "approach": "\"不编\"是有证据才写；修 flaky 要搜遍所有同类断言"
     }
   ],
   "blocked": [],
@@ -2114,7 +2128,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "继续推进剩余缺口：JOB_MEMORY/CPU 时间实测，或诊断+自修复（§9.4）",
+  "next": "在 apply_quota 里装 JOB_MEMORY 与 CPU 时间（已实测有效但沙箱侧还没装）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

@@ -151,29 +151,41 @@ export function quotaStatus(
 
   if (limits.maxJobMemoryBytes !== undefined) {
     /*
-     * 〔为什么是 unknown〕
-     * 我们只实测了 `PROCESS_MEMORY`，没有单独测 `JOB_MEMORY`。
-     * 两者同族，但**同族不等于同一个** —— 不编。
+     * ★ 第 43 步：**已实测有效**。
+     *
+     * 实测：JOB_MEMORY = 64 MB，2 个进程各分配 ~100 MB
+     *   → Job 峰值卡在 64.5 MB，两个进程退出码 0xFFFF0000。
+     *
+     * 〔此前标 unknown 的理由已消失〕
+     * 之前只测了 PROCESS_MEMORY，没有单独测 JOB_MEMORY ——
+     * 那时"同族不等于同一个"是对的顾虑。现在测过了。
      */
     out.push({
       name: 'maxJobMemoryBytes',
-      enforcement: windowsJob ? 'unknown' : 'not-enforced',
+      enforcement: windowsJob ? 'enforced' : 'not-enforced',
       note: windowsJob
-        ? 'JOB_MEMORY：**未单独实测**（PROCESS_MEMORY 有效，但不等于 JOB_MEMORY 有效）'
+        ? 'JOB_MEMORY：嵌套 Job 下实测有效（峰值卡在限额，两进程均被杀）'
         : `后端 ${backend} 没有 Job Object，无法强制`,
     });
   }
 
   if (limits.maxCpuTimeMs !== undefined) {
     /*
-     * 〔为什么是 unknown〕
-     * `PerJobUserTimeLimit` 的有效性**从未测过**。
-     * 在嵌套 Job 下，CPU 时间累积在哪一层是未知的。
+     * ★ 第 43 步：**已实测有效**。
+     *
+     * 实测：PerJobUserTimeLimit = 2 秒，子进程忙循环 60 秒
+     *   → 实际 2.6 秒就结束（退出码 0xC0000004 / STATUS_CONTROL_C_EXIT 族）。
+     *
+     * 〔注意：这个限制不受 windowsJob 影响〕
+     * 实测是在**本进程已在外部 Job 内**（嵌套）的条件下做的 ——
+     * 所以嵌套下也有效。而没有 Job Object 的后端当然没有这个能力。
      */
     out.push({
       name: 'maxCpuTimeMs',
-      enforcement: 'unknown',
-      note: 'PerJobUserTimeLimit：**未实测**（嵌套下时间累积在哪一层未知）',
+      enforcement: windowsJob ? 'enforced' : 'not-enforced',
+      note: windowsJob
+        ? 'PerJobUserTimeLimit：嵌套 Job 下实测有效（2s 限额下 2.6s 结束）'
+        : `后端 ${backend} 没有 Job Object，无法强制`,
     });
   }
 
