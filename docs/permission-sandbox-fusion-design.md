@@ -162,64 +162,183 @@ A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4
 
 ---
 
-## 八、设计进度
+## 八、设计进度（阶段一完成）
 
-| 能力 | 设计文档 | 实测探针 | INCONCLUSIVE |
+### 8.1 全部 27 项已设计
+
+| 层 | 能力 | 出处数 | 关键实测 |
 |---|---|---|---|
-| A6 读白名单解析 | ✅（23 处出处） | 读源码 | 0 |
-| A7 deny-read 增量状态 | ✅（30 处） | `probe_materialize` | 0（发现 codex 破坏性缺陷） |
-| A8 grant 生命周期 | ✅（28 处） | 读 `acl.ts` 430 行 | 0 |
-| A9 路径互斥 | ✅（5 处） | `probe_mutex`（8 并发→恰好 1 GOT） | 0 |
-| A10 拒绝 reparse | ✅（23 处） | `probe_reparse`（父链缺口证实） | 0 |
-| A11 所有者校验 | ✅（13 处） | `probe_sid`（推翻我的推断） | 0 |
-| A12 拒绝根目录 | ✅（6 处） | `probe_finalpath`（junction→根被识别） | 0 |
-| I1 账号创建 + 组 | ✅（22 处） | `probe_account`（纯随机 3.2% 缺类） | 0 |
-| P3 私有桌面 | ✅（31 处） | `probe_desktop`（四组全 PASS） | 0 |
-| P4 stdio 接管 | ✅（16 处） | 三个 `.cjs` 探针（对照链） | 0 |
-| Y2 external-sandbox | ✅（19 处） | `probe_container` | **2（如实标注）** |
-| Y3 Rust 策略带 network | ✅（13 处） | `probe_policy_compat` | 0 |
+| **0** | A10 拒绝 reparse | 23 | `probe_reparse`：父链 junction 不被拦截（真实缺口） |
+| 0 | A11 所有者校验 | 13 | `probe_sid`：`LookupAccountNameW("Administrators")` 成功 |
+| 0 | A12 拒绝根目录 | 6 | `probe_finalpath`：2-u16 缓冲技巧可识别 junction→根 |
+| 0 | A6 读白名单解析 | 22 | 读源码 |
+| 0 | A9 路径互斥 | 5 | `probe_mutex`：8 并发 → 恰好 1 GOT / 7 MISSED(183) |
+| 0 | I1 账号创建 + 组 | 22 | `probe_account`：纯随机 1000 样本 32 个缺数字（3.2%） |
+| 0 | P3 私有桌面 | 31 | `probe_desktop`：四组全 PASS |
+| 0 | P4 stdio 接管 | 16 | 三个 `.cjs` 探针对照链 |
+| **1** | A7 deny-read 增量状态 | 30 | `probe_materialize`：**目录占位阻止同名文件创建（错误 5）** |
+| 1 | A8 grant 生命周期 | 28 | 读 `acl.ts` 430 行 |
+| 1 | I2 DPAPI | 22 | `probe_dpapi` + `probe_dpapi_scope` |
+| 1 | I4 marker | 21 | 实测真实 marker：**9 字段 vs 源码 7 字段**、**D:P 保护 ACL 生效** |
+| 1 | I5 隐藏账号 | 24 | `probe_hide_users`：解开 codex 日志里 Default 报错的真实原因 |
+| 1 | S1 helper 查找 | 26 | `probe_shellexecute`：**UAC 阻塞线程（consent.exe 出现）** |
+| 1 | Y2 external-sandbox | 19 | `probe_container`：本机不在容器 → **INCONCLUSIVE** |
+| 1 | Y3 network 字段 | 13 | `probe_policy_compat`：四用例全部通过 |
+| **2** | W1 WFP | 28 | `probe_wfp_filter`：未提权全 5 |
+| 2 | S4 错误上报 | 20 | `probe_redact`：**朴素替换漏掉小写路径（泄露）** |
+| 2 | I3 LogonUser | 21 | `probe_logon`：四条失败路径事实 |
+| 2 | H1 helper 物化 | 20 | `probe_copy_acl` + `icacls`：**`fs::copy` 不复制 ACL（推翻 codex 注释）** |
+| 2 | *S2 singleflight* | — | **由 H2 覆盖** |
+| **3** | H2 singleflight | 22 | `probe_singleflight`：五项通过 + **leader/follower 错误形态不对称** |
+| 3 | I6 retained logons | 20 | `probe_luid`：LUID 标识登录会话不标识句柄 |
+| 3 | U1 卸载全流程 | 25 | `probe_uninstall`：**三条推翻预期** |
+| 3 | *W2 BLOCK 滤镜* | — | **由 W1 覆盖** |
+| **4** | W3 persistent 规则 | 18 | 三条路径受阻（需管理员）→ 用静态约束破坏验证替代 |
+| 4 | H3 elevated runner IPC | 21 | `probe_framing`：八项边界 + **发现静默丢帧缺陷** |
 
-**12 / 27 完成。** 核验脚本 `.loop/verify-fusion-design.cjs` → 12/12 通过。
+**27 / 27 完成。** 出处总数 **526 处**，平均 **21 处/份**。
 
-### 8.1 各层进度
+### 8.2 两项显式覆盖（不虚增进度）
+
+| 被覆盖 | 覆盖者 | 理由 |
+|---|---|---|
+| **S2** | **H2** | S2 的 cap 是「★ singleflight」，与 H2 同一能力 |
+| **W2** | **W1** | W2 的 cap 是「★ 按 SID 的 BLOCK 滤镜」，W1 已含 `UserMatchCondition` + `FWP_ACTION_BLOCK` |
+
+为它们各写一份文档 = 把同一件事写两遍。核验脚本已支持 `coveredBy` 并做过破坏验证（三个场景全部抓到）。
+
+### 8.3 阶段一结束条件（核验通过 18/18）
 
 ```text
-第 0 层  8/8  ✅  完成
-第 1 层  4/8      待: I2 I4 I5 S1
-第 2 层  0/5      待: H1 I3 S2 S4 W1
-第 3 层  0/4      待: H2 I6 U1 W2
-第 4 层  0/2      待: H3 W3
+[条件①] 差距表覆盖两家全部沙箱模块
+  ✅ 49 项（22 yes / 1 partial / 26 no）
+  ✅ codex 121 个函数/类型，dsh 54 个文件（22 生产 + 32 测试）
+  ✅ 所有 no/partial 项都有设计或被显式覆盖
+
+[条件②] 融合设计文档每点有源码出处
+  ✅ 25 份设计，526 处出处，平均 21 处/份
+  ✅ 每份都有「未解/INCONCLUSIVE」「取舍」「我方」章节
+
+[条件③] 核验脚本全绿
+  ✅ 通过 25 / 失败 0，状态对账一致
 ```
 
-### 8.2 实测推翻的推断（累计 5 处）
+### 8.4 实测资产
 
-| # | 我的推断 | 实测事实 |
+| 类别 | 数量 |
+|---|---|
+| Rust 探针 `probe_*.rs` | **28 个** |
+| `.cjs` 探针/核验 | **4 个** |
+| 核验脚本 `.loop/verify-*.cjs` | **18 个** |
+| 融合核验脚本 | **4 个**（`verify-fusion-design` / `verify-phase1-complete` / `audit-cargo-bins` / `break-test-coveredby`） |
+
+### 8.5 实测推翻推断累计 16 处
+
+| # | 推断 | 实测 |
 |---|---|---|
-| 1 | 「不应照抄 `resolve_sid(name)`，依赖本地化」 | 英文 canonical 名在任何语言系统都能查 |
-| 2 | 「codex 只加组成员不建组，是缺口」 | `winutil.rs:226` 确实建组 |
-| 3 | 「目录占位无害」 | **目录占位阻止同名文件创建（错误 5）** |
-| 4 | 「私有桌面与受限令牌不兼容」 | 兼容；是我的探针令牌构造错了 |
-| 5 | 「容器里建令牌可能失败」 | **无法验证（本机不在容器内）→ INCONCLUSIVE** |
+| 1 | `resolve_sid` 依赖本地化 | 英文 canonical 名任何语言都能查 |
+| 2 | codex 只加组成员不建组 | `winutil.rs:226` 确实建组 |
+| 3 | 目录占位无害 | **阻止同名文件创建（错误 5）** |
+| 4 | 私有桌面与受限令牌不兼容 | 兼容（探针令牌构造错了） |
+| 5 | 容器里建令牌可能失败 | **无法验证（本机不在容器内）** |
+| 6 | 交叉解密会失败 | 成功（blob 自带作用域标记） |
+| 7 | DPAPI 无完整性校验 | 有（偏移 20+ 触发 err=13） |
+| 8 | `C:\Users\Default` 隐藏失败是 bug | 真实 Windows 行为 |
+| 9 | UAC 调用会立即返回 | **阻塞线程**（`consent.exe` 出现） |
+| 10 | 朴素脱敏只是「误伤」 | 还会**漏掉小写路径（泄露）** |
+| 11 | 空用户名返回凭据错误 | `ERROR_INVALID_PARAMETER(87)` |
+| 12 | 「已注册 probe」 | **一直靠 autobins**（见 `CORRECTION-cargo-bins.md`） |
+| 13 | 删账号需要权限 | **删不存在的对象不需要权限**（2221/2220） |
+| 14 | `DeleteProfileW` 对不存在 SID → `FILE_NOT_FOUND` | **1314 `ERROR_PRIVILEGE_NOT_HELD`** |
+| 15 | `NetUserDel` 未提权 → `ACCESS_DENIED` | **2221 `NERR_UserNotFound`** |
+| 16 | `NetUserGetInfo` 需要管理员 | **能读**（`0x00010201`） |
 
-### 8.3 本会话「方法误报」累计 11 次
+### 8.6 发现的 codex/DSH 真实缺陷（不照抄）
 
-最近三次：
-
-| # | 误报 | 根因 |
+| # | 缺陷 | 证据 |
 |---|---|---|
-| 9 | 探针改坏 UTF-8 首字节 → 误判 `truncate()` 有 bug | 为测试方便改数据 |
-| 10 | `NOT_IMPLEMENTED` 硬编码过时 | 清单写于实现之前 |
-| 11 | 私有桌面「不兼容」 | 令牌构造三个前提没满足 |
+| 1 | codex `create_dir_all` 物化 deny-read 目标是**破坏性的**（文件型目标变目录） | `probe_materialize`：`ERROR_ACCESS_DENIED(5)` |
+| 2 | codex 的 `fs::copy` 注释**不准确**（说不复制 ACL 是错的 —— 它本来就不复制） | `probe_copy_acl` + `icacls` 双工具交叉验证 |
+| 3 | codex leader/follower 错误形态**不对称**（取决于是否 leader） | `probe_singleflight` [2] |
+| 4 | codex `read_frame` 把**部分前缀当 EOF** → 静默丢帧 | `probe_framing` [7] |
+| 5 | codex 每条 filter 先删后加，但**没有旧 helper 清理** | `helper_materialization.rs`（未读到清理逻辑） |
+| 6 | DSH 的 `withPathLock` 是进程内锁，挡不住跨进程 ACL 竞态 | `acl.ts:93` |
+| 7 | DSH 无读限制、无网络、无账号隔离 | `packages/sandbox/**` |
+| 8 | **我方 A8 缺口**：ACL 授权路径不持久化 → 卸载无法撤销（U1 暴露） | 已回填 A8 §九 |
+
+### 8.7 我方对两家的改进（每条都有依据）
+
+| 改进 | 针对 | 依据 |
+|---|---|---|
+| A10 检查**每一级**父目录 | codex 只查最终组件 | `probe_reparse` 实测父链缺口 |
+| A11 判据 = 「所有者是我们 **或** 可信」 | codex 的 shadow-check 会拒绝正常用户目录 | `probe_sid` |
+| A12 装配期词法早拒 | codex 只在加 ACE 时验 | —— |
+| A9 按路径加锁而非全局锁 | codex 一个全局 `Local\CodexSandboxReadAcl` | `probe_mutex` |
+| A6 加 `max_paths` 上限 | codex 无上限 | —— |
+| **I2 默认机器级 + 可配用户级** | codex 只有机器级 | 「跨完整性级别可用」本机无法验证 → 保守 |
+| **I5 运行时拒绝隐藏 `C:\Users\Default`** | codex 无防护 | `probe_hide_users` 实测可成功隐藏真实用户目录 |
+| **S4 写入前脱敏 + 时间戳** | codex 只对 metric tag 脱敏 | `probe_redact` 实测泄露 |
+| **H1 freshness 加 SHA-256** | codex 只用 size+mtime | 目标被同大小替换时无法发现 |
+| **H2 超时 + leader 也走重建路径** | codex 无限等 + 形态不对称 | `probe_singleflight` |
+| **H3 区分干净 EOF 与帧不完整** | codex 静默丢帧 | `probe_framing` [7] |
+| **U1 加第 11 步撤 capability SID 的 ACE** | codex 靠删组间接失效 | 我方 capability SID 不依赖组 |
+| **W3 用不同 GUID + `debug_assert`** | codex 用自己的 GUID | 防同机互相删规则 |
+| **S1 不走 PATH 兜底** | codex 有 PATH 兜底 | 防劫持 → 提权执行任意程序 |
+
+### 8.8 INCONCLUSIVE 汇总（诚实标注，不伪装）
+
+| 项 | 为什么推不出 |
+|---|---|
+| 容器内建令牌是否失败（Y2） | 本机不在容器内 |
+| 提权/非提权能否共享用户级 DPAPI（I2） | 当前会话全未提权 |
+| LogonUser 成功路径 + logon type 差异（I3） | 无沙箱账号 |
+| UserList 隐藏后能否 LogonUser（I5） | 需真建账号 + 提权 |
+| `SEE_MASK_NOASYNC` 是否真的必需（S1） | UAC 无人响应 → 两种都一样阻塞 |
+| block-all（只有 User 条件）能否装上（W1） | 需提权 |
+| 持久对象是否跨重启保留（W3） | 注册表需管理员 |
+| 跨进程双装是否真会发生（H2） | 需两进程同时触发 UAC |
+| 同一账号两次 LogonUser 是否不同 LUID（I6） | 无沙箱账号 |
+| 关闭 token 后 LUID 是否被回收（I6） | 无沙箱账号 |
+| `DeleteProfileW` 在 profile 被加载时（U1） | 无沙箱账号 |
+| 命名管道在提权边界的 ACL 要求（H3） | 需提权 + 两进程 |
+
+**这些都不是「跳过」，是「本会话无法验证」——实现阶段（有账号、有提权）必须补测。**
 
 ---
 
-## 九、设计阶段的出口条件（可核验）
+## 九、阶段二（开发 loop）计划
 
-| 条件 | 判据 | 工具 |
-|---|---|---|
-| 27 项全部有设计文档 | `.loop/fusion/design/<ID>.md` 存在 | `verify-fusion-design.cjs` |
-| 每项有源码出处 | 每文档 ≥ 2 处 `file:line` | 同上 |
-| 无未解或已显式标注 | 每文档有「未解/INCONCLUSIVE」段 | 同上 |
-| 有取舍说明 | 每文档有「取舍」段 | 同上 |
-| 状态一致 | `state.json` 与磁盘对账 | 同上 |
-| 实现顺序确定 | `arch.json` 拓扑序无环 | `arch.cjs` |
+### 9.1 实现顺序 = `arch.json` 的拓扑序
+
+```text
+第 0 层：A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4
+第 1 层：A7 → A8 → I2 → I4 → I5 → S1 → Y2 → Y3
+第 2 层：W1 → S4 → I3 → H1 → (S2 由 H2 覆盖)
+第 3 层：H2 → I6 → U1 → (W2 由 W1 覆盖)
+第 4 层：W3 → H3
+```
+
+### 9.2 每一步的必做项（来自目标约束）
+
+1. **写实现** —— 逐行对照 codex/DSH 源码，不简化
+2. **写单测** —— 覆盖实测过的边界
+3. **破坏验证** —— 证明测试能抓到回归（不是"跑通了"）
+4. **构建产物检查** —— `cargo build --release` + 产物存在性
+5. **`.loop/log` 记录**
+6. **`state.json` 更新**
+7. **提交**
+
+### 9.3 实现阶段必须补测的 INCONCLUSIVE
+
+一旦 I1 落地（有沙箱账号），立刻补测：
+- I2：提权/非提权共享用户级 DPAPI
+- I3：LogonUser 成功路径 + INTERACTIVE vs BATCH
+- I5：UserList 隐藏后能否 LogonUser
+- I6：两次 LogonUser 的 LUID 是否不同；关闭 token 后是否回收
+- U1：`DeleteProfileW` 在 profile 被加载时
+
+一旦 S1 落地（有提权 helper），立刻补测：
+- S1：`SEE_MASK_NOASYNC` 是否真的必需
+- W1：block-all filter 能否装上
+- W3：持久对象是否跨重启保留
+- H3：命名管道在提权边界的 ACL 要求
