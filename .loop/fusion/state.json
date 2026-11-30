@@ -34,7 +34,9 @@
     "designed": [
       "A6",
       "A9",
-      "A10"
+      "A10",
+      "A11",
+      "A12"
     ],
     "inProgress": [],
     "inconclusive": [],
@@ -42,7 +44,10 @@
       "A6": "读白名单解析。已读完 codex 的 deny_read_resolver.rs + windows_glob.rs + ReadDenyMatcher。INCONCLUSIVE 清零。",
       "A9": "路径级互斥。用命名互斥量 Local\\JlcSandboxAcl-<hash>。实测 8 并发恰好 1 个 GOT，单飞语义成立（probe_mutex.rs）。INCONCLUSIVE 清零。",
       "A10": "拒绝 reparse point。两层：词法校验 + FILE_FLAG_OPEN_REPARSE_POINT。实测确认该标志对 junction 有效（tag=0xA0000003），但★父链是真实缺口（link\\inner 带标志仍能打开且 reparse=false）→ 必须逐级检查。codex 只在 file_write 用，ACL 层依赖上游。INCONCLUSIVE 清零。",
-      "_wave1_progress": "A9/A10 完成（含实测探针）。A11/A12 待设计。"
+      "_wave1_progress": "A9/A10/A11 完成（含实测探针）。A12 待设计。",
+      "A11": "所有者可信校验。三个可信 SID：Administrators / SYSTEM / TrustedInstaller。★实测推翻了我的推断：LookupAccountNameW 用的是 canonical 英文名，在任何语言系统都能查（Administrators→S-1-5-32-544 成功，中文「管理员」反而失败）。→ codex 的做法没错；我们改用 CreateWellKnownSid 只是省一次系统调用，不是修 bug。TrustedInstaller 名字查不到（服务 SID 不是账户）→ 硬编码正确。★我们对 codex 的真实改进：判据改为「所有者是自己 或 可信」。codex 的语义是 shadow check（系统目录是否被可信主体拥有），照抄会拒绝所有正常用户自己的目录。INCONCLUSIVE 清零。",
+      "A12": "拒绝把文件系统根当授权目标。★实测：GetFinalPathNameByHandleW + VOLUME_NAME_NONE + 2u16 小缓冲的判据成立 ——根目录返回 length=1 内容\"\\\"；非根+小缓冲返回所需长度(32>2)；★junction 指向 C:\\ 也被解析成\"\\\" length=1（链接绕过被正确识别）。★实测发现隐含依赖：缓冲区不足时返回值含结尾0（32），足够时不含（31）——差值1。判据只用 n==1 不受影响，但不能用 n 推断路径长度。★融合：codex 的句柄判据 + DSH 的 assertTempOutsideWorkspace（防两个授权互相覆盖）+ 我们加的词法层早拒。INCONCLUSIVE 清零。",
+      "_wave1": "完成：A9 A10 A11 A12（4 项，全部含实测探针）"
     }
   },
   "order": {
@@ -120,6 +125,6 @@
       "reason": "卸载依赖 account + firewall + setup 全部就位。"
     }
   },
-  "nextAction": "wave1 剩余：A11 所有者校验、A12 拒绝文件系统根",
+  "nextAction": "wave1 完成，进入 wave2：A6 已设计，补 A7（deny-read 增量状态）；然后 A8（grant 生命周期）",
   "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划"
 }
