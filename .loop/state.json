@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 157,
+  "iteration": 158,
   "currentTask": null,
   "completed": [
     "patch",
@@ -149,7 +149,8 @@
     "impl-step46-acl-repair",
     "impl-step47-strong-verify",
     "impl-step48-remove-foreign",
-    "impl-step49-doctor"
+    "impl-step49-doctor",
+    "impl-step50-recon"
   ],
   "history": [
     {
@@ -2205,6 +2206,19 @@
       "accept": "新增 17 条测试全过；全量 1795/1794/0；破坏验证 6/6 抓到且还原干净；九脚本全绿",
       "acceptExit": 0,
       "approach": "孤儿是最危险状态所以单独设计；严重度按权限含义分级而不是全 error；破坏让循环跑空而不是插 return"
+    },
+    {
+      "n": 158,
+      "task": "impl-step50-recon",
+      "title": "侦察采集（NetUserEnum 能读）；发现 Codex 沙箱账号 → 归属必须用专有前缀；WFP 枚举 INCONCLUSIVE",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/recon.rs + --recon 入口（NDJSON 输出）+ local/src/sandbox-recon.ts 解析与归属筛选 + 19 条测试 + 破坏验证 7 条；docs 升 v1.45 新增 §61。 ★★★实测 NetUserEnum / NetLocalGroupEnum 未提权能读：7 个用户、16 个组。关键认识\"能写\"与\"能读\"是两种事——第42轮证明 WFP 装不了（ACCESS_DENIED），本轮枚举错误码在 0x8032xxxx（WFP 错误域）不是 ACCESS_DENIED 说明不是没权限。 ★★★WFP 枚举标 INCONCLUSIVE（不编）：0x8032xxxx 是 WFP 自己的错误域。我一开始猜错了——第一次返回 2150760476=0x8032001C 我按\"猜的表\"解码成 FWP_E_INVALID_PARAMETER 并据此修参数，第二次返回 2150760464=0x80320010 码变了但我不确定含义。诚实结论：0x8032xxxx 前缀确定是 WFP 错误域（不是 Win32 权限），所以不是没权限而是调用方式不对或引擎状态问题，具体哪一种光看码推不出。标 INCONCLUSIVE，实现上如实返回 WfpRecon::Unavailable 而不是空列表。 ★★★归属陷阱：实测机器上有 CodexSandboxOffline / CodexSandboxOnline / CodexSandboxUsers —— 那是 Codex 的沙箱账号不是我们的。如果不注意——doctor 若用\"名字含 Sandbox\"判断归属会把这些报成孤儿，用户照着报告去删就删掉了 Codex 的东西。那比不检测更糟。误报别人的账号 = 引导用户破坏别人的安装。解法：专有前缀 JlcSandbox（不是 includes(Sandbox)）。诚实标注：这是前缀筛选不是归属证明，若有人手工建了同名账号会误判，但那比报出别人的账号安全。 ★★WFP 的「查不到」与「没有」必须分开：WfpRecon 三态 Ok(Vec) / Unavailable(String)。若把查不到表示成空数组，doctor 会报\"没有规则孤儿\"——那是假的否定结论。测试钉住这条，破坏③（当成空列表）被抓到。 ★★采集失败必须让上层知道：reconLimitations() 产出\"账号采集失败——无法检测账号孤儿\"、\"WFP规则查不到（0x8032xxxx）——无法检测规则孤儿\"。为什么——采集失败会让 doctor 判不了，若静默\"没发现孤儿\"会被理解成\"确实没有\"。 破坏验证 7/7：①用宽泛Sandbox前缀（命中Codex）②组也用Sandbox判断 ③wfp-unavailable当成空列表 ④采集失败静默（补测试后抓到）⑤toObservedState不过滤 ⑥坏行不记problem。 ★★破坏④起初没抓到（测试覆盖缺口）：我的测试断言了 limitations 里有\"账号采集失败\"，但那条来自 recon.accounts === null，与 problems 是两条独立路径。problems.push 被破坏后那条断言仍成立因为它走另一条路。修法：加一条直接断言 problems 的测试。教训：测试断言了\"某条信息出现\"不等于断言了\"它是从哪来的\"——同一个事实可能有多个来源，覆盖不全就会漏。 ★★实测真实输出：{\"kind\":\"elevated\",\"data\":false}、{\"kind\":\"accounts\",\"data\":[\"Administrator\",\"CodexSandboxOffline\",\"CodexSandboxOnline\",\"DefaultAccount\",\"Guest\",\"NJHTR\",\"WDAGUtilityAccount\"]}、{\"kind\":\"groups\",\"data\":[...含 CodexSandboxUsers 与 __vmware__]}、{\"kind\":\"wfp-unavailable\",\"data\":\"...\"}。用 NDJSON 而不是自定义文本——CLI 与 TS 都能直接解析，单行坏了不影响其它行。 全量 1815/1814/0；九脚本全绿。",
+      "testsBefore": 1795,
+      "testsAfter": 1815,
+      "accept": "新增 20 条测试全过；全量 1815/1814/0；破坏验证 7/7 抓到且还原干净；九脚本全绿；实测真实采集输出",
+      "acceptExit": 0,
+      "approach": "能写与能读是两回事分别测；归属必须用专有前缀否则误报别人的安装；查不到与没有必须分开"
     }
   ],
   "blocked": [],
@@ -2212,7 +2226,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现 doctor 的侦察数据采集（NetUserEnum / FwpmFilterEnum）",
+  "next": "把 doctor 与 recon 接起来（doctor 用 recon 的真实采集，并接 marker 双保险）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2886,10 +2900,16 @@
       "next": "把其它 destroy-*.cjs 也逐步改成跑测试套件作判据。"
     },
     {
-      "what": "doctor 只做判定，实际采集侦察数据（net user / FwpmFilterEnum）未实现",
-      "evidence": "sandbox-doctor.ts 的 ObservedState 由调用方传入，没有自己采集。",
-      "decision": "local/ 是跨平台 TS；如实标注\"部分实现\"。",
-      "next": "在 sandbox exe 或 CLI 里实现 NetUserEnum / FwpmFilterEnum 的采集。"
+      "what": "WFP 规则枚举未定性（0x8032xxxx，无法区分参数错误与枚举受限）",
+      "evidence": "probe_recon.rs 实测 FwpmFilterEnum0 返回 0x80320010，引擎能开。",
+      "decision": "标 INCONCLUSIVE，实现返回 Unavailable 而非空列表。",
+      "next": "提权后对比同一调用，或查 WFP SDK 确认错误码含义。"
+    },
+    {
+      "what": "机器上存在别人的沙箱账号（CodexSandboxOffline/Online/Users）",
+      "evidence": "--recon 实测输出。",
+      "decision": "归属判定用专用前缀 JlcSandbox，不用 includes(Sandbox)。",
+      "next": "doctor 的归属判定接 marker + 专有前缀双保险。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

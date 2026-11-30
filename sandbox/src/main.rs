@@ -63,6 +63,7 @@ use windows::Win32::System::JobObjects::{
 };
 
 mod acl_repair;
+mod recon;
 
 const EXIT_SANDBOX_FAILED: u8 = 125;
 const EXIT_SANDBOX_DENIED: u8 = 126;
@@ -158,6 +159,45 @@ fn run_check_full_access(target: &Path) -> Res<u8> {
     Ok(if ok { 0 } else { EXIT_SANDBOX_DENIED })
 }
 
+/// 采集侦察数据，输出 NDJSON。
+///
+/// 〔为什么每行一个 JSON〕流式友好；单条解析失败不影响其它条。
+fn run_recon() -> Res<u8> {
+    let elevated = recon::is_elevated();
+    println!("{}", json_line("elevated", &serde_json::json!(elevated)));
+
+    match recon::list_local_users() {
+        Ok(users) => println!("{}", json_line("accounts", &serde_json::json!(users))),
+        Err(e) => println!("{}", json_line("accounts-error", &serde_json::json!(e))),
+    }
+
+    match recon::list_local_groups() {
+        Ok(groups) => println!("{}", json_line("groups", &serde_json::json!(groups))),
+        Err(e) => println!("{}", json_line("groups-error", &serde_json::json!(e))),
+    }
+
+    /*
+     * 〔为什么 WFP 单独一种输出形态〕
+     * 它可能是 "有规则列表" 或 "查不到" —— 两者不能混。
+     * 查不到时 doctor 要报 warn，而不是当成"没规则"。
+     */
+    match recon::list_wfp_rules() {
+        recon::WfpRecon::Ok(rules) => {
+            println!("{}", json_line("wfp-rules", &serde_json::json!(rules)));
+        }
+        recon::WfpRecon::Unavailable(reason) => {
+            println!("{}", json_line("wfp-unavailable", &serde_json::json!(reason)));
+        }
+    }
+
+    Ok(0)
+}
+
+/// 拼一行 NDJSON。
+fn json_line(kind: &str, payload: &serde_json::Value) -> String {
+    serde_json::json!({ "kind": kind, "data": payload }).to_string()
+}
+
 fn run_repair_grant(target: &Path) -> Res<u8> {
     if !target.exists() {
         eprintln!("jlc-sandbox: REPAIR_REFUSED —— 路径不存在: {}", target.display());
@@ -228,6 +268,15 @@ fn run() -> Res<u8> {
      * 修复模式不需要 policy，也不需要受限令牌。
      * 放在前面能让用法更清晰：两种模式互斥。
      */
+    /*
+     * ★ 第 50 步：采集侦察数据（doctor 的输入）。
+     *
+     * 〔为什么输出 NDJSON〕CLI 与 TS 都能直接解析，
+     * 不需要设计一套自己的文本格式。
+     */
+    if args.iter().any(|a| a == "--recon") {
+        return run_recon();
+    }
     if let Some(pos) = args.iter().position(|a| a == "--repair-grant") {
         let target = args.get(pos + 1).ok_or("--repair-grant 后面要跟目录路径")?;
         return run_repair_grant(Path::new(target));

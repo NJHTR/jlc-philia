@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.44
+# 工作区 · 权限 · 沙箱：完整设计 v1.45
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.44**（终态设计 + 四十二轮实测） |
+| 版本 | **v1.45**（终态设计 + 四十三轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -67,6 +67,7 @@
 | **v1.42** | **★ 强验证（遍历 ACE 比对 trustee 与掩码）；一次自我纠错（icacls 输出不可用于 SID 比对）；false 分支 INCONCLUSIVE** | 第四十轮（见 §58） |
 | **v1.43** | **★ 实现移除外来包 ACE；纠正破坏验证口径（判据必须与测试套件一致）；加强「不动其它 ACE」断言** | 第四十一轮（见 §59） |
 | **v1.44** | **★ doctor 孤儿检测（验收 #32）；三种状态；严重度分级；实际采集侦察数据未做** | 第四十二轮（见 §60） |
+| **v1.45** | **★ 侦察采集（NetUserEnum 能读）；发现 Codex 沙箱账号 → 归属必须用专有前缀；WFP 枚举 INCONCLUSIVE** | 第四十三轮（见 §61） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -8528,6 +8529,168 @@ sandbox-doctor 测试   17/17
 |---|---|
 | `doctor` | **✅ 本轮** |
 | **实际采集侦察数据**（`net user` / `FwpmFilterEnum`） | **未做**（本模块只判定） |
+| 强验证的 false 分支 | INCONCLUSIVE |
+| #29–31、#33–36（安装/卸载命令） | 设计上不做（E3） |
+| P4 性能门禁 | 未做 |
+---
+
+## 61. 第四十三轮：侦察数据采集 —— 以及一个**归属陷阱**
+
+> 产出：`sandbox/src/recon.rs` + `--recon` 入口 + `local/src/sandbox-recon.ts` + 20 条测试 + 破坏验证 7 条
+
+### 61.1 ★★★ 实测：`NetUserEnum` / `NetLocalGroupEnum` 未提权**能读**
+
+```text
+[1] 提权状态：Some(false)
+[2] NetUserEnum       → 成功，7 个用户          ✅
+[3] NetLocalGroupEnum → 成功，16 个组           ✅
+[4] FwpmFilterEnum0   → 0x8032xxxx，数量 0      ⚠️
+```
+
+**〔关键认识〕「能写」与「能读」是两种事。**
+第 42 轮证明 WFP **装不了**（`ACCESS_DENIED`）；
+本轮的枚举错误码在 `0x8032xxxx`（**WFP 错误域**），
+**不是** `ACCESS_DENIED` —— 那说明不是"没权限"。
+
+### 61.2 ★★★ WFP 枚举标 **INCONCLUSIVE**（不编）
+
+**`0x8032xxxx` 是 WFP 自己的错误域。**
+
+**〔我一开始猜错了〕**
+第一次调用返回 `2150760476` = `0x8032001C`，我按"猜的表"解码成
+`FWP_E_INVALID_PARAMETER` 并据此修了参数。
+第二次返回 `2150760464` = `0x80320010` —— **码变了，但我不确定含义**。
+
+**〔诚实结论〕**
+- `0x8032xxxx` 前缀确定是 **WFP 错误域**（不是 Win32 权限）
+- 所以这**不是**"没权限"，而是"调用方式不对"或"引擎状态问题"
+- **具体哪一种，光看码推不出**
+
+> **→ 标 INCONCLUSIVE。要定性需要更多实验（如提权后对比）。**
+
+**实现上如实返回 `WfpRecon::Unavailable`，而不是空列表。**
+
+### 61.3 ★★★ 归属陷阱：机器上有 **Codex 的沙箱账号**
+
+**实测（`--recon` 真实输出）：**
+
+```json
+{"kind":"accounts","data":["Administrator","CodexSandboxOffline","CodexSandboxOnline",...]}
+{"kind":"groups","data":["Administrators",...,"CodexSandboxUsers",...]}
+```
+
+**`CodexSandboxOffline` / `CodexSandboxOnline` / `CodexSandboxUsers` 是 Codex 的，不是我们的。**
+
+**〔如果不注意会发生什么〕**
+doctor 若用「名字含 `Sandbox`」判断归属：
+
+```text
+→ 把 Codex 的账号报成"孤儿"
+→ 用户照着 doctor 的报告去删
+→ **删掉了 Codex 的东西**
+```
+
+> **那比不检测更糟。**
+> **误报别人的账号 = 引导用户破坏别人的安装。**
+
+### 61.4 ★★★ 解法：专有前缀 `JlcSandbox`
+
+```ts
+export const OUR_ACCOUNT_PREFIX = 'JlcSandbox';
+export const OUR_GROUP_PREFIX = 'JlcSandbox';
+
+export function isOurAccount(name: string): boolean {
+  return name.startsWith(OUR_ACCOUNT_PREFIX);   // 不是 includes('Sandbox')
+}
+```
+
+**〔为什么用专有前缀〕**
+`JlcSandbox` 不会命中 `CodexSandbox*`。
+
+**〔诚实标注〕**
+这是**前缀筛选**，不是"归属证明"。
+若有人手工建了同名账号，会误判。但那比"报出别人的账号"安全。
+
+### 61.5 ★★ WFP 的「查不到」与「没有」必须分开
+
+```ts
+export enum WfpRecon {
+  Ok(Vec<String>),        // 采集成功（可能为空）
+  Unavailable(String),    // 查不到
+}
+```
+
+**〔为什么三态而不是 `Vec`〕**
+若把"查不到"表示成空数组，doctor 会报「没有规则孤儿」——
+**那是假的否定结论**。
+
+**测试 `WFP 的「查不到」与「有规则」区分开` 钉住这条。**
+**破坏 ③（当成空列表）被抓到。**
+
+### 61.6 ★★ 采集失败必须让上层知道
+
+```ts
+export function reconLimitations(recon: ReconResult): readonly string[] {
+  // "账号采集失败 —— 无法检测账号孤儿"
+  // "WFP 规则查不到（0x8032xxxx）—— 无法检测规则孤儿"
+}
+```
+
+**〔为什么〕** 采集失败会让 doctor 判不了 ——
+**若静默，「没发现孤儿」会被理解成「确实没有」。**
+
+### 61.7 破坏验证：7 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 用宽泛 `Sandbox` 前缀（命中 Codex） | ✓ |
+| ② | 组也用 `Sandbox` 判断 | ✓ |
+| ③ | `wfp-unavailable` 当成空列表 | ✓ |
+| ④ | **采集失败静默（不记 problems）** | ✓（补测试后） |
+| ⑤ | `toObservedState` 不过滤 | ✓ |
+| ⑥ | 坏行不记 problem | ✓ |
+
+### 61.8 ★★ 破坏 ④ 起初没抓到 —— 测试覆盖缺口
+
+**〔为什么〕**
+我的测试断言了 `limitations` 里有「账号采集失败」，
+但那条来自 `recon.accounts === null`，**与 `problems` 是两条独立路径**。
+
+**`problems.push` 被破坏后，那条断言仍然成立** —— 因为它走另一条路。
+
+**〔修法〕** 加一条**直接断言 `problems`** 的测试。
+
+> **测试断言了"某条信息出现"，不等于断言了"它是从哪来的"。**
+> **同一个事实可能有多个来源 —— 覆盖不全就会漏。**
+
+### 61.9 验证
+
+```text
+sandbox-recon 测试   19/19（+1）
+全量测试             1,815 tests / 1,814 pass / 0 fail
+破坏验证             7/7 抓到且还原干净
+九脚本               全绿
+```
+
+### 61.10 ★★ 实测输出（真实数据）
+
+```json
+{"kind":"elevated","data":false}
+{"kind":"accounts","data":["Administrator","CodexSandboxOffline","CodexSandboxOnline","DefaultAccount","Guest","NJHTR","WDAGUtilityAccount"]}
+{"kind":"groups","data":["Administrators",...,"CodexSandboxUsers","__vmware__"]}
+{"kind":"wfp-unavailable","data":"FwpmFilterEnum0 返回 0x8032xxxx..."}
+```
+
+**〔NDJSON 而不是自定义文本〕** CLI 与 TS 都能直接解析；
+单行坏了不影响其它行。
+
+### 61.11 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 账号/组侦察 | **✅ 本轮** |
+| **WFP 枚举** | **INCONCLUSIVE**（未定性） |
+| 归属判定用 marker 而非前缀 | 部分（前缀 + marker 双保险待接） |
 | 强验证的 false 分支 | INCONCLUSIVE |
 | #29–31、#33–36（安装/卸载命令） | 设计上不做（E3） |
 | P4 性能门禁 | 未做 |
