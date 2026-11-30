@@ -209,7 +209,7 @@ test('★★★ 超过单文件上限 → invalid', { timeout: 60_000 }, async (
   }
 });
 
-test('★★★ 超过补丁总量上限 → invalid 且一个文件都不写', { timeout: 60_000 }, async () => {
+test('★★★ 验收 16：单文件超限被拒（经补丁总量上限；见 §12.2.1）', { timeout: 60_000 }, async () => {
   const s = setup();
   try {
     /* 5 个文件，每个 500 KB → 合计 2.5 MB > 2 MB */

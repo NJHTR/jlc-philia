@@ -132,8 +132,17 @@ console.log('\n=== ⑦ 验收标准 ===');
  * 只在 §15.2 的验收表里数。
  */
 const acStart = doc.indexOf('### 15.2 逐条验收');
+/*
+ * 〔为什么作用域收到第一个 #### 为止〕
+ * 第 38 步之后 §15.2 里插入了 §15.2.1/15.2.2/15.2.3，
+ * 它们**也有表格**（威胁模型表、状态表、E3 表）。
+ * 若作用域到 §15.3，那些行会被算进验收标准 → 52 而不是 44。
+ *
+ * 主表就在 §15.2 标题之后、第一个 #### 之前。
+ */
+const acSub = doc.indexOf('#### 15.2.1', acStart);
 const acEnd = doc.indexOf('### 15.3');
-const acSection = doc.slice(acStart, acEnd);
+const acSection = doc.slice(acStart, acSub >= 0 ? acSub : acEnd);
 const ac = acSection.split('\n').filter((l) => /^\| \d+ \|/.test(l));
 check('验收 44 条', ac.length === 44, String(ac.length));
 check('★ 验收方法论（有/无沙箱不同结果）', has('有/无沙箱会得到不同结果'));

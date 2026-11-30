@@ -119,6 +119,64 @@ test('★★★ read-only 可直接升到 danger-full-access（阶梯允许）',
 // ★★ 一次限制
 // ══════════════════════════════════════════════════
 
+test('★★★ 验收 22：升权必须给 justification（四种缺失形态）', () => {
+  /*
+   * 〔为什么需要独立一条〕
+   * 原来的断言混在「验收 19」那条里 —— 那是"默认 read-only"的语境。
+   * 验收 22 说的是**"带更宽模式但无理由"**，
+   * 它应该在**任何** current 模式下都成立。
+   *
+   * 〔为什么"没理由"有四种形态〕
+   *   · 完全没给（undefined）
+   *   · 空串
+   *   · 只有空白
+   *   · 给了但目标更窄（那种是 narrower，不是 22 的事）
+   */
+
+  /* ① 完全没给 */
+  const a = gateMode({ current: 'read-only', requested: 'workspace-write' });
+  assert.equal(a.kind, 'deny');
+  if (a.kind === 'deny') assert.equal(a.code, 'missing-justification');
+
+  /* ② 空串 */
+  const b = gateMode({ current: 'read-only', requested: 'workspace-write', justification: '' });
+  assert.equal(b.kind, 'deny');
+  if (b.kind === 'deny') assert.equal(b.code, 'missing-justification');
+
+  /* ③ 只有空白 */
+  const c = gateMode({ current: 'read-only', requested: 'workspace-write', justification: '   ' });
+  assert.equal(c.kind, 'deny');
+  if (c.kind === 'deny') assert.equal(c.code, 'missing-justification');
+
+  /*
+   * ④ 任何 current 模式下都成立 ——
+   * 不只是默认 read-only。
+   */
+  const d = gateMode({ current: 'workspace-write', requested: 'danger-full-access' });
+  assert.equal(d.kind, 'deny');
+  if (d.kind === 'deny') assert.equal(d.code, 'missing-justification');
+
+  /*
+   * ⑤ 给了理由才放行（对照）
+   *
+   * 〔注意返回值的两层〕
+   * gateMode 返回 ModeGateResult，只有 'use' | 'deny'。
+   * 'needs-approval' 是**下层** checkEscalation 的 EscalationDecision —— 两层别混。
+   *
+   * 所以给了理由后：kind='use' + escalated=true + mode 是目标模式。
+   */
+  const e = gateMode({
+    current: 'read-only',
+    requested: 'workspace-write',
+    justification: '要跑 npm install',
+  });
+  assert.equal(e.kind, 'use');
+  if (e.kind === 'use') {
+    assert.equal(e.mode, 'workspace-write');
+    assert.equal(e.escalated, true, '应标记为升权');
+  }
+});
+
 test('★★★ 验收 23：同一条命令只能升权一次', () => {
   const ledger = new EscalationLedger();
   const argv = ['npm', 'install'];

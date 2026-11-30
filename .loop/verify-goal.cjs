@@ -93,8 +93,17 @@ console.log('\n=== ④ 验收方法论 + 破坏验证 ===');
 // ══════════════════════════════════════════════════
 check('★ 方法论：有/无沙箱结果不同', has('有/无沙箱会得到不同结果'));
 check('★ 假阳性反例被写明', has('假阳性'));
-check('验收表 38 条', doc.slice(doc.indexOf('### 15.2'), doc.indexOf('### 15.3'))
-  .split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 44);
+/*
+ * 〔作用域收到第一个 #### 为止〕同 verify-perm 的理由：
+ * §15.2.x 子章节也有表格，会污染计数。
+ */
+const acSec = (() => {
+  const s = doc.indexOf('### 15.2');
+  const sub = doc.indexOf('#### 15.2.1', s);
+  const e = doc.indexOf('### 15.3');
+  return doc.slice(s, sub >= 0 ? sub : e);
+})();
+check('验收表 44 条（旧称 38 条）', acSec.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 44);
 const bvSec = doc.slice(doc.indexOf('### 15.3'), doc.indexOf('### 15.4'));
 check('破坏验证 20 条', bvSec.split('\n').filter((l) => /^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳㉑㉒] /.test(l.trim())).length === 22);
 check('★ 每条破坏验证都要让测试挂', has('每条都必须让测试挂'));
