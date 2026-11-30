@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 158,
+  "iteration": 159,
   "currentTask": null,
   "completed": [
     "patch",
@@ -150,7 +150,8 @@
     "impl-step47-strong-verify",
     "impl-step48-remove-foreign",
     "impl-step49-doctor",
-    "impl-step50-recon"
+    "impl-step50-recon",
+    "impl-step51-doctor-wire"
   ],
   "history": [
     {
@@ -2219,6 +2220,19 @@
       "accept": "新增 20 条测试全过；全量 1815/1814/0；破坏验证 7/7 抓到且还原干净；九脚本全绿；实测真实采集输出",
       "acceptExit": 0,
       "approach": "能写与能读是两回事分别测；归属必须用专有前缀否则误报别人的安装；查不到与没有必须分开"
+    },
+    {
+      "n": 159,
+      "task": "impl-step51-doctor-wire",
+      "title": "doctor 端到端装配；两个 bug 被测试抓到；「结论可信吗」独立函数",
+      "outcome": "PASS",
+      "strategy": "IMPL+FIX",
+      "note": "产出 local/src/sandbox-doctor-run.ts 约220行 + 16 条测试 + 破坏验证 7 条；docs 升 v1.46 新增 §62。 ★★★双保险语义：判断账号是不是我们的有两个独立依据——marker（我们记的清单，强，marker 丢了就没了）与专有前缀 JlcSandbox（弱，有人手工建同名账号会误判）。只靠 marker 则 marker 丢了就检不出孤儿（而那正是孤儿场景）；只靠前缀则误判同名账号。所以两者都要。 ★★★bug①（测试发现）：把 marker 声明并进 observed → missing 永远检不出来。我原来写 observed.accounts = unique([...prefixMatched.accounts, ...declared.accounts])，后果是 marker 说 JlcSandboxGone、实际没有，但它被并进 observed，doctor 看到两边都有→匹配→不报 missing。这等于把缺失检测整个废掉。正确写法：observed 必须是\"实际存在的\"，marker 声明的名字只有在全量实际列表里出现时才加进 observed（keepExisting 过滤）。这样\"marker 有但实际没有\"仍能检出，\"前缀不匹配但实际存在\"也不会误报 missing。 ★★★bug②（测试发现）：incomplete-observation 自己把 severity 拉高 → 结论被判\"可信\"。原逻辑 if (limitations.length===0) return true; return severity !== \"ok\"。但\"采集不完整\"本身就是一条 warn，它把 severity 拉高，于是恰好满足\"发现了真问题\"的分支→返回 true。而那时恰恰是结论最不可信的情况。修法：return findings.some(f => f.kind !== \"incomplete-observation\" && f.severity !== \"ok\")，要看有没有实质发现，incomplete-observation 不算。 ★★为什么要区分\"没问题\"与\"看不出来\"：若采集不完整（如 WFP 查不到）而不报，用户会以为\"一切正常\"而实际上网络规则根本没查。所以 limitations 段单独渲染（不混进 findings），isConclusionTrustworthy() 单独一个函数。调用方想展示\"一切正常\"之前必须先问这个。 ★新增 incomplete-observation kind：为什么不复用别的 kind——它不是\"机器状态的问题\"而是\"我们看不清\"，复用会让报告分不清\"没问题\"与\"看不出来\"。 破坏验证 7/7：①observed 直接并入 marker 声明 ②可信判据不排除 incomplete-observation ③采集限制静默 ④limitations 恒空 ⑤不做前缀筛选（把 Codex 的给 doctor）抓到 4 条 ⑥不探测目录。⑤ 抓到 4 条正是 Codex 陷阱的防护线。 ★★一个值得记的观察：这两个 bug 都是**测试先发现**的（写测试时挂），不是破坏验证发现的。破坏验证证明\"测试能抓到回归\"，但 bug 本身往往在写测试时就被抓到。两者缺一不可——前者的前提是测试本身正确。 ★★doctor 链路现在完整了：采集(--recon)✅第50步；解析+归属筛选✅第50步；marker 读取与判定✅第49步；装配+采集限制✅本轮；\"结论可信吗\"✅本轮；WFP 枚举⚠️INCONCLUSIVE；强验证 false 分支⚠️INCONCLUSIVE。 全量 1831/1830/0；九脚本全绿。",
+      "testsBefore": 1815,
+      "testsAfter": 1831,
+      "accept": "新增 16 条测试全过；全量 1831/1830/0；破坏验证 7/7 抓到且还原干净；九脚本全绿",
+      "acceptExit": 0,
+      "approach": "两个独立依据都要（marker 强 + 前缀弱）；\"看不清\"要单独区分于\"没问题\""
     }
   ],
   "blocked": [],
@@ -2226,7 +2240,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "把 doctor 与 recon 接起来（doctor 用 recon 的真实采集，并接 marker 双保险）",
+  "next": "给 doctor 加 CLI 入口（jlc sandbox doctor），或转 P4 性能门禁",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,

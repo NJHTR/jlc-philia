@@ -115,7 +115,15 @@ export interface DoctorFinding {
     | 'missing-group'
     | 'missing-directory'
     | 'nothing-installed'
-    | 'account-not-hidden';
+    | 'account-not-hidden'
+    /**
+     * ★ 第 51 步：采集能力不足 → 结论不完整。
+     *
+     * 〔为什么单独一个 kind〕
+     * 它不是"机器状态的问题"，而是"我们看不清"。
+     * 复用别的 kind 会让报告分不清「没问题」与「看不出来」。
+     */
+    | 'incomplete-observation';
   /** 人话说明。 */
   detail: string;
   /** 涉及的对象名/路径。 */

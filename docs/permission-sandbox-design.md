@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.45
+# 工作区 · 权限 · 沙箱：完整设计 v1.46
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.45**（终态设计 + 四十三轮实测） |
+| 版本 | **v1.46**（终态设计 + 四十四轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -68,6 +68,7 @@
 | **v1.43** | **★ 实现移除外来包 ACE；纠正破坏验证口径（判据必须与测试套件一致）；加强「不动其它 ACE」断言** | 第四十一轮（见 §59） |
 | **v1.44** | **★ doctor 孤儿检测（验收 #32）；三种状态；严重度分级；实际采集侦察数据未做** | 第四十二轮（见 §60） |
 | **v1.45** | **★ 侦察采集（NetUserEnum 能读）；发现 Codex 沙箱账号 → 归属必须用专有前缀；WFP 枚举 INCONCLUSIVE** | 第四十三轮（见 §61） |
+| **v1.46** | **★ doctor 端到端装配；两个 bug 被测试抓到（marker 并入 observed 废掉 missing 检测；incomplete 自拉 severity）；「结论可信吗」独立函数** | 第四十四轮（见 §62） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -8692,5 +8693,160 @@ sandbox-recon 测试   19/19（+1）
 | **WFP 枚举** | **INCONCLUSIVE**（未定性） |
 | 归属判定用 marker 而非前缀 | 部分（前缀 + marker 双保险待接） |
 | 强验证的 false 分支 | INCONCLUSIVE |
+| #29–31、#33–36（安装/卸载命令） | 设计上不做（E3） |
+| P4 性能门禁 | 未做 |
+---
+
+## 62. 第四十四轮：doctor 端到端装配 —— **两个 bug 被测试抓到**
+
+> 产出：`local/src/sandbox-doctor-run.ts`（约 220 行）+ 16 条测试 + 破坏验证 7 条
+
+### 62.1 把三块接起来
+
+```text
+sandbox-recon（采集真实数据）
+        ↓  解析 + 归属筛选
+sandbox-doctor（marker 比对 + 孤儿判定）
+        ↓
+sandbox-doctor-run（装配 + 采集限制）
+```
+
+### 62.2 ★★★ 「双保险」的语义
+
+判断一个账号是不是「我们的」，有**两个独立依据**：
+
+| 依据 | 强度 | 什么时候失效 |
+|---|---|---|
+| **marker**（我们记的清单） | 强 | marker 丢了就没了 |
+| **专有前缀** `JlcSandbox` | 弱 | 有人手工建同名账号会误判 |
+
+- **只靠 marker** → marker 丢了就检不出孤儿（而那正是孤儿场景）
+- **只靠前缀** → 会误判同名账号
+
+**所以两者都要。**
+
+### 62.3 ★★★ bug ①：把 marker 声明并进 observed → **missing 永远检不出来**
+
+**我原来写：**
+
+```ts
+observed.accounts = unique([...prefixMatched.accounts, ...declared.accounts])
+```
+
+**〔后果〕**
+marker 说 `JlcSandboxGone`、实际没有 —— 但它被并进 `observed`，
+于是 doctor 看到「marker 有、observed 也有」→ 匹配 → **不报 missing**。
+
+> **这等于把缺失检测整个废掉了。**
+
+**〔正确的写法〕**
+`observed` 必须是「**实际存在的**」。
+marker 声明的名字**只有在全量实际列表里出现时**才加进 `observed`。
+
+```ts
+const keepExisting = (declaredNames, actual) => declaredNames.filter((n) => actual.has(n));
+```
+
+**这样「marker 有但实际没有」仍能检出，「前缀不匹配但实际存在」也不会误报 missing。**
+
+### 62.4 ★★★ bug ②：incomplete-observation 自己把 severity 拉高 → 结论被判「可信」
+
+```ts
+// 错的
+if (r.limitations.length === 0) return true;
+return r.severity !== 'ok';
+```
+
+**〔为什么错〕**
+「采集不完整」本身就是一条 `warn`，它把 `severity` 拉高，
+于是恰好满足「发现了真问题」的分支 → 返回 `true`。
+
+> **而那时恰恰是结论最不可信的情况。**
+
+**〔修法〕**
+
+```ts
+return r.findings.some(
+  (f) => f.kind !== 'incomplete-observation' && f.severity !== 'ok',
+);
+```
+
+**要看有没有「实质发现」—— `incomplete-observation` 不算。**
+
+### 62.5 ★★ 为什么要区分「没问题」与「看不出来」
+
+**若采集不完整（如 WFP 查不到）而不报，用户会以为「一切正常」——**
+
+**而实际上网络规则根本没查。**
+
+**所以：**
+- `limitations` 段单独渲染（不混进 `findings`）
+- `isConclusionTrustworthy()` 单独一个函数
+
+> **调用方想展示「一切正常」之前必须先问这个。**
+
+### 62.6 ★ 新增 `incomplete-observation` kind
+
+**〔为什么不复用别的 kind〕**
+它不是「机器状态的问题」，而是「我们看不清」。
+复用会让报告分不清「没问题」与「看不出来」。
+
+### 62.7 破坏验证：7 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | observed 直接并入 marker 声明 | ✓ |
+| ② | 可信判据不排除 incomplete-observation | ✓ |
+| ③ | 采集限制静默（不变 warn） | ✓ |
+| ④ | limitations 恒空 | ✓ |
+| ⑤ | **不做前缀筛选**（把 Codex 的给 doctor） | **✓ 4 条** |
+| ⑥ | 不探测目录 | ✓ |
+
+**⑤ 抓到 4 条** —— 正是 Codex 陷阱的防护线。
+
+### 62.8 ★★ 两个 bug 都是**测试先发现**，不是破坏验证发现
+
+**这是一个值得记的观察：**
+
+| 发现方式 | 数量 |
+|---|---|
+| **写测试时发现**（测试挂） | **2** |
+| 破坏验证发现 | 0 |
+
+**这两个 bug 都是**真实的逻辑错误**，写测试后立刻暴露。
+
+> **破坏验证证明「测试能抓到回归」；**
+> **但工 bug 本身往往在写测试时就被抓到了。**
+> **两者缺一不可 —— 前者的前提是测试本身正确。**
+
+### 62.9 验证
+
+```text
+sandbox-doctor-run 测试   16/16
+全量测试                  1,831 tests / 1,830 pass / 0 fail
+破坏验证                  7/7 抓到且还原干净
+九脚本                    全绿
+```
+
+### 62.10 ★★ doctor 链路现在完整了
+
+| 环节 | 状态 |
+|---|---|
+| 采集（`--recon`） | ✅ 第 50 步 |
+| 解析 + 归属筛选 | ✅ 第 50 步 |
+| marker 读取与判定 | ✅ 第 49 步 |
+| **装配 + 采集限制** | **✅ 本轮** |
+| **「结论可信吗」** | **✅ 本轮** |
+| WFP 枚举 | ⚠️ INCONCLUSIVE |
+| 强验证 false 分支 | ⚠️ INCONCLUSIVE |
+
+### 62.11 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| doctor 端到端装配 | **✅ 本轮** |
+| CLI 入口（`jlc sandbox doctor`） | 未做 |
+| WFP 枚举定性 | INCONCLUSIVE |
+| 强验证 false 分支 | INCONCLUSIVE |
 | #29–31、#33–36（安装/卸载命令） | 设计上不做（E3） |
 | P4 性能门禁 | 未做 |
