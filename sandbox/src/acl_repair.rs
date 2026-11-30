@@ -540,31 +540,241 @@ pub fn remove_foreign_package_aces(path: &std::path::Path) -> RepairOutcome {
     let before = read_ace_count(path);
 
     /*
-     * 〔同理不要预先检查提权〕见 grant_current_user_full_control 的注释。
+     * 〔不要预先检查提权〕见 grant_current_user_full_control 的注释。
+     * 能不能改取决于目录所有者，不是本进程是否提权。
      */
 
-    /*
-     * 〔诚实标注：这条**未完整实现**〕
-     * 遍历 DACL 里的每个 ACE、判断 trustee 是不是包 SID、再 REVOKE ——
-     * 需要解析 ACE 结构（`ACE_HEADER` + `ACCESS_ALLOWED_ACE`）。
-     *
-     * 当前实现：**只做检测与拒绝**，不做实际删除。
-     * 理由：删错 ACE 的后果比不删严重得多（会破坏别人的合法权限）。
-     * **宁可不做，也不做半个。**
-     */
-    eprintln!(
-        "jlc-sandbox-note: REPAIR_REFUSED —— remove-foreign-package-aces 未实现（只检测不删，避免删错合法授权）"
-    );
-
-    let _ = REVOKE_ACCESS;
-    let _ = TRUSTEE_W {
-        pMultipleTrustee: std::ptr::null_mut(),
-        MultipleTrusteeOperation: windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
-        TrusteeForm: TRUSTEE_IS_SID,
-        TrusteeType: TRUSTEE_IS_UNKNOWN,
-        ptstrName: PWSTR::null(),
+    let found = match find_foreign_package_sids(path) {
+        Some(v) => v,
+        None => {
+            eprintln!("jlc-sandbox-note: GRANT_FAILED —— 读不到 DACL");
+            return RepairOutcome::grant_failed(before);
+        }
     };
-    let _ = is_foreign_package_sid;
 
-    RepairOutcome::refused(before)
+    if found.is_empty() {
+        /*
+         * 〔为什么"没找到"也算成功〕
+         * 幂等语义：目标状态是"没有外来包 ACE"。
+         * 本来就没有 = 已经满足 = verified=true。
+         */
+        let _ = before;
+        return RepairOutcome {
+            completed: true,
+            verified: true,
+            ace_count_before: before,
+            ace_count_after: before,
+            failure: None,
+        };
+    }
+
+    unsafe {
+        let w = to_wide(path);
+
+        /* ── ① 读旧 DACL ── */
+        let mut old_dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let code: WIN32_ERROR = GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut old_dacl),
+            None,
+            &mut sd,
+        );
+        if code.0 != 0 {
+            eprintln!("jlc-sandbox-note: GRANT_FAILED —— GetNamedSecurityInfoW: {}", code.0);
+            return RepairOutcome::grant_failed(before);
+        }
+
+        /*
+         * ── ② 构造 REVOKE 条目 ──
+         *
+         * 〔为什么一条 REVOKE 就够〕
+         * REVOKE_ACCESS 针对"这个 trustee"删掉**所有**它的 ACE ——
+         * 不需要按掩码逐条匹配。
+         */
+        let mut revokes: Vec<EXPLICIT_ACCESS_W> = Vec::new();
+        for (sid_bytes, _sid_str) in &found {
+            let trustee = TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation:
+                    windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: PWSTR(sid_bytes.as_ptr() as *mut u16),
+            };
+            let mut e: EXPLICIT_ACCESS_W = std::mem::zeroed();
+            e.grfAccessPermissions = 0;
+            e.grfAccessMode = REVOKE_ACCESS;
+            /*
+             * 〔为什么继承标志是 0〕
+             * REVOKE 删的是"这条 trustee 的 ACE"，继承标志只对被授权项有意义。
+             * 传 NON_INHERIT 更明确。
+             */
+            e.grfInheritance = ACE_FLAGS(0);
+            e.Trustee = trustee;
+            revokes.push(e);
+        }
+
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let code2 = SetEntriesInAclW(Some(&revokes), Some(old_dacl), &mut new_dacl);
+        if code2.0 != 0 {
+            let _ = LocalFree(HLOCAL(sd.0));
+            eprintln!("jlc-sandbox-note: GRANT_FAILED —— SetEntriesInAclW(REVOKE): {}", code2.0);
+            return RepairOutcome::grant_failed(before);
+        }
+
+        /* ── ③ 写回 ── */
+        let code3 = SetNamedSecurityInfoW(
+            PWSTR(w.as_ptr() as *mut u16),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(new_dacl),
+            None,
+        );
+        let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+        let _ = LocalFree(HLOCAL(sd.0));
+
+        let completed = code3.0 == 0;
+        if !completed {
+            if code3.0 == 5 {
+                eprintln!(
+                    "jlc-sandbox-note: REPAIR_REFUSED —— ACCESS_DENIED，本进程无权修改该目录的 DACL"
+                );
+                return RepairOutcome::refused(before);
+            }
+            eprintln!("jlc-sandbox-note: GRANT_FAILED —— SetNamedSecurityInfoW: {}", code3.0);
+            return RepairOutcome::grant_failed(before);
+        }
+
+        /* ── ④ 重新读取验证 ── */
+        let after_count = read_ace_count(path);
+        let still_there = find_foreign_package_sids(path).map(|v| !v.is_empty()).unwrap_or(true);
+
+        /*
+         * ★ 强验证：包 SID 的 ACE **应该已经一个不剩**。
+         * 〔为什么不看 ACE 数减少了多少〕
+         * REVOKE 可能连带删掉多条（同一 trustee 的多个 ACE），
+         * 所以"减少了几条"不是可靠的判据。
+         * **"还剩几条"才是。**
+         */
+        let verified = !still_there;
+        if !verified {
+            eprintln!("jlc-sandbox-note: VerificationFailed —— 仍存在外来包 ACE");
+            return RepairOutcome {
+                completed,
+                verified: false,
+                ace_count_before: before,
+                ace_count_after: after_count,
+                failure: Some(RepairFailure::VerificationFailed),
+            };
+        }
+
+        RepairOutcome {
+            completed,
+            verified,
+            ace_count_before: before,
+            ace_count_after: after_count,
+            failure: None,
+        }
+    }
+}
+
+/// 把 SID 转成字符串形式（`S-1-5-21-...`）。
+///
+/// 〔为什么需要〕判断 `S-1-15-2-*` 前缀只能对字符串做 ——
+/// SID 的二进制形态没有"前缀"概念（域标识符是 21，不是 15）。
+fn sid_to_string(sid: PSID) -> String {
+    unsafe {
+        let mut p: PWSTR = PWSTR::null();
+        if windows::Win32::Security::Authorization::ConvertSidToStringSidW(sid, &mut p).is_err() {
+            return String::new();
+        }
+        let mut n = 0usize;
+        while *p.0.add(n) != 0 {
+            n += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p.0, n));
+        let _ = LocalFree(HLOCAL(p.0 as *mut c_void));
+        s
+    }
+}
+
+/// 找出 DACL 里所有 `S-1-15-2-*` 的 trustee SID（字节副本 + 字符串）。
+///
+/// 〔为什么返回字节副本〕
+/// DACL 的内存归 `LocalFree` 管，函数返回后指针就失效了 ——
+/// 必须复制出来才能后续构造 REVOKE。
+fn find_foreign_package_sids(path: &std::path::Path) -> Option<Vec<(Vec<u8>, String)>> {
+    unsafe {
+        let w = to_wide(path);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let code: WIN32_ERROR = GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        );
+        if code.0 != 0 {
+            if !sd.0.is_null() {
+                let _ = LocalFree(HLOCAL(sd.0));
+            }
+            return None;
+        }
+        if dacl.is_null() {
+            let _ = LocalFree(HLOCAL(sd.0));
+            return Some(Vec::new());
+        }
+
+        let p = dacl as *const u8;
+        let ace_count = u16::from_le_bytes([*p.add(4), *p.add(5)]);
+
+        let mut out: Vec<(Vec<u8>, String)> = Vec::new();
+        for i in 0..ace_count {
+            let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+            if GetAce(dacl, i as u32, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+                continue;
+            }
+            let b = ace_ptr as *const u8;
+            let ace_type = *b;
+            /*
+             * 〔为什么只处理 ALLOW/DENY 两类〕
+             * 只有这两类带 trustee SID。
+             * AUDIT / ALARM 之类不带（或有别的布局）—— 跳过更安全。
+             */
+            if ace_type != 0 && ace_type != 1 {
+                continue;
+            }
+            let ace_sid = PSID(b.add(8) as *mut c_void);
+            let sid_str = sid_to_string(ace_sid);
+            if !sid_str.starts_with("S-1-15-2-") {
+                continue;
+            }
+            /*
+             * 〔为什么去重〕
+             * 同一 trustee 可能有允许多条 ACE（不同掩码/继承）。
+             * 一条 REVOKE 就能删掉它所有的 —— 重复构造会让 SetEntriesInAclW 报错。
+             */
+            if out.iter().any(|(_, s)| s == &sid_str) {
+                continue;
+            }
+            let len = windows::Win32::Security::GetLengthSid(ace_sid) as usize;
+            let mut copy = vec![0u8; len];
+            std::ptr::copy_nonoverlapping(ace_sid.0 as *const u8, copy.as_mut_ptr(), len);
+            out.push((copy, sid_str));
+        }
+
+        let _ = LocalFree(HLOCAL(sd.0));
+        Some(out)
+    }
 }

@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 155,
+  "iteration": 156,
   "currentTask": null,
   "completed": [
     "patch",
@@ -147,7 +147,8 @@
     "quota-four-enforce",
     "impl-step45-diagnose",
     "impl-step46-acl-repair",
-    "impl-step47-strong-verify"
+    "impl-step47-strong-verify",
+    "impl-step48-remove-foreign"
   ],
   "history": [
     {
@@ -2177,6 +2178,19 @@
       "accept": "新增 7 条测试全过；全量 1770/1769/0；破坏验证 3/3（②③删掉附理由）；九脚本全绿；强验证 true 分支实测、false 分支如实标 INCONCLUSIVE",
       "acceptExit": 0,
       "approach": "怀疑实现前先确认观测方法；icacls 文本输出不可用于 SID 比对；不可观测的破坏删掉不伪造"
+    },
+    {
+      "n": 156,
+      "task": "impl-step48-remove-foreign",
+      "title": "实现移除外来包 ACE；纠正破坏验证口径；加强「不动其它 ACE」断言",
+      "outcome": "PASS",
+      "strategy": "IMPL+FIX",
+      "note": "产出 acl_repair.rs 实现 remove_foreign_package_aces + find_foreign_package_sids + 8 条测试 + 破坏验证 5 条；docs 升 v1.43 新增 §59。 ★★关键实测前提：S-1-15-2-* ACE 可以造出来——icacls <dir> /grant \"*S-1-15-2-1-2-3:(OI)(CI)(M)\" 成功。所以这条功能可测。上一轮说\"宁可不做\"是因为担心理不清，现在有构造手段就能做+能验。 ★实现：①find_foreign_package_sids 遍历 DACL 找出所有 S-1-15-2-* 的 trustee ②对每个构造一条 REVOKE_ACCESS ③SetEntriesInAclW 一次性应用 ④SetNamedSecurityInfoW 写回 ⑤重新读取验证包 SID 应一个不剩。为什么一条 REVOKE 就够——它针对\"这个 trustee\"删掉所有它的 ACE 不需按掩码逐条匹配。为什么要去重——同一 trustee 可能有多条 ACE 重复构造会让 SetEntriesInAclW 报错。为什么只处理 AceType 0 或 1——只有 ALLOW/DENY 带 trustee SID，AUDIT/ALARM 布局不同跳过更安全。 ★★实测：加两条 AppContainer ACE→2条；--repair-remove-package→退出码0 verified=true；之后→0条✅；再跑两次→仍0退出码0（幂等）✅。 ★★本轮修了一个 bug：实现后忘了改退出码。verified=true 但退出码126。原因：run_repair_remove_package 的返回是上一轮\"未实现\"时写的硬编码126，实现之后忘了改。后果方向：调用方会以为\"清理失败了\"而实际上已经清干净——误判方向相反。测试\"退出码与 verified 严格一致\"钉住这条。 ★★★一次破坏验证口径的纠正（本轮最有价值的认识）：破坏④（SetNamedSecurityInfoW 的 DACL 传 None）起初判为\"没抓到\"。为什么——None 在 Windows 里表示 NULL DACL = 无 DACL = 所有人完全控制，效果是 DACL 被整个抹掉，于是外来包 ACE 数=0、退出码=0，我的判据 pkgAfter!==0||code!==0 判成没抓到。但**测试套件抓到了**：\"不清除其它 SID 的 ACE（非包 ACE 条数不变）\"和\"当前用户的 ACE 也不被动过\"两条都挂。→ 破坏脚本的判据比测试套件弱，那是不一致的口径。修法：破坏验证的判据改成跑真正的测试套件看有没有挂。结果5/5全抓到，且④被恰恰正确的那两条测试抓住。 ★★顺带的教训：测试断言要覆盖安全边界。\"不清除其它 SID 的 ACE\"原本只断言\"当前用户的 ACE 还在\"——那不够，其它组/用户的 ACE 也可能被误删。改成数\"非 S-1-15-2-* 的 ACE 条数\"，清理前后必须相同。这条加强之后破坏④才被以正确的原因抓住。 破坏验证 5/5：①不判前缀（什么SID都删）②不构造REVOKE ③验证写成\"还在就成功\"反了 ④不写回DACL传None（靠加强后的两条测试）。 ★又一条过时的断言：acl-repair.test.ts 里 test(\"remove-foreign-package 明确返回拒绝（未实现）\") 断言 status===126。第46步时它是对的（确实未实现），第48步实现了→改成断言成功。同一类问题的第三次：断言的前提被后续实现改变了。 ★★§9.4 实现状态这次是真的完整了：判定与规划(TS)✅第45步；补当前用户完全控制ACE✅第46步；移除外来包ACE✅本轮；强验证（遍历ACE）✅第47步；幂等性✅两个操作都实测；\"不动其它ACE\"的安全边界✅本轮加强了断言；doctor未做。 全量 1778/1777/0；九脚本全绿。",
+      "testsBefore": 1770,
+      "testsAfter": 1778,
+      "accept": "新增 8 条测试全过；全量 1778/1777/0；破坏验证 5/5（判据改成跑测试套件）；九脚本全绿",
+      "acceptExit": 0,
+      "approach": "破坏验证的判据必须与测试套件一致；测试断言要覆盖安全边界"
     }
   ],
   "blocked": [],
@@ -2184,7 +2198,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "实现 remove-foreign-package-aces（遍历 DACL 按 S-1-15-2-* 前缀逐条 REVOKE）",
+  "next": "给 doctor 加账号/组/规则检查（§9.4 的最后一项）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2846,16 +2860,16 @@
       "next": "若将来加了新 RepairAction 类型，需给 violatesNeverDo 补上对应判定。"
     },
     {
-      "what": "remove-foreign-package-aces 未实现（明确拒绝而不是半做）",
-      "evidence": "acl_repair.rs 里直接 eprintln 未实现并返回 refused。",
-      "decision": "删错 ACE 会破坏别人的合法权限，宁可不做。",
-      "next": "遍历 DACL，用 ConvertSidToStringSidW 判断 S-1-15-2-* 前缀，逐条 REVOKE_ACCESS。"
-    },
-    {
       "what": "ACL 强验证的 false 分支未实测（未能构造\"当前用户没有完全控制\"的目录）",
       "evidence": "Temp 目录 57 条 ACE 含当前用户那条；新建目录继承父目录 ACE。",
       "decision": "如实记为 INCONCLUSIVE，不伪造。",
       "next": "构造一个先给自己完全控制、再移除自己那条 ACE 的目录，或用另一个用户的目录。"
+    },
+    {
+      "what": "破坏验证脚本自建判据会比测试套件弱",
+      "evidence": "破坏④（DACL 传 None）自建判据判为\"没抓到\"，但测试套件抓到 2 条。",
+      "decision": "本轮起破坏验证统一用\"跑测试套件\"作判据。",
+      "next": "把其它 destroy-*.cjs 也逐步改成跑测试套件作判据。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

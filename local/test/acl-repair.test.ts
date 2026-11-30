@@ -146,11 +146,15 @@ test('★★ 缺参数 → 125（不是 126）', { timeout: TEST_TIMEOUT }, () =
 // ★★ 未实现的 remove-foreign-package 明确拒绝
 // ══════════════════════════════════════════════════
 
-test('★★ remove-foreign-package 明确返回拒绝（未实现）', { timeout: TEST_TIMEOUT }, () => {
+test('★★★ remove-foreign-package 已实现：无外来 ACE 时返回成功', { timeout: TEST_TIMEOUT }, () => {
   /*
-   * 〔为什么它拒绝而不做事〕
-   * 删错 ACE 的后果比不删严重得多（会破坏别人的合法权限）。
-   * **宁可不做，也不做半个。**
+   * 〔历史〕
+   * 第 46 步时这条断言"返回 126 + 未实现" —— 那时它确实是"只拒绝不做"。
+   * 第 48 步实现了它 → 现在应该真的清理，且退出码 0。
+   *
+   * 〔为什么"本来就没有"也算成功〕
+   * 幂等语义：目标状态是"没有外来包 ACE"。
+   * 本来就没有 = 已满足 = verified=true。
    */
   if (!hasExe) return;
   const s = setup();
@@ -159,8 +163,8 @@ test('★★ remove-foreign-package 明确返回拒绝（未实现）', { timeou
       encoding: 'utf8',
       timeout: 50_000,
     });
-    assert.equal(r.status, 126);
-    assert.match(r.stderr, /未实现|REPAIR_REFUSED/);
+    assert.equal(r.status, 0, `应成功，stderr=${r.stderr.slice(0, 150)}`);
+    assert.match(r.stdout, /verified=true/);
   } finally {
     s.cleanup();
   }

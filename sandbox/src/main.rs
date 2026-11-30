@@ -190,12 +190,32 @@ fn run_repair_grant(target: &Path) -> Res<u8> {
     }
 }
 
-/// 修复：移除外来包 ACE（当前**未实现**，只拒绝并说明）。
+/// 修复：移除外来包 ACE（`S-1-15-2-*`）。
+///
+/// 〔第 48 步起已实现〕本想写"未实现，只拒绝" ——
+/// 实现之后忘了改退出码，实测发现 verified=true 但退出码 126。
+/// **退出码必须与 verified 一致**（§9.4：信任 verification）。
 fn run_repair_remove_package(target: &Path) -> Res<u8> {
+    if !target.is_dir() {
+        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 不是目录: {}", target.display());
+        return Ok(EXIT_SANDBOX_DENIED);
+    }
+
     let outcome = acl_repair::remove_foreign_package_aces(target);
+
     println!("completed={}", outcome.completed);
     println!("verified={}", outcome.verified);
-    Ok(EXIT_SANDBOX_DENIED)
+    if let (Some(b), Some(a)) = (outcome.ace_count_before, outcome.ace_count_after) {
+        println!("ace-count={b}->{a}");
+    }
+
+    if outcome.verified {
+        Ok(0)
+    } else if outcome.failure == Some(acl_repair::RepairFailure::Refused) {
+        Ok(EXIT_SANDBOX_DENIED)
+    } else {
+        Ok(EXIT_SANDBOX_FAILED)
+    }
 }
 
 fn run() -> Res<u8> {
