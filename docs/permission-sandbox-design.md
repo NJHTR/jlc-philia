@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.23
+# 工作区 · 权限 · 沙箱：完整设计 v1.24
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.23**（终态设计 + 二十一轮实测） |
+| 版本 | **v1.24**（终态设计 + 二十二轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -46,6 +46,7 @@
 | **v1.21** | **临时目录泄漏已修（worker.stop 触发清理）；优雅停止才跑，崩溃时仍残留** | 第十九轮（见 §39） |
 | **v1.22** | **兜底回收（按 ctime 清旧目录）；语义是"最终回收"不是"保证回收"** | 第二十轮（见 §40） |
 | **v1.23** | **requireApproval 从未被读取；修正语义（只在无 preExecute 时生效）** | 第二十一轮（见 §41） |
+| **v1.24** | **五维判定接进生产闸门（checkAction 调用者曾为 0）；产品里 run_command 默认被全拒** | 第二十二轮（见 §42） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -5387,3 +5388,149 @@ tools-require-approval 测试   9/9
 
 **但 `preExecute` 本身（调用方自定义闸门）在生产路径上还没有实现** ——
 `worker-factory` 不传它。这意味着 `writeScope` 之类的运行时检查还没接上。
+---
+
+## 42. 第二十二轮：五维判定接进生产闸门 —— `checkAction` 的调用者：0
+
+> 产出：`pre-execute.ts`（约 300 行）+ 19 条测试 + 破坏验证 6 条
+
+### 42.1 ★★ 实测确认的缺口
+
+```text
+checkAction 的调用者：0（除测试）
+worker-factory 的 preExecute：undefined
+```
+
+**第 3 步写了 492 行的五维判定（46 条测试），但它一次都没在生产路径上跑过。**
+
+后果：**`writeScope` / `denyWrite` / 命令白名单全都没生效。**
+
+### 42.2 它做什么
+
+```text
+preExecute(def, args)
+  → 从 def 与 args 推出"这次调用想干什么"
+  → 调 checkAction
+  → allow → allow / forbidden → deny / prompt → ask
+```
+
+### 42.3 ★★★ 一个关键难点：从 args 推出维度
+
+`checkAction` 需要 `writePath` / `readPath` / `argv` / `tool`，
+而 `args` 是**工具自定义的**（`apply_patch` 是 `{patch}`，`run_command` 是 `{program,args}`）。
+
+**所以需要每个工具声明「从 args 提取哪些维度」。**
+
+**〔为什么不在闸门里 `switch (toolName)` 硬编码〕**
+那会让「加一个工具」必须同时改两个地方，而**漏改的表现是静默不检查**
+—— 那是最危险的默认。
+
+**做法**：`IntentExtractor` 类型 + 三个现成提取器 + 按工具名选。
+
+### 42.4 ★★ 四个实现细节
+
+**① 路径必须逐个检查**
+
+`apply_patch` 一次可能改多个文件 —— **只检查第一个是漏洞**。
+
+**测试 `一次改多个文件，其中一个命中 deny → deny`** 钉住这条。
+**破坏 ①（只查第一个）抓到 1 条。**
+
+**② 必须有「至少检查 tool 维度」的调用**
+
+若 intent 里没有路径与 argv（例如任务板工具），上面的循环一次都不跑
+—— 于是 `denyTools` 永远不会被检查。
+
+**测试 `没有路径与命令的工具也检查 denyTools`** 钉住这条。
+
+**③ 提取器抛错 → deny，不是 allow**
+
+提取器是我们自己的代码，抛错意味着有 bug。
+**不能让 bug 让策略静默失效。**
+
+但要给出清楚的原因 —— 「闸门自身问题」而不是「模型做错了」。
+
+**④ 提取器自己不能抛**
+
+`extractPatchIntent` 对畸形参数返回空而不是抛 ——
+补丁格式错应该由工具报 `invalid`，那是**两个不同的失败**。
+
+### 42.5 实测：闸门全部正确
+
+```text
+[①] 写 .git/config   → deny（路径命中禁写规则：.git/**）        ✅
+[②] 写 src/app.ts     → allow                                    ✅
+[③] run_command       → deny（这个工作区不允许执行命令）          ✅
+[④] read-only 下写     → deny（当前访问级别是 read-only）         ✅
+[⑤] 没有工作区授权     → deny（这个 agent 没有该工作区的授权）    ✅
+```
+
+### 42.6 ★★ 一个重要的副作用（必须如实说明）
+
+`worker-factory` 造的闸门里 `allowCommands: false`。
+
+**所以 `run_command` 在生产路径上现在完全被拒。**
+
+**这是安全的默认**（§5.5：命令空间无限，黑名单列不完 ——
+白名单是唯一正确的默认；而「没配白名单」应当等于「什么都不能跑」）。
+
+**但要如实说**：**当前产品里 run_command 是不可用的，除非显式配命令白名单。**
+这是设计意图，不是缺陷 —— 但它意味着「沙箱能跑 npm」这件事
+在**产品路径**上还没打开。
+
+### 42.7 破坏验证：6 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 只检查第一个路径 | 1 条 |
+| ② | 不做工具级三态 | 1 条 |
+| ③ | 提取器抛错时放行 | 1 条 |
+| ④ | 不做路径检查（`denyWrite` 失效） | **4 条** |
+| ⑤ | 不做命令检查（白名单失效） | **3 条** |
+| ⑥ | 提取器只看 `Update` 不看 `Add` | 1 条 |
+
+**④⑤ 各抓到 3–4 条** —— 说明核心判定被充分覆盖。
+
+### 42.8 ★ 破坏 ② 的一次引号问题
+
+原写法 `kind: 'allow' as const` 在生成脚本的单引号字符串里引号冲突 → TS1005。
+
+**改法**：让 `toolOnly` 那次 `checkAction` **传一个不存在的工具名**
+—— 于是它永远返回 `allow`（`denyTools` 里没有那个名字）。
+**类型合法、行为等价于「不检查工具维度」。**
+
+> **破坏手法要选「类型合法 + 行为错」，而不是「直接返回常量」。**
+
+### 42.9 验证
+
+```text
+pre-execute 测试   19/19
+全量测试           1,587 tests / 1,586 pass / 0 fail
+破坏验证           6/6 抓到且还原干净
+六脚本             全绿
+```
+
+### 42.10 六次「模块存在但不生效」的完整谱系（更新）
+
+| 步 | 模块（测试数） | 缺口后果 |
+|---|---|---|
+| 16 | `approval` / `violation`（27） | 审批与审计完全没生效 |
+| 17 | `file-fence`（22） | apply_patch 能改 `.git/config` 与 `.env` |
+| 18 | `env-policy`（27） | 凭证明文泄漏 |
+| 19 | `exit-classify`（25） | 成功被判成沙箱失败 |
+| 20 | `sandbox-mode`（25） | 默认 read-only 与升权阶梯未生效 |
+| 21 | `mode-gate` → executeTool | 闸门永不跑 |
+| 28 | `requireApproval` | 工具声明的审批要求形同虚设 |
+| **29** | `permission-check`（46） | **五维判定全不生效** |
+
+**累计 194 条测试曾在测「没人调用的模块」。**
+
+### 42.11 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 五维判定生效 | **✅ 已完成** |
+| **产品里 `run_command` 被全拒**（`allowCommands: false`） | **设计意图，但需要显式配置才能用** |
+| `worker-factory` 惰性回收无测试 | 待补 |
+| `tool-loop` 侧透传无自动化测试 | 待改进 |
+| 「被拒」→126 | 架构限制 |

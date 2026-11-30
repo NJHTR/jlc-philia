@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 136,
+  "iteration": 137,
   "currentTask": null,
   "completed": [
     "patch",
@@ -128,7 +128,8 @@
     "impl-step25-passthrough",
     "impl-step26-cleanup",
     "impl-step27-sweep",
-    "impl-step28-require-approval"
+    "impl-step28-require-approval",
+    "impl-step29-pre-execute"
   ],
   "history": [
     {
@@ -1911,6 +1912,19 @@
       "accept": "新增 9 条测试全过；全量 1568/1567/0；破坏验证 4/4 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "\"取更严\"要看两者语义是否同类；14 条测试失败时先怀疑实现而非测试"
+    },
+    {
+      "n": 137,
+      "task": "impl-step29-pre-execute",
+      "title": "第二段第 29 步：五维判定接进生产闸门（checkAction 调用者曾为 0）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/pre-execute.ts 约 300 行 + 19 条测试 + 破坏验证 6 条；worker.ts/worker-factory.ts 接线；docs 升 v1.24 新增 §42。 ★★实测确认的缺口：checkAction 的调用者 0（除测试）、worker-factory 的 preExecute undefined。第3步写了492行五维判定（46条测试）但一次都没在生产路径跑过。后果：writeScope/denyWrite/命令白名单全都没生效。 ★★★关键难点：checkAction 需要 writePath/readPath/argv/tool，而 args 是工具自定义的。所以需要每个工具声明\"从 args 提取哪些维度\"。为什么不在闸门里 switch(toolName) 硬编码——那会让\"加一个工具\"必须同时改两个地方，而漏改的表现是静默不检查，那是最危险的默认。做法：IntentExtractor 类型 + 三个现成提取器 + 按工具名选。 ★四个实现细节：①路径必须逐个检查（apply_patch 一次可能改多个文件，只查第一个是漏洞，破坏①抓1条）②必须有\"至少检查 tool 维度\"的调用（若 intent 里没有路径与 argv 如任务板工具，循环一次都不跑，denyTools 永远不被检查）③提取器抛错→deny 不是 allow（提取器是我们自己的代码抛错意味着有 bug，不能让 bug 让策略静默失效）④提取器自己不能抛（extractPatchIntent 对畸形参数返回空，补丁格式错应由工具报 invalid，那是两个不同的失败）。 ★实测闸门全部正确：写.git/config→deny、写src/app.ts→allow、run_command→deny、read-only下写→deny、无授权→deny。 ★★一个重要的副作用必须如实说明：worker-factory 造的闸门里 allowCommands: false，所以 run_command 在生产路径上现在完全被拒。这是安全的默认（§5.5 命令空间无限黑名单列不完，白名单是唯一正确的默认；\"没配白名单\"=\"什么都不能跑\"）。但要如实说：当前产品里 run_command 是不可用的，除非显式配命令白名单。这是设计意图不是缺陷，但它意味着\"沙箱能跑 npm\"这件事在产品路径上还没打开。 破坏验证 6/6：①只检查第一个路径抓1条 ②不做工具级三态抓1条 ③提取器抛错时放行抓1条 ④不做路径检查抓4条 ⑤不做命令检查抓3条 ⑥提取器只看Update不看Add抓1条。 ★破坏②的一次引号问题：原写法 kind: allow as const 在生成脚本的单引号字符串里引号冲突→TS1005。改法：让 toolOnly 那次 checkAction 传一个不存在的工具名——类型合法、行为等价于\"不检查工具维度\"。教训：破坏手法要选\"类型合法+行为错\"而不是\"直接返回常量\"。 ★★七次\"模块存在但不生效\"谱系：16 approval/violation(27)→审批审计没生效；17 file-fence(22)→apply_patch能改.git/config与.env；18 env-policy(27)→凭证泄漏；19 exit-classify(25)→成功被判成沙箱失败；20 sandbox-mode(25)→默认read-only与升权阶梯未生效；21 mode-gate→闸门永不跑；28 requireApproval→工具声明形同虚设；29 permission-check(46)→五维判定全不生效。累计194条测试曾在测\"没人调用的模块\"。 全量 1587/1586/0；破坏验证 6/6 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1568,
+      "testsAfter": 1587,
+      "accept": "新增 19 条测试全过；全量 1587/1586/0；破坏验证 6/6 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "意图提取器而不是硬编码 switch；逐个路径检查；提取器 bug 不能让策略静默失效"
     }
   ],
   "blocked": [],
@@ -1918,7 +1932,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 29 步：实现基于 permission-check.checkAction 的 preExecute（把五维判定接进生产闸门）",
+  "next": "第二段第 30 步：给工作区配置命令白名单（让 run_command 在产品里可用）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2566,6 +2580,12 @@
       "evidence": "worker-factory 的 AgentWorker 构造里没有 preExecute 字段。",
       "decision": "本轮未接；但因此会走\"工具声明\"分支。",
       "next": "实现一个基于 permission-check.checkAction 的 preExecute。"
+    },
+    {
+      "what": "产品路径里 run_command 默认被全拒（allowCommands: false）",
+      "evidence": "worker-factory 造的闸门 allowCommands: false；pre-execute 测试证明 run_command 被拒。",
+      "decision": "安全的默认（§5.5 白名单唯一正确）。设计意图，不是缺陷。",
+      "next": "若要启用，需要给工作区配置 allowCommandRules。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

@@ -16,6 +16,7 @@ import { ToolRegistry } from './tools.js';
 import { MemoryApprovalSink, type ApprovalSink } from './approval.js';
 import { MemoryViolationSink, type ViolationSink } from './violation.js';
 import { EscalationLedger } from './mode-gate.js';
+import { makeAutoPreExecuteGate } from './pre-execute.js';
 import type { SandboxMode } from './sandbox-seam.js';
 import { FileViolationSink } from './violation.js';
 import { FileApprovalSink } from './approval.js';
@@ -433,6 +434,29 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
      * 〔为什么要判 null〕writeScope 不是 workspace 时没建目录，
      * 也就不需要清理。
      */
+    /*
+     * ★ 第 29 步：五维判定闸门。
+     *
+     * 〔为什么在这里造〕worker-factory 知道"这个 agent 的写范围、
+     * 工作区授权、命令白名单"—— 那正是闸门需要的事实。
+     *
+     * 〔为什么用 auto 版本〕按工具名自动选意图提取器 ——
+     * 工具名是定义的一部分，不会漂移。
+     */
+    preExecute: makeAutoPreExecuteGate({
+      workspaceAuthorized: workspaceRoot !== null,
+      workspace: {
+        defaultAccess: agentConfig.writeScope === 'workspace' ? 'read-write' : 'read-only',
+        /*
+         * 〔为什么 allowCommands 默认 false〕
+         * §5.5：命令空间无限（node -e / powershell -c / python -c），
+         * 黑名单永远列不完 —— 所以白名单是唯一正确的默认。
+         * 而"没配白名单"应当等于"什么都不能跑"。
+         */
+        allowCommands: false,
+      },
+    }),
+
     onStop: () => {
       if (runCommandWiring === null) return;
       const result = cleanupSessionTemp(runCommandWiring.tempDir);

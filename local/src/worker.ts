@@ -120,6 +120,19 @@ export interface AgentWorkerOptions {
    */
   onStop?: () => void | Promise<void>;
 
+  /**
+   * ★ 第 29 步：前置闸门（五维判定）。
+   *
+   * 〔为什么需要〕第 28 步之后 requireApproval 只在"没有 preExecute"时生效；
+   * 而五维判定（permission-check）需要一个调用点。
+   *
+   * 〔不给时〕只有 requireApproval 生效 —— 路径 deny / 命令白名单都不检查。
+   */
+  preExecute?: (
+    def: import('./tools.js').ToolDefinition,
+    args: unknown,
+  ) => import('./tools.js').PreExecuteDecision | Promise<import('./tools.js').PreExecuteDecision>;
+
   /*
    * ★ 第 25 步：沙箱模式与审计的输入。
    *
@@ -318,6 +331,9 @@ export class AgentWorker {
           ...(this.options.autoReviewerAgentId === undefined
             ? {}
             : { autoReviewerAgentId: this.options.autoReviewerAgentId }),
+          ...(this.options.preExecute === undefined
+            ? {}
+            : { preExecute: this.options.preExecute }),
           onStep: (step) => this.recordToolStep(step),
         });
 
