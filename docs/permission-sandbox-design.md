@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.28
+# 工作区 · 权限 · 沙箱：完整设计 v1.29
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.28**（终态设计 + 二十六轮实测） |
+| 版本 | **v1.29**（终态设计 + 二十七轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -51,6 +51,7 @@
 | **v1.26** | **★ WFP 过滤器安装实测需要管理员 → 未提权路径不做网络隔离（设计修正）** | 第二十四轮（见 §8.2.1 / §44） |
 | **v1.27** | **★ Job 配额在嵌套下实测**有效**（推翻"可能同样无效"）；生命周期无效≠配额无效** | 第二十五轮（见 §8.1.5.1 / §45） |
 | **v1.28** | **沙箱 exe 真的装配额（5 项端到端实测 + 对照组）；不设 KILL_ON_JOB_CLOSE** | 第二十六轮（见 §46） |
+| **v1.29** | **配额接线：SandboxPolicy.limits → RustPolicy → policy.json；未实现项如实报 stderr** | 第二十七轮（见 §47） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -6288,3 +6289,128 @@ verify-perm-facts        60 条断言（Job 断言已更新）
 **第四行值得强调**：`quota.ts` 有 `ResourceLimits`，
 但 `sandbox-provider.ts` 生成的 `RustPolicy` **还没有这几个字段**。
 **所以「配额能表达、沙箱能强制」中间还差一段接线。**
+---
+
+## 47. 第二十七轮：把 `ResourceLimits` 接进 `SandboxPolicy` / `RustPolicy`
+
+> 产出：`sandbox-seam.ts` / `sandbox-provider.ts` 加配额映射 + 10 条测试 + 破坏验证 4 条
+
+### 47.1 修的是第 46.12 节记的缺口
+
+> `quota.ts` 有 `ResourceLimits`，但 `sandbox-provider.ts` 生成的 `RustPolicy`
+> 还没有这几个字段。
+> **「配额能表达、沙箱能强制」中间还差一段接线。**
+
+**本轮接上。链路：**
+
+```text
+SandboxPolicy.limits  →  RustPolicy  →  policy.json  →  沙箱强制
+```
+
+### 47.2 ★★ 实测：六个用例全对
+
+```text
+[①] 无 limits       → policy.json 无配额字段              ✅
+[②] 有 limits       → max_processes=3, memory=134217728   ✅
+[③] 非法 limits     → 抛错（语义歧义）                     ✅
+[④] 只设未实现项    → 不写进 policy.json                   ✅
+[⑤] 真跑 64MiB      → ALLOCATED=false + "配额已装"         ✅
+[⑥] 对照组不限额    → ALLOCATED=true                       ✅
+```
+
+**[⑤⑥] 一支是批判性对照：** 没有 ⑥，「分配失败」可能归因于 node 环境。
+
+### 47.3 ★★ 为什么未实现的配额**不写进** `policy.json`
+
+`RustPolicy` 只有两项配额字段。若把 `maxCpuTimeMs` 也塞进去：
+
+```text
+serde 不认识这个字段 → 静默跳过
+→ TS 侧以为设了，Rust 侧什么都没收到
+→ **静默失效**
+```
+
+**所以：只映射 Rust 侧真的实现了的两项。**
+
+### 47.4 ★★ 但降级必须**可见**
+
+```ts
+if (limits.maxCpuTimeMs !== undefined) {
+  process.stderr.write('jlc: 配额 maxCpuTimeMs 未实现（未实测），已忽略 —— 不要依赖它\n');
+}
+```
+
+**为什么不能静默丢弃**：
+运维设了 `maxCpuTimeMs: 5000` 却什么都没发生 ——
+**那比报错危险得多：它让人误以为有保护。**
+
+**破坏 ④（把未实现的配额冒充成进程数）抓到 2 条。**
+
+### 47.5 ★ 为什么在 TS 侧就校验配额
+
+`toRustPolicy` 里调 `validateLimits`。
+
+**一个荒唐的配额会让沙箱要么不可用、要么形同虚设。**
+抛错比「写进去让 Rust 去猜」好。
+
+**Rust 侧也校验一遍** —— 双保险（policy.json 可能被人手改）。
+
+### 47.6 ★★ 破坏 ④ 写了四版才成功
+
+| 版本 | 问题 |
+|---|---|
+| v1 | `out.max_processes = limits.maxCpuTimeMs ?? out.max_processes` → **TS2412**（`exactOptionalPropertyTypes` 下右边可能 undefined） |
+| v2 | 插入新语句但原 `if` 体还在 → **TS1128**（语法错） |
+| v3 | 同上 |
+| v4 | **只改 `if` 体内容**，不增删语句 → ✅ |
+
+> **破坏手法要"只改内容不改结构"。** 增删语句最容易撞类型/语法检查。
+
+### 47.7 破坏验证：4 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 不映射 `maxProcesses` | **3 条** |
+| ② | 不映射 `maxProcessMemoryBytes` | **4 条** |
+| ③ | 不校验配额 | 1 条 |
+| ④ | 未实现的配额冒充成进程数 | 2 条 |
+
+**② 抓到 4 条** —— 因为内存配额同时影响「policy.json 形状」与「端到端强制」两条链。
+
+### 47.8 验证
+
+```text
+quota-wiring 测试   10/10
+全量测试            1,663 tests / 1,662 pass / 0 fail
+破坏验证            4/4 抓到且还原干净
+六脚本              全绿
+```
+
+### 47.9 ★★ 配额链路的完整状态
+
+| 环节 | 状态 |
+|---|---|
+| 表达（`ResourceLimits`） | ✅ |
+| 判定（`quotaStatus`） | ✅ |
+| 校验（`validateLimits`，两层） | ✅ |
+| 映射（`toRustPolicy`） | ✅ **本轮** |
+| 落盘（`policy.json`） | ✅ |
+| 强制（`apply_quota`） | ✅ 第 33 步 |
+| **产品装配**（`worker-factory` 有没有传 limits） | **未接** |
+
+**最后一行**：`worker-factory` 造 `SandboxPolicy` 时**还没有传 `limits`**。
+**所以配额整条链「能通」但「没人用」。**
+
+### 47.10 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 配额全链路 | ✅ 除产品装配 |
+| **产品装配传 limits** | 未接 |
+| `JOB_MEMORY` / CPU 时间实测 | 未做 |
+| 消除「启动到入 Job」时间窗 | 未做 |
+| macOS / Linux 后端 | 仅设计 |
+| 提权账户路径 | 未做 |
+| 隐藏账户 + 生命周期 | 未做 |
+| 诊断 + 自修复（§9.4） | 未做 |
+| P4 性能门禁 | 未做 |

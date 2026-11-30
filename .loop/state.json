@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 141,
+  "iteration": 142,
   "currentTask": null,
   "completed": [
     "patch",
@@ -133,7 +133,8 @@
     "impl-step30-command-rules",
     "impl-step31-wfp-network",
     "impl-step32-quota",
-    "impl-step33-quota-rs"
+    "impl-step33-quota-rs",
+    "impl-step34-limits-wiring"
   ],
   "history": [
     {
@@ -1981,6 +1982,19 @@
       "accept": "新增 8 条端到端测试全过；全量 1653/1652/0；破坏验证 5/5 抓到且还原干净；六脚本全绿；配额 5 项实测（含对照组）",
       "acceptExit": 0,
       "approach": "不设无效的 KILL_ON_JOB_CLOSE（不放假保证）；只装实测有效的配额；断言判别力自检"
+    },
+    {
+      "n": 142,
+      "task": "impl-step34-limits-wiring",
+      "title": "第二段第 34 步：配额接线 SandboxPolicy.limits → RustPolicy → policy.json",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox-seam.ts 的 SandboxPolicy 加 limits + sandbox-provider.ts 的 RustPolicy 加两个配额字段 + toRustPolicy 映射与校验 + 10 条测试 + 破坏验证 4 条；docs 升 v1.29 新增 §47。 ★★实测六个用例全对：①无limits→policy.json无配额字段 ②有limits→max_processes=3/memory=134217728 ③非法limits→抛错（语义歧义）④只设未实现项→不写进policy.json ⑤真跑64MiB→ALLOCATED=false+\"配额已装\" ⑥对照组不限额→ALLOCATED=true。⑤⑥是批判性对照：没有⑥\"分配失败\"可能归因于node环境。 ★★为什么未实现的配额不写进 policy.json：RustPolicy 只有两项配额字段，若把 maxCpuTimeMs 也塞进去 serde 不认识会静默跳过→TS侧以为设了Rust侧什么都没收到→静默失效。所以只映射 Rust 侧真的实现了的两项。 ★★但降级必须可见：stderr 报\"配额 maxCpuTimeMs 未实现（未实测），已忽略——不要依赖它\"。为什么不能静默丢弃——运维设了 maxCpuTimeMs:5000 却什么都没发生，那比报错危险得多：它让人误以为有保护。破坏④（把未实现的配额冒充成进程数）抓到2条。 ★为什么在TS侧就校验配额：toRustPolicy 里调 validateLimits。一个荒唐的配额会让沙箱要么不可用要么形同虚设，抛错比\"写进去让Rust去猜\"好。Rust侧也校验一遍——双保险（policy.json可能被人手改）。 ★★破坏④写了四版才成功：v1 用 `?? out.max_processes` 报 TS2412（exactOptionalPropertyTypes 下右边可能 undefined）；v2/v3 插入新语句但原 if 体还在报 TS1128（语法错）；v4 只改 if 体内容不增删语句→成功。教训：破坏手法要\"只改内容不改结构\"，增删语句最容易撞类型/语法检查。 破坏验证 4/4：①不映射maxProcesses抓3条 ②不映射maxProcessMemoryBytes抓4条（因为内存配额同时影响\"policy.json形状\"与\"端到端强制\"两条链）③不校验配额抓1条 ④未实现的配额冒充成进程数抓2条。 ★★配额链路完整状态：表达(ResourceLimits)✅ / 判定(quotaStatus)✅ / 校验(validateLimits两层)✅ / 映射(toRustPolicy)✅本轮 / 落盘(policy.json)✅ / 强制(apply_quota)✅第33步 / 产品装配(worker-factory有没有传limits)**未接**。所以配额整条链\"能通\"但\"没人用\"。 全量 1663/1662/0；破坏验证 4/4 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1653,
+      "testsAfter": 1663,
+      "accept": "新增 10 条测试全过；全量 1663/1662/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；六个端到端用例含对照组",
+      "acceptExit": 0,
+      "approach": "未实现项不写进policy（避免serde静默忽略）；但降级必须报stderr可见；破坏只改内容不改结构"
     }
   ],
   "blocked": [],
@@ -1988,7 +2002,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 34 步：把 quota.ts 的 ResourceLimits 接进 sandbox-provider 的 RustPolicy",
+  "next": "第二段第 35 步：在 worker-factory 里传 limits（让配额在产品路径上真的生效）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2644,10 +2658,10 @@
       "next": "真正隔离需要提权账户路径（§8.4，未实现）。"
     },
     {
-      "what": "quota.ts 的 ResourceLimits 还没写进 sandbox-provider 的 RustPolicy",
-      "evidence": "sandbox-provider.ts 的 RustPolicy 类型里没有 max_processes/max_process_memory_bytes。",
-      "decision": "本轮只做 Rust 侧强制；接线未做。",
-      "next": "把 ResourceLimits 映射到 RustPolicy。"
+      "what": "worker-factory 造 SandboxPolicy 时没传 limits（配额链路能通但没人用）",
+      "evidence": "worker-factory.ts 的 policy 构造里没有 limits 字段。",
+      "decision": "本轮只做接线；产品装配未做。",
+      "next": "在 worker-factory 里从 agent 配置读配额并传入。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

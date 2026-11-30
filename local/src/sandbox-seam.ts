@@ -41,6 +41,7 @@
  */
 
 import { resolve, sep } from 'node:path';
+import type { ResourceLimits } from './quota.js';
 
 // ── 模式 ────────────────────────────────────────────
 
@@ -134,6 +135,16 @@ export interface SandboxPolicy {
   /** 禁读模式。默认空。 */
   denyRead?: readonly string[];
   network?: NetworkPolicy;
+  /**
+   * ★ 第 34 步：资源配额（§8.1.5.1 实测嵌套下有效）。
+   *
+   * 〔为什么在 SandboxPolicy 上〕
+   * 配额与 mode / 可写根一样是**逐调用的策略**（§6.2）。
+   * 同一个 agent 可以给 `npm install` 宽配额、给 `grep` 紧配额。
+   *
+   * 〔不给时〕不限制 —— 见 quota.ts 的 DEFAULT_LIMITS 理由。
+   */
+  limits?: ResourceLimits;
 }
 
 // ── ★ 共享的可写根推导 ───────────────────────────────

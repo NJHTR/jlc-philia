@@ -45,6 +45,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { validateLimits } from './quota.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -82,6 +83,21 @@ export interface RustPolicy {
   temp_dir?: string;
   /** `protect_subdirs` —— 额外保护的工作区子目录。 */
   protect_subdirs?: readonly string[];
+
+  /*
+   * ★ 第 34 步：配额。
+   *
+   * 〔为什么只有这两项〕
+   * Rust 侧只实现了 `ACTIVE_PROCESS` / `PROCESS_MEMORY` ——
+   * 那是**实测有效**的两项（§8.1.5.1）。
+   * `JOB_MEMORY` 与 CPU 时间未实测，Rust 侧没装，这里也就不传。
+   *
+   * 〔为什么不传未实现的字段〕
+   * 传了 Rust 侧会忽略（serde 不认识的字段默认跳过）——
+   * 于是 TS 侧以为设了配额，实际没设。**那是静默失效。**
+   */
+  max_processes?: number;
+  max_process_memory_bytes?: number;
 }
 
 /**
@@ -146,6 +162,58 @@ export function toRustPolicy(policy: SandboxPolicy): RustPolicy {
   }
   const first = extras[0];
   if (first !== undefined) out.temp_dir = first;
+
+  /*
+   * ★ 第 34 步：配额映射。
+   *
+   * 〔为什么先校验再映射〕
+   * 一个荒唐的配额（0 / 负数 / 小于 1 MiB）会让沙箱要么不可用、
+   * 要么形同虚设。`validateLimits` 是 quota.ts 已有的判定 ——
+   * **在这里调它，而不是让 Rust 侧去猜**。
+   *
+   * 〔为什么 Rust 侧也校验一遍〕
+   * 双保险：policy.json 可能被人手改。两层都拦比一层可靠
+   * （与 max_processes=0 的处理一致）。
+   */
+  const limits = policy.limits;
+  if (limits !== undefined) {
+    const bad = validateLimits(limits);
+    if (bad !== null) {
+      throw new Error(`配额非法：${bad}`);
+    }
+
+    /*
+     * 〔为什么只映射两项〕
+     * Rust 侧只实现了 ACTIVE_PROCESS / PROCESS_MEMORY。
+     * 其余（JOB_MEMORY / CPU）**未实测、未实现** ——
+     * 映射过去会被 serde 静默忽略，于是 TS 侧以为设了、实际没设。
+     *
+     * 〔那为什么不在有 JOB_MEMORY 时直接报错〕
+     * 因为调用方可能同时设了有效与无效的项。
+     * **报错会让整个策略不可用，而只丢无效项是更好的降级。**
+     * 但降级必须**可见** —— 见下面的 stderr。
+     */
+    if (limits.maxProcesses !== undefined) {
+      out.max_processes = limits.maxProcesses;
+    }
+    if (limits.maxProcessMemoryBytes !== undefined) {
+      out.max_process_memory_bytes = limits.maxProcessMemoryBytes;
+    }
+
+    /*
+     * ★ 未实现的配额必须**报到 stderr**。
+     *
+     * 〔为什么不能静默丢弃〕
+     * 运维设了 `maxCpuTimeMs: 5000` 却什么都没发生 ——
+     * 那比"报错"危险得多：它让人误以为有保护。
+     */
+    if (limits.maxCpuTimeMs !== undefined) {
+      process.stderr.write('jlc: 配额 maxCpuTimeMs 未实现（未实测），已忽略 —— 不要依赖它\n');
+    }
+    if (limits.maxJobMemoryBytes !== undefined) {
+      process.stderr.write('jlc: 配额 maxJobMemoryBytes 未实现（未单独实测），已忽略 —— 不要依赖它\n');
+    }
+  }
 
   return out;
 }
