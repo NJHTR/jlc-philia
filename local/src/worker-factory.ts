@@ -17,6 +17,7 @@ import { MemoryApprovalSink, type ApprovalSink } from './approval.js';
 import { MemoryViolationSink, type ViolationSink } from './violation.js';
 import { EscalationLedger } from './mode-gate.js';
 import { makeAutoPreExecuteGate } from './pre-execute.js';
+import type { ResourceLimits } from './quota.js';
 import { withProxyBlackhole, checkNetwork } from './network-policy.js';
 import type { SandboxMode } from './sandbox-seam.js';
 import { FileViolationSink } from './violation.js';
@@ -95,6 +96,13 @@ export function buildRunCommand(
   agentId: string,
   workspaceRoot: string | null,
   writeScope: string,
+  /**
+   * ★ 第 35 步：资源配额（来自 agent 配置）。
+   *
+   * 〔为什么必须传进来〕第 34 步打通了 policy 链路，但这里不传
+   * limits —— 于是配额整条链「能通」但「没人用」。
+   */
+  limits?: ResourceLimits,
 ): RunCommandWiring | null {
   if (writeScope !== 'workspace' || workspaceRoot === null) return null;
 
@@ -116,7 +124,17 @@ export function buildRunCommand(
   });
 
   const policy = policyWithTemp(
-    { mode: 'workspace-write', workspaceRoot },
+    {
+      mode: 'workspace-write',
+      workspaceRoot,
+      /*
+       * ★ 第 35 步：把 agent 配置的配额传进策略。
+       *
+       * 〔为什么用条件展开〕exactOptionalPropertyTypes 下
+       * 显式 undefined 与"不传"不同。
+       */
+      ...(limits !== undefined ? { limits } : {}),
+    },
     tempDir,
   );
 
@@ -246,6 +264,7 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
     options.agentId,
     workspaceRoot,
     agentConfig.writeScope,
+    agentConfig.limits,
   );
   const runCommand = runCommandWiring !== null ? runCommandWiring.tool : null;
 

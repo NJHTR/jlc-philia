@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 142,
+  "iteration": 143,
   "currentTask": null,
   "completed": [
     "patch",
@@ -134,7 +134,8 @@
     "impl-step31-wfp-network",
     "impl-step32-quota",
     "impl-step33-quota-rs",
-    "impl-step34-limits-wiring"
+    "impl-step34-limits-wiring",
+    "impl-step35-agent-limits"
   ],
   "history": [
     {
@@ -1995,6 +1996,19 @@
       "accept": "新增 10 条测试全过；全量 1663/1662/0；破坏验证 4/4 抓到且还原干净；六脚本全绿；六个端到端用例含对照组",
       "acceptExit": 0,
       "approach": "未实现项不写进policy（避免serde静默忽略）；但降级必须报stderr可见；破坏只改内容不改结构"
+    },
+    {
+      "n": 143,
+      "task": "impl-step35-agent-limits",
+      "title": "第二段第 35 步：agent 配置的配额 → 沙箱强制，配额链路全通",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 agent-state.ts 加 limits 字段与 parseLimits（含校验）+ worker-factory 传 limits + 12 条测试 + 破坏验证 5 条；docs 升 v1.30 新增 §48。 ★★为什么配额在 agent 配置而不是工作区：命令白名单是工作区的（拥有者定\"这个仓库允许跑什么\"），资源配额是 agent 的（使用者定\"我这个 agent 能用多少\"）。两者方向相反：白名单是别人给我的边界，配额是我给自己的预算。 ★★实测五个用例全对：①无limits→undefined ②有limits→{4,134217728} ③非法(maxProcesses=0)→undefined+stderr ④类型错(\"4\")→只保留合法字段 ⑤limits不是对象→undefined+stderr。 ★★★两档降级的区别是本步最细的设计：类型错（\"4\"而非4）→丢该字段保留其它（明显笔误，其它字段很可能对）；语义错（0/负数/进程内存>Job内存）→整组忽略（语义问题让整组都不可信）。为什么语义错要整组忽略：配额是整体预算，部分生效会让\"我以为限了4个进程+128MB\"变成\"实际只限了128MB\"而用户不知道。 ★为什么undefined而不是{}：undefined=\"没配\"可诊断出\"这个agent没设配额\"；{}=\"配了但全空\"无法区分。★为什么配置错不抛错：配额是附加保护，配置写错不该让agent完全起不来；但要如实报stderr——静默丢弃等于让人以为有保护。 ★★一个我自己写错的地方：我在测试注释里写了\"limits是数组时显式拦住更清楚\"，但代码里没有 Array.isArray 判断——数组只是碰巧因为\"没有maxProcesses属性\"而返回空limits。那是巧合不是设计，而且巧合会在将来坏掉（若有人加一个像length的字段名数组就会蒙对）。已补上显式判断+明确stderr。教训：注释承诺了代码没做的事——这是本会话第二次遇到（第一次是 probe_acl_wfp.rs）。 ★★破坏③写了五版才成功：v1 去掉typeof判断→TS2322（v是unknown）；v2 插语句破坏if块→TS1128；v3 同上；v4 想整块替换但生成脚本里的反引号/模板字符串把生成脚本自己弄坏了；v5 只改一行 out[key]=v → out[key]=0 → 成功。教训：改一行比整块替换安全得多，且生成脚本里绝不能嵌反引号（本会话已踩第N次）。 破坏验证 5/5：①parseLimits恒返回空抓5条 ②不校验抓3条 ③配额值被篡改成0抓5条 ④空对象也返回limits抓1条 ⑥非法配置抛错抓3条。 ★一条删掉的破坏（附理由）：\"数组不特判\"抓不到——因为不特判与特判在可观测行为上完全等价（都返回undefined）。特判的价值在于报stderr那不是行为差异。按诚实原则删掉而不是伪造一条\"抓到\"。 ★★配额链路现在真的通了：表达(ResourceLimits)✅ 判定(quotaStatus)✅ 校验(三层:agent/provider/Rust)✅ 映射(toRustPolicy)✅ 落盘(policy.json)✅ 强制(apply_quota)✅ 产品装配✅本轮。这是第一段以来第一次有一条完整的\"配置→强制\"链路全通。 全量 1675/1674/0；破坏验证 5/5 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1663,
+      "testsAfter": 1675,
+      "accept": "新增 12 条测试全过；全量 1675/1674/0；破坏验证 5/5 抓到且还原干净；六脚本全绿；配额配置→强制全链路实测",
+      "acceptExit": 0,
+      "approach": "两档降级（类型错丢字段/语义错丢整组）；注释必须与代码一致；破坏只改一行"
     }
   ],
   "blocked": [],
@@ -2002,7 +2016,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 35 步：在 worker-factory 里传 limits（让配额在产品路径上真的生效）",
+  "next": "系统核对验收标准 38 条逐条是否有对应测试（第二段完成条件之一）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2656,12 +2670,6 @@
       "evidence": "probe_wfp_filter.rs 实测 FwpmSubLayerAdd0/FwpmFilterAdd0 均返回 5 ERROR_ACCESS_DENIED。",
       "decision": "如实标注 unenforced + 礼貌性代理黑洞；不做假网络隔离。",
       "next": "真正隔离需要提权账户路径（§8.4，未实现）。"
-    },
-    {
-      "what": "worker-factory 造 SandboxPolicy 时没传 limits（配额链路能通但没人用）",
-      "evidence": "worker-factory.ts 的 policy 构造里没有 limits 字段。",
-      "decision": "本轮只做接线；产品装配未做。",
-      "next": "在 worker-factory 里从 agent 配置读配额并传入。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

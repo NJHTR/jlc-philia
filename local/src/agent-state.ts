@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { assertSafeId } from './paths.js';
 import { ensureDir, readTextFile, writeFileAtomic } from './fsx.js';
 import type { ModelConfig } from './model.js';
+import { validateLimits, type ResourceLimits } from './quota.js';
 
 /** 一个 agent 的人格与能力边界。Per-agent，不是全局。 */
 export interface AgentPersona {
@@ -64,6 +65,29 @@ export interface AgentConfig {
    * 改成 workspace 要显式写进 config。
    */
   writeScope: 'none' | 'workspace';
+
+  /*
+   * ★ 第 35 步：资源配额。
+   *
+   * 〔为什么在 agent 配置而不是工作区配置〕
+   * 命令白名单是**工作区**的（拥有者定"这个仓库允许跑什么"）；
+   * 资源配额是**agent** 的（使用者定"我这个 agent 能用多少"）。
+   * 两者方向相反：白名单是别人给我的边界，配额是我给自己的预算。
+   *
+   * 〔不给时〕不限制 —— 见 quota.ts 的 DEFAULT_LIMITS 理由。
+   *
+   * 〔为什么类型是"宽松的原始形状"而不是 ResourceLimits〕
+   * config.json 是用户手写的，可能有拼写错/类型错。
+   * 宽松类型 + 显式校验（validateLimits）比强类型更能在加载时发现错误 ——
+   * 强类型只在编译期管用，而用户改的是 JSON 文件。
+   */
+  limits?: {
+    maxProcesses?: number;
+    maxProcessMemoryBytes?: number;
+    maxJobMemoryBytes?: number;
+    maxCpuTimeMs?: number;
+    maxWallClockMs?: number;
+  };
 }
 
 export const DEFAULT_AGENT_CONFIG: Omit<AgentConfig, 'agentId'> = {
@@ -134,7 +158,92 @@ export async function loadAgentConfig(root: string, agentId: string): Promise<Ag
      * 这是"新增安全字段默认取最严值"的原则。
      */
     writeScope: parsed.writeScope === 'workspace' ? 'workspace' : 'none',
+    /*
+     * ★ 第 35 步：配额。
+     *
+     * 〔为什么在这里校验而不是等到用的时候〕
+     * 配置错误应该在**加载时**暴露。
+     * 等到跑命令才发现"配额非法"，那时已经晚了 ——
+     * 而且错误信息会出现在一个奇怪的上下文里。
+     *
+     * 〔为什么解析失败时丢弃而不是抛错〕
+     * 抛错会让 agent 完全起不来。配额是**附加保护**，
+     * 配置写错不该让整个 agent 不可用。
+     * 但要**如实报到 stderr** —— 静默丢弃等于让人以为有保护。
+     */
+    ...parseLimits(parsed.limits),
   };
+}
+
+/**
+ * 解析并校验 `limits` 字段。
+ *
+ * 〔为什么返回 `{}` 而不是抛错〕
+ * 配额是附加保护。配置写错不该让 agent 起不来 ——
+ * 但要**如实报到 stderr**，否则用户以为配额生效了。
+ *
+ * 〔为什么逐个字段判类型而不是整体 cast〕
+ * JSON 是用户手写的。`"maxProcesses": "4"`（字符串）若被 cast，
+ * 后面会一路传到 policy.json 变成非法值。
+ * 逐个判类型能在源头拦下。
+ */
+function parseLimits(raw: unknown): { limits?: ResourceLimits } {
+  if (raw === undefined) return {};
+  /*
+   * 〔为什么单独判数组〕
+   * `typeof [] === "object"` —— 不特判的话数组会被当成对象。
+   * 目前它碰巧返回空（数组没有 maxProcesses 属性），
+   * 但那是**巧合不是设计**。显式拦住并报警更诚实。
+   */
+  if (Array.isArray(raw)) {
+    process.stderr.write('jlc: agent 配置的 limits 是数组（应为对象），已忽略\n');
+    return {};
+  }
+  if (typeof raw !== 'object' || raw === null) {
+    process.stderr.write('jlc: agent 配置的 limits 不是对象，已忽略\n');
+    return {};
+  }
+
+  const r = raw as Record<string, unknown>;
+  const out: ResourceLimits = {};
+
+  type NumKey =
+    | 'maxProcesses'
+    | 'maxProcessMemoryBytes'
+    | 'maxJobMemoryBytes'
+    | 'maxCpuTimeMs'
+    | 'maxWallClockMs';
+  const num = (key: NumKey): void => {
+    const v = r[key];
+    if (v === undefined) return;
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      process.stderr.write(
+        `jlc: agent 配置的 limits.${key} 不是有限数字（实际 ${JSON.stringify(v)}），已忽略\n`,
+      );
+      return;
+    }
+    out[key] = v;
+  };
+
+  num('maxProcesses');
+  num('maxProcessMemoryBytes');
+  num('maxJobMemoryBytes');
+  num('maxCpuTimeMs');
+  num('maxWallClockMs');
+
+  /*
+   * 〔为什么在这里调 validateLimits〕
+   * 与 toRustPolicy 的校验重复 —— **故意的**。
+   * 这里拦"配置写错"，那里拦"程序拼错"。
+   * 两层都过才说明值是真的合理。
+   */
+  const bad = validateLimits(out);
+  if (bad !== null) {
+    process.stderr.write(`jlc: agent 配置的 limits 非法（${bad}），整组已忽略\n`);
+    return {};
+  }
+
+  return Object.keys(out).length > 0 ? { limits: out } : {};
 }
 
 /** 显式创建（或覆盖）配置与目录骨架。 */
