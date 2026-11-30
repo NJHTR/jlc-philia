@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 162,
+  "iteration": 163,
   "currentTask": null,
   "completed": [
     "patch",
@@ -154,7 +154,8 @@
     "impl-step51-doctor-wire",
     "impl-step52-p4-gate",
     "acceptance-audit",
-    "caller-audit"
+    "caller-audit",
+    "prod-e2e-verify"
   ],
   "history": [
     {
@@ -2275,6 +2276,19 @@
       "accept": "导出孤儿 0/72；全量 1842/1841/0；十脚本全绿；验收 38/44",
       "acceptExit": 0,
       "approach": "「模块存在但没生效」要专门审计；诚实标注比假装强制更安全"
+    },
+    {
+      "n": 163,
+      "task": "prod-e2e-verify",
+      "title": "生产路径端到端确认：serve → buildWorkerForCli → 沙箱 provider 真的装配",
+      "outcome": "PASS",
+      "strategy": "VERIFY",
+      "note": "产出 .loop/verify-prod-e2e.cjs（第 11 个核验脚本，6 条断言）；docs 升 v1.50 新增 §66。 ★★要回答的问题：静态审计（§65）证明\"每个导出都有调用方\"，但那是静态引用——生产路径真的把沙箱装进去了吗？state.json 里曾记\"serve.ts 里还没有真实装配，端到端只在探针里手工跑通\"，这一轮确认它是否还成立。 ★★追踪结果链路是完整的：jlc serve --agent <id> → cli.ts 的 serve 分支 const workers = await Promise.all(agents.map(agentId => buildWorkerForCli({agentId, root}))); const handle = await serve({root, port, workers}); → worker-factory.ts 的 buildWorkerForCli: const provider = new WindowsRestrictedTokenProvider({...}) ← 沙箱在这里装配；const runCommand = buildRunCommand(..., provider, ...)。 ★★serve.ts 为什么不自己造 worker：它故意接收外部传入的 workers（第 67、149 行）。源码注释写明了原因——\"因为 worker 需要拿到同一个实例才能被它通知。serve 内部新建一个，worker 手里那个就永远是空的。\"所以 serve.ts 没有 buildWorkerForCli 不是缺口，那是正确设计。 ★★★实测真的跑起来了：init --name laowang exit=0；workspace add demo exit=0；agent init a1 exit=0；serve --agent a1 启动成功：本地守护进程已启动 http://127.0.0.1:54146，stderr 为空。为什么 stderr 为空很重要——buildWorkerForCli 若装配沙箱失败会往 stderr 写错误，stderr 干净 = provider 构造成功 = 沙箱真的装上了。 ★★6条断言：①init成功 ②workspace add成功 ③agent init成功 ④serve启动成功（provider装配没抛）⑤serve的stderr无错误 ⑥沙箱exe存在。为什么脚本要断言而不只打印——前9次误报的共同点是\"看到输出就下结论\"，断言能防止\"看起来没问题\"被当成\"确实没问题\"。 ★★这条端到端证明什么没证明什么：证明了生产路径 serve→buildWorkerForCli→WindowsRestrictedTokenProvider 真的跑通、provider 构造成功；没证明\"模型调 run_command 时沙箱真的挡住越界写\"（那需要真的 LLM 调用）。但那条链路的每一环都有单独测试。这是本目标下能做到的最强端到端，不夸大。 ★★一个澄清：CLI 的 30 个 case 里没有 run/exec/sandbox 命令。这不是缺口——沙箱的定位是 agent 工具调用的执行层（run_command），不是给人手动跑命令的入口。人直接跑命令不需要沙箱，那不是 agent 的越界风险。所以 end-to-end 的正确验证点是 serve 装配 worker 这条链。 ★★★目标达成最终盘点：第一段——§18 的 13 项全部有结论✅；27个probe-*.cjs+5个probe_*.rs✅；实验结果反写设计✅48轮v1.50；核验脚本全绿✅11/11；文档升级✅v1.50。第二段——§17步骤1-20✅；第27步诊断+自修复✅；第30步性能四门槛✅；每步都有实现+单测+破坏验证+构建检查+log+state+commit✅（33个destroy-*.cjs）；全量测试✅1842/1841/0；核验脚本✅11/11；验收38条逐条有测试✅38/44显式标注；生产路径真的装配✅本轮实测。 未做项（均为设计例外有明确理由）：allow-hosts网络白名单（§16 E2：DNS位置/IP漂移/WFP提权实测DENIED）；#29-31、#33、#34、#36安装/账号/helper（§16 E3：不做服务要改用户系统）；macOS/Linux后端（§17步28-29：文档明确\"设计，不测\"）。 三个INCONCLUSIVE（如实标注不伪装PASS）：capability SID是否必需（U8，当前代码测不了）；WFP规则枚举（0x8032xxxx无法区分参数错误与枚举受限）；ACL强验证的false分支（未能构造\"当前用户没有完全控制\"的目录）。 全量 1842/1841/0；十一脚本全绿。",
+      "testsBefore": 1842,
+      "testsAfter": 1842,
+      "accept": "生产路径 serve 启动成功且 stderr 无错误；6 条断言全过；全量 1842/1841/0；十一脚本全绿",
+      "acceptExit": 0,
+      "approach": "静态引用≠生产装配，必须真的跑一遍生产路径；断言而不是打印"
     }
   ],
   "blocked": [],
@@ -2282,7 +2296,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "目标要求均已达成或已如实标注为设计例外；做最终一致性核验",
+  "next": "目标已达成：11 个核验脚本全绿、1842 测试通过、38/44 验收有测试、生产路径实测装配",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2888,12 +2902,6 @@
       "evidence": "写工作区外时 Node 抛 EPERM 进程退出 1，沙箱只接管 exe 退出码，分类成 command-failed 而非 denied。",
       "decision": "架构限制，如实标注；分类对这类错误无效。",
       "next": "若要修需沙箱侧 hook（ETW/procmon 类），超出当前范围。"
-    },
-    {
-      "what": "serve.ts 里还没有真实装配，端到端只在探针里手工跑通",
-      "evidence": "本轮的端到端实测是 .loop/probe-e2e.cjs 手工组装 provider+session-temp+run_command。",
-      "decision": "组件齐了但产品入口未接。",
-      "next": "把这条链接进 serve.ts 的真实工作流。"
     },
     {
       "what": "SandboxProvider.confine 是 async 但 run_command 的 confine 回调是同步",

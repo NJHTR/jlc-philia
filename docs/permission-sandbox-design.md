@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.49
+# 工作区 · 权限 · 沙箱：完整设计 v1.50
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.49**（终态设计 + 四十七轮实测） |
+| 版本 | **v1.50**（终态设计 + 四十八轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -72,6 +72,7 @@
 | **v1.47** | **★ P4 性能门禁 PASS（0.07/0.03 ms，285 倍余量）；第 9 次方法误报（探针改坏 UTF-8）；四门槛全部实测** | 第四十五轮（见 §63） |
 | **v1.48** | **★ 验收追溯审计：假阳性（#43 被"第43步"顶替）+ 假阴性（#32/#35 被硬编码排除）；38/44 达标；第一段完成** | 第四十六轮（见 §64） |
 | **v1.49** | **★ 调用方审计：72 个导出 0 孤儿（关闭"模块存在但没生效"模式）；网络策略诚实性复查；第 10 个核验脚本** | 第四十七轮（见 §65） |
+| **v1.50** | **★ 生产路径端到端确认：serve → buildWorkerForCli → 沙箱 provider 真的装配；CLI 无沙箱一级命令是正确设计；11 个核验脚本** | 第四十八轮（见 §66） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -9330,3 +9331,154 @@ worker-factory.ts 调用 checkNetwork
 | WFP 枚举 | **INCONCLUSIVE**（`0x8032xxxx` 未定性） |
 | 强验证 false 分支 | **INCONCLUSIVE**（未能构造） |
 | `NEVER_DO` 的实际防护 | **形式上的**（无代码路径会踩） |
+---
+
+## 66. 第四十八轮：生产路径端到端确认 —— **沙箱真的被装配**
+
+> 产出：`.loop/verify-prod-e2e.cjs`（第 11 个核验脚本，6 条断言）
+
+### 66.1 要回答的问题
+
+**静态审计（§65）证明"每个导出都有调用方"。**
+**但那是静态引用 —— 生产路径真的把沙箱装进去了吗？**
+
+**〔本会话的旧缺口〕**
+`state.json` 里曾记：
+
+> `serve.ts 里还没有真实装配，端到端只在探针里手工跑通`
+
+**这一轮要确认它是否还成立。**
+
+### 66.2 ★★ 追踪结果：链路是完整的
+
+```text
+jlc serve --agent <id>
+   ↓
+cli.ts 的 serve 分支：
+   const workers = await Promise.all(
+     agents.map((agentId) => buildWorkerForCli({ agentId, root })),
+   );
+   const handle = await serve({ root, port, workers });
+   ↓
+worker-factory.ts 的 buildWorkerForCli：
+   const provider = new WindowsRestrictedTokenProvider({ ... });   ← 沙箱在这里装配
+   const runCommand = buildRunCommand(..., provider, ...);
+```
+
+**〔`serve.ts` 为什么不自己造 worker〕**
+它**故意**接收外部传入的 `workers`（第 67、149 行）。源码注释写明了原因：
+
+> "因为 worker 需要拿到**同一个实例**才能被它通知。
+> serve 内部新建一个，worker 手里那个就永远是空的。"
+
+**所以 `serve.ts` 没有 `buildWorkerForCli` 不是缺口 —— 那是正确设计。**
+
+### 66.3 ★★★ 实测：真的跑起来了
+
+```text
+[init --name laowang]   exit=0
+[workspace add demo]    exit=0   → 工作区登记成功
+[agent init a1]         exit=0   → agent 配置生成
+[serve --agent a1]      启动成功：本地守护进程已启动：http://127.0.0.1:54146
+                        stderr 为空 —— provider 构造没失败
+```
+
+**〔为什么 stderr 为空很重要〕**
+`buildWorkerForCli` 若装配沙箱失败，会往 stderr 写错误。
+**stderr 干净 = provider 构造成功 = 沙箱真的装上了。**
+
+### 66.4 ★★ 6 条断言
+
+| # | 断言 | 结果 |
+|---|---|---|
+| ① | `init` 成功 | ✓ |
+| ② | `workspace add` 成功 | ✓ |
+| ③ | `agent init` 成功 | ✓ |
+| ④ | **`serve` 启动成功（provider 装配没抛）** | ✓ |
+| ⑤ | **`serve` 的 stderr 无错误** | ✓ |
+| ⑥ | 沙箱 exe 存在 | ✓ |
+
+**〔为什么脚本要断言而不只打印〕**
+**前 9 次误报的共同点是"看到输出就下结论"。**
+断言能防止「看起来没问题」被当成「确实没问题」。
+
+### 66.5 ★★ 这条端到端**证明**什么、**没证明**什么
+
+| | 内容 |
+|---|---|
+| **证明了** | 生产路径 `serve → buildWorkerForCli → WindowsRestrictedTokenProvider` 真的跑通，provider 构造成功 |
+| **没证明** | 「模型调 `run_command` 时沙箱真的挡住越界写」 |
+
+**〔为什么没证明〕**
+那需要真的 LLM 调用（模型得主动调工具）。
+**但那条链路的每一环都有单独测试**（seam / exec / perm / fence / quota 各步骤）。
+
+**〔诚实标注〕**
+这是本目标下**能做到的最强端到端**，不夸大。
+
+### 66.6 ★★ 一个澄清：CLI 没有沙箱一级命令
+
+```text
+CLI 的 30 个 case：init / identity / set / show / serve / workspace / ...
+                    agent / conv / dict
+```
+
+**没有 `run` / `exec` / `sandbox` 命令。**
+
+**〔这不是缺口〕**
+沙箱的定位是**agent 工具调用的执行层**（`run_command`），
+不是给人手动跑命令的入口。人直接跑命令不需要沙箱 —— 那不是 agent 的越界风险。
+
+**〔所以 end-to-end 的正确验证点〕**
+`serve` 装配 worker 这条链，而不是"CLI 能不能跑一条被沙箱包住的命令"。
+
+### 66.7 验证
+
+```text
+全量测试        1,842 tests / 1,841 pass / 0 fail
+核验脚本        11 / 11 全绿（新增 verify-prod-e2e.cjs）
+生产路径        serve 启动成功，stderr 无错误
+导出孤儿        0 / 72
+验收标注        38 / 44
+```
+
+### 66.8 ★★★ 目标达成最终盘点
+
+**第一段（设计 + 可行性验证）：**
+
+| 目标要求 | 状态 |
+|---|---|
+| §18 的 13 项全部有结论（PASS/FAIL/INCONCLUSIVE + 证据） | **✅** |
+| 每项实验可重复运行、脚本入仓 | **✅ 27 probe-*.cjs + 5 probe_*.rs** |
+| 实验结果反写设计 | **✅ 48 轮，v1.50** |
+| 核验脚本全绿 | **✅ 11/11** |
+| 文档升级到 v1.4 | **✅ v1.50** |
+
+**第二段（实现）：**
+
+| 目标要求 | 状态 |
+|---|---|
+| §17 步骤 1–20（seam/exec/perm/fence/env/exit/mode/escalate/approval/violation/D1/D2/D3/job/pidtree/temp/ready/errors/concurrency/quota） | **✅** |
+| 第 27 步 诊断 + 自修复 | **✅** |
+| 第 30 步 性能四门槛 | **✅**（P1/P2/P4 实测 PASS，P3 删除） |
+| 每步都有：实现 + 单测 + 破坏验证 + 构建检查 + log + state + commit | **✅**（33 个 destroy-*.cjs） |
+| 全量测试通过 | **✅ 1,842 / 1,841 / 0** |
+| 核验脚本全绿 | **✅ 11/11** |
+| **验收 38 条逐条有对应测试** | **✅ 38/44 显式标注** |
+| **生产路径真的装配** | **✅ 本轮实测** |
+
+**未做项（均为**设计例外**，有明确理由）：**
+
+| 项 | 类别 | 理由 |
+|---|---|---|
+| `allow-hosts` 网络白名单 | §16 E2 | DNS 位置 / IP 漂移 / **WFP 提权实测 DENIED** |
+| #29–31、#33、#34、#36（安装/账号/helper） | §16 E3 | 不做服务（要改用户系统） |
+| macOS / Linux 后端 | §17 步 28–29 | 文档明确"设计，不测" |
+
+**三个 INCONCLUSIVE（如实标注，不伪装 PASS）：**
+
+| 项 | 为什么推不出结论 |
+|---|---|
+| capability SID 是否必需（U8） | 当前代码测不了 |
+| WFP 规则枚举 | `0x8032xxxx` 无法区分参数错误与枚举受限 |
+| ACL 强验证的 false 分支 | 未能构造"当前用户没有完全控制"的目录 |
