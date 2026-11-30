@@ -166,13 +166,50 @@ A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4
 
 | 能力 | 设计文档 | 实测探针 | INCONCLUSIVE |
 |---|---|---|---|
-| A6 读白名单解析 | ✅ `design/A6.md`（23 处出处） | 读源码 | 0 |
-| A9 路径互斥 | ✅ `design/A9.md` | `probe_mutex`（8 并发→恰好 1 GOT） | 0 |
-| A10 拒绝 reparse | ✅ `design/A10.md`（23 处） | `probe_reparse`（父链缺口证实） | 0 |
-| A11 所有者校验 | ✅ `design/A11.md`（13 处） | `probe_sid`（推翻我的推断） | 0 |
-| A12 拒绝根目录 | ✅ `design/A12.md` | `probe_finalpath`（junction→根被识别） | 0 |
+| A6 读白名单解析 | ✅（23 处出处） | 读源码 | 0 |
+| A7 deny-read 增量状态 | ✅（30 处） | `probe_materialize` | 0（发现 codex 破坏性缺陷） |
+| A8 grant 生命周期 | ✅（28 处） | 读 `acl.ts` 430 行 | 0 |
+| A9 路径互斥 | ✅（5 处） | `probe_mutex`（8 并发→恰好 1 GOT） | 0 |
+| A10 拒绝 reparse | ✅（23 处） | `probe_reparse`（父链缺口证实） | 0 |
+| A11 所有者校验 | ✅（13 处） | `probe_sid`（推翻我的推断） | 0 |
+| A12 拒绝根目录 | ✅（6 处） | `probe_finalpath`（junction→根被识别） | 0 |
+| I1 账号创建 + 组 | ✅（22 处） | `probe_account`（纯随机 3.2% 缺类） | 0 |
+| P3 私有桌面 | ✅（31 处） | `probe_desktop`（四组全 PASS） | 0 |
+| P4 stdio 接管 | ✅（16 处） | 三个 `.cjs` 探针（对照链） | 0 |
+| Y2 external-sandbox | ✅（19 处） | `probe_container` | **2（如实标注）** |
+| Y3 Rust 策略带 network | ✅（13 处） | `probe_policy_compat` | 0 |
 
-**5 / 27 完成。** 核验脚本 `.loop/verify-fusion-design.cjs` → 5/5 通过。
+**12 / 27 完成。** 核验脚本 `.loop/verify-fusion-design.cjs` → 12/12 通过。
+
+### 8.1 各层进度
+
+```text
+第 0 层  8/8  ✅  完成
+第 1 层  4/8      待: I2 I4 I5 S1
+第 2 层  0/5      待: H1 I3 S2 S4 W1
+第 3 层  0/4      待: H2 I6 U1 W2
+第 4 层  0/2      待: H3 W3
+```
+
+### 8.2 实测推翻的推断（累计 5 处）
+
+| # | 我的推断 | 实测事实 |
+|---|---|---|
+| 1 | 「不应照抄 `resolve_sid(name)`，依赖本地化」 | 英文 canonical 名在任何语言系统都能查 |
+| 2 | 「codex 只加组成员不建组，是缺口」 | `winutil.rs:226` 确实建组 |
+| 3 | 「目录占位无害」 | **目录占位阻止同名文件创建（错误 5）** |
+| 4 | 「私有桌面与受限令牌不兼容」 | 兼容；是我的探针令牌构造错了 |
+| 5 | 「容器里建令牌可能失败」 | **无法验证（本机不在容器内）→ INCONCLUSIVE** |
+
+### 8.3 本会话「方法误报」累计 11 次
+
+最近三次：
+
+| # | 误报 | 根因 |
+|---|---|---|
+| 9 | 探针改坏 UTF-8 首字节 → 误判 `truncate()` 有 bug | 为测试方便改数据 |
+| 10 | `NOT_IMPLEMENTED` 硬编码过时 | 清单写于实现之前 |
+| 11 | 私有桌面「不兼容」 | 令牌构造三个前提没满足 |
 
 ---
 

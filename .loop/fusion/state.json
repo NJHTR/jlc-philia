@@ -41,7 +41,9 @@
       "A8",
       "A7",
       "P3",
-      "P4"
+      "P4",
+      "Y3",
+      "Y2"
     ],
     "inProgress": [],
     "inconclusive": [],
@@ -57,7 +59,9 @@
       "A8": "授权对象生命周期 standing/revocable（DSH 独有，codex 无此抽象）。★源码级（grant.ts 134 行 + acl.ts 430 行）：  · add() 先记录路径再 grant —— 注释说明「post-apply throw 仍必须撤销，撤销未授予路径是 no-op」  · dispose 只撤 revocable，standing 完全不碰（复用缓存）；逐项容错 + AggregateError  · create 用嵌套 try 分层释放 SID★★★补齐读 acl.ts 解决了三个 INCONCLUSIVE：  · grantWrite 确实三合一：DENY(FILE_DELETE_CHILD, Everyone, CONTAINER_INHERIT) + GRANT(GRANT_MASK) + Low label，一次 mergeAndApply  · 精确 ACE 跳过：hasExactGrant && hasExactDeny && hasExactLabel 全在 → 只释放描述符（O(1) 复用关键）  · revokeWrite 的 label 清除非平凡：hasForeignGrant 判「目录上还有别的 capability grant」才保留 —— 两个 grant 可能指向同一目录★我们对 DSH 的改进：add() 内部串 A10/A11/A9 四层检查（DSH 假定上游已校验，我们没有上游）；Rust OwnedSid+Drop 替代手工嵌套 try。INCONCLUSIVE 清零。",
       "A7": "deny-read ACL 增量状态（codex 独有，DSH 不持久化）。★源码级（deny_read_state.rs 167 行 + deny_read_acl.rs 153 行）：  · ★★★先应用新的再撤销陈旧的 —— 注释：宁可过度限制不可短时放开（fail-safe 顺序）  · load: 2s deadline + 25ms 重试；stable 后收紧 share_mode 才能恢复畸形文件；畸形→空状态继续（一致性让位可用性）  · store: truncate(false) + 后 set_len（避免崩溃留空文件）；ERROR_SHARING_VIOLATION 重试  · validate: 非 reparse + nNumberOfLinks==1（防劫持/硬链接）★★★补齐读 deny_read_acl.rs：  · lexical_path_key = 反斜杠→斜杠 + 去尾斜杠 + to_ascii_lowercase（不是 to_lowercase，避免 Unicode 折叠改变长度）  · plan_deny_read_acl_paths 同时保留词法路径 + dunce::canonicalize 路径（后者防链接绕过；前者允许不存在）  · apply 对失败回滚本次已加的全部★★★实测发现 codex 一处真实缺陷（probe_materialize）：目录占位会阻止同名文件创建（ERROR_ACCESS_DENIED=5）。  若 denyRead 含 **/.env，codex 会把工作区每个 .env 位置变成**目录**，用户之后无法创建 .env 文件，且错误信息看不出原因。  → 我方修正：按目标类型物化（文件型建空文件=无害占位，目录型建目录）。空文件可被覆盖写入，目录不能变文件。★仍未定的边界：无扩展名文件（id_rsa）的启发式判据不可靠 → 实现时应从 glob 遍历结果带类型，不事后猜。",
       "P3": "私有桌面/窗口站（codex 独有，DSH 与我方都用 winsta0\\\\default）。★源码级（desktop.rs 444 行）：桌面名 CodexSandboxDesktop-<u128 hex>；open_private 三重校验（前缀+nonce≤32+全 hex）防注入到 Default；创建用 DESKTOP_ALL_ACCESS（13 位，含 WRITE_DAC 才能改 DACL）；★★★DACL 只授 logonSid（不授 Everyone，与文件 ACL 策略不同）；SetSecurityInfo 用 SE_WINDOW_OBJECT 而非 SE_FILE_OBJECT；按 (sandbox_sid, DesktopPolicy) 缓存复用。★★★实测（probe_desktop）：四组全 PASS —— 私有桌面+当前令牌、default+当前令牌、私有桌面+受限令牌、default+受限令牌。但第一版全 FAIL，差点误判不兼容；靠「[6] default+受限令牌也失败」这个线索判断是探针问题（那是生产代码天天跑的组合），诊断出三个错误：①必须 TOKEN_ALL_ACCESS 不是 TOKEN_QUERY|TOKEN_DUPLICATE ②TOKEN_GROUPS offset=8 不是 4 ③restricting SID 必须含 logonSid。这与 codex 的「桌面只授 logonSid」完全自洽。生产代码的 find_logon_sid 已做对（offset=8）。第 11 次方法误报。",
-      "P4": "stdio 接管。★三家三种做法：我方 STARTF_USESTDHANDLES+GetStdHandle 继承（~10行）；DSH stdio:inherit（1行）；codex stdio_bridge.rs 双向转发桥（117行，为终端设计）。我方与DSH同构，不需转发桥。★★★实测三项（probe-pipe-hang/verify/control）：①不挂死（0.1s返回）②孙进程输出未被捕获③决定性对照——纯Node spawn 的 exit 与 close 差 0.00 秒，证明我方用 close 等价于 exit、是安全的；孙进程输出丢失是 Node 共性行为且是正确行为（若捕获则命令永不返回）。★codex 的 5 秒 drain 超时我们不需要（它的 channel 可能不关闭，我们的 pipe 由 Node 关闭）。★★要补的真实缺口：SetConsoleCtrlHandler(null,TRUE) —— 照 DSH runner.ts:135-140，Ctrl+C 会同时发给沙箱 exe 和子进程，若沙箱 exe 不忽略会先死→授权不撤销+PID树不清+退出码丢失。★env 传递我方比 DSH 干净（DSH 改自身 TMP/TEMP，我们传 lpEnvironment）。"
+      "P4": "stdio 接管。★三家三种做法：我方 STARTF_USESTDHANDLES+GetStdHandle 继承（~10行）；DSH stdio:inherit（1行）；codex stdio_bridge.rs 双向转发桥（117行，为终端设计）。我方与DSH同构，不需转发桥。★★★实测三项（probe-pipe-hang/verify/control）：①不挂死（0.1s返回）②孙进程输出未被捕获③决定性对照——纯Node spawn 的 exit 与 close 差 0.00 秒，证明我方用 close 等价于 exit、是安全的；孙进程输出丢失是 Node 共性行为且是正确行为（若捕获则命令永不返回）。★codex 的 5 秒 drain 超时我们不需要（它的 channel 可能不关闭，我们的 pipe 由 Node 关闭）。★★要补的真实缺口：SetConsoleCtrlHandler(null,TRUE) —— 照 DSH runner.ts:135-140，Ctrl+C 会同时发给沙箱 exe 和子进程，若沙箱 exe 不忽略会先死→授权不撤销+PID树不清+退出码丢失。★env 传递我方比 DSH 干净（DSH 改自身 TMP/TEMP，我们传 lpEnvironment）。",
+      "Y3": "Rust 策略带 network 字段（codex 独有，DSH 完全无 network 概念 —— 实测 packages/sandbox 里 NetworkAccess=0 处）。★源码级（protocol.rs:1268-1330）：ReadOnly 与 WorkspaceWrite 用 network_access: bool；ExternalSandbox 用 NetworkAccess enum(Restricted/Enabled)；只读与离线正交（ReadOnly 也有网络字段）。★DesktopPolicy 也带 network_enabled + network_proxy_restricting_sid（不同网络策略不能共用桌面）。★★★实测（probe_policy_compat）：四个用例全通过 —— 旧格式解析成功且 network_access=false（安全方向）、最小格式、新格式、未知字段被 serde 忽略（前向兼容）。★★关键：默认 false 是安全方向（若 true 则所有现有部署升级后突然联网=策略静默放开），但代价是现有部署会变「网络被拒」→ 需要迁移提示。★我方改进：加 network_enforcement 三态（none/wfp/unknown），因为 unelevated 下 WFP 装不了（实测 FwpmFilterAdd0=5），必须如实标注；allow-hosts 映射为 access:false 因为没 WFP 就等于全禁（标 true 会是谎言）。",
+      "Y2": "external-sandbox 模式（codex 独有；DSH 只有三模式）。★源码级：  · protocol.rs:1300 定义「already in an external sandbox, allows full disk access    while honoring the provided network setting」  · exec_policy.rs:920 把它与 Unrestricted 同组 → Decision::Allow    （但注释限定 \"since the command has not been flagged as dangerous\"）  · config/mod.rs:554 workspace_roots 与 DangerFullAccess/ReadOnly 同组  · ★ config_processor.rs:916 SandboxModeRequirement::ExternalSandbox => None    —— 唯一一个明确不建沙箱的模式  · cloud-client/activation.rs:213 云客户端用它★与 danger-full-access 的关键差别：后者连网络都不管，external-sandbox 尊重 network_access。★★★实测（probe_container）：本机不在容器内（5 个信号全无，COMPUTERNAME=NJHTR），  CreateRestrictedToken 成功。→ 容器场景**无法验证**，如实标 INCONCLUSIVE，不伪装 PASS。★仍要做的三条理由（不依赖容器实测）：  ① codex 云客户端用它（源码事实）  ② danger-full-access 无法表达「文件放开 + 网络禁」  ③ 不做会让策略表不完整，将来加会破坏兼容★实现时必须：①不能声称容器场景已验证 ②必须有「责任已移交」显式提示（UI 标注 + 审计）。"
     }
   },
   "order": {
@@ -135,7 +139,7 @@
       "reason": "卸载依赖 account + firewall + setup 全部就位。"
     }
   },
-  "nextAction": "第 0 层完成（8项）。进第 1 层：I2 DPAPI / I4 marker / I5 隐藏账号 / S1 helper 查找 / Y2 external-sandbox / Y3 network 字段",
+  "nextAction": "I2 DPAPI 加密（提权族开始）",
   "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划",
   "architecture": {
     "doc": "docs/permission-sandbox-fusion-design.md",
