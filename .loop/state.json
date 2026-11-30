@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 139,
+  "iteration": 140,
   "currentTask": null,
   "completed": [
     "patch",
@@ -131,7 +131,8 @@
     "impl-step28-require-approval",
     "impl-step29-pre-execute",
     "impl-step30-command-rules",
-    "impl-step31-wfp-network"
+    "impl-step31-wfp-network",
+    "impl-step32-quota"
   ],
   "history": [
     {
@@ -1953,6 +1954,19 @@
       "accept": "新增 18 条测试全过；全量 1619/1618/0；破坏验证 8/8 抓到且还原干净；verify-probe 81 条；六脚本全绿；WFP 实测结论进文档 §8.2.1",
       "acceptExit": 0,
       "approach": "先实测再实现；三值而非布尔区分\"没测\"与\"不能\"；诚实报告 unenforced 而非假装强制"
+    },
+    {
+      "n": 140,
+      "task": "impl-step32-quota",
+      "title": "第二段第 32 步：Job 配额在嵌套下实测有效，推翻\"配额可能同样无效\"（§8.1.5.1）",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/bin/probe_job_quota.rs（含对照组）+ local/src/quota.ts 约300行 + 26 条测试 + 破坏验证 9 条；docs 升 v1.27 加 §8.1.5.1 与 §45；verify-probe 加 10 条断言（91 条）。 ★★补上 §8.1.5 的两条\"未测\"：ACTIVE_PROCESS=1 时第2次 Assign→1816 ERROR_NOT_ENOUGH_QUOTA（有效）；PROCESS_MEMORY=32MB 分配256MB→峰值卡在32.0MB异常退出（有效）；对照组不限额同样分配→峰值331.2MB正常退出0。结论两者都有效，§8.1.5 的\"可能同样无效\"被推翻。 ★★为什么生命周期无效而配额有效：两者在内核里是不同的检查路径。生命周期由拥有该 Job 的那一层负责（嵌套时外层拥有）→内层无效；配额由进程创建/分配时检查当前 Job 计数→每层各自有效。所以 Job 杀不掉≠Job 配额无效，这是两条独立的事实。 ★★★这个探针我写错了三版，值得完整记录：v1 子进程退出码0就判\"配额未生效\"——假阴性，子进程是cmd真正的分配者在孙进程且没查会计；v2 峰值61.6MB<限额64MB仍判\"未生效\"——判读门槛是我自己编的\"限额的一半\"(32MB)，61.6>32就判成\"计入了\"但没判是否超过限额；v3 峰值32.0MB卡在限额+加对照组(同样分配不限额→331MB正常退出)。三个教训：假阴性比假阳性更危险(v1差点让我把\"配额无效\"写进文档)；判读门槛必须对齐被测量本身不是它的分数；没有对照组就不能归因。 ★0xC00000FD 的诚实说明：它是 STATUS_STACK_OVERFLOW 不是内存不足的标准码(STATUS_COMMITMENT_LIMIT=0xC000012D)。但峰值精确卡在32.0MB、对照组能到331MB，限额确实起了作用。退出码具体成因未深究不影响\"配额生效\"结论。文档里如实写了，没把 0xC00000FD 说成\"内存不足\"。 ★实现四类配额强制能力：maxProcesses=enforced(实测1816)、maxProcessMemoryBytes=enforced(实测卡限额+对照)、maxJobMemoryBytes=unknown(未单独实测，同族≠同一个)、maxCpuTimeMs=unknown(从未测过，嵌套下时间累积在哪层未知)、maxWallClockMs=enforced(定时器不依赖Job)。为后两个标 unknown 是关键——知道 PROCESS_MEMORY 有效但不能外推到 JOB_MEMORY 或 CPU 时间。破坏③④共抓到6条。 ★★三条校验规则的理由：①maxProcesses≥1（0 在 Win32 里表示\"不限制\"而用户写0很可能想说\"一个都不许\"，语义歧义→拒绝）②内存≥1MiB（更小的限制连进程启动都做不到）③进程内存≤Job内存（否则前者永远先触发后者形同虚设）。破坏⑥⑦⑧各抓1条。 ★默认全不设：DEFAULT_LIMITS={}。合理配额取决于工作负载(npm install 与 grep 差几个数量级)，给默认会让人以为\"有保护\"。例外：maxWallClockMs 有默认——\"命令卡死\"是无条件的错误与工作负载无关。 破坏验证 9/9：①maxProcesses说not-enforced抓4条 ②maxProcessMemoryBytes说not-enforced抓1条 ③maxJobMemoryBytes编成enforced抓2条 ④maxCpuTimeMs编成enforced抓4条 ⑤maxWallClockMs说not-enforced抓1条 ⑥maxProcesses=0放行抓1条 ⑦内存<1MiB放行抓1条 ⑧进程内存>Job内存放行抓1条 ⑨hint把enforced也说成未生效抓2条。 ★★本步只做\"表达与判定\"，沙箱 exe 里还没有真正调 SetInformationJobObject 设配额。所以配额目前是\"能表达、能判定、但还没装上\"。 全量 1645/1644/0；破坏验证 9/9 抓到且还原干净；verify-probe 91 条断言；六脚本全绿。",
+      "testsBefore": 1619,
+      "testsAfter": 1645,
+      "accept": "新增 26 条测试全过；全量 1645/1644/0；破坏验证 9/9 抓到且还原干净；verify-probe 91 条；六脚本全绿；配额实测结论进文档 §8.1.5.1",
+      "acceptExit": 0,
+      "approach": "假阴性比假阳性更危险；判读门槛对齐被测量本身；没有对照组不能归因"
     }
   ],
   "blocked": [],
@@ -1960,7 +1974,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 32 步：配额（进程数 / 内存 / CPU）—— §8.1.5 说 Job 配额未测",
+  "next": "第二段第 33 步：在沙箱 exe 里真正设置 Job 配额（让 quota.ts 的判定变成实际约束）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2614,6 +2628,12 @@
       "evidence": "probe_wfp_filter.rs 实测 FwpmSubLayerAdd0/FwpmFilterAdd0 均返回 5 ERROR_ACCESS_DENIED。",
       "decision": "如实标注 unenforced + 礼貌性代理黑洞；不做假网络隔离。",
       "next": "真正隔离需要提权账户路径（§8.4，未实现）。"
+    },
+    {
+      "what": "配额只做了表达与判定，沙箱 exe 里还没真正设置 Job 配额",
+      "evidence": "quota.ts 没有调用任何 Win32；sandbox/src/main.rs 里没有 SetInformationJobObject 配额代码。",
+      "decision": "本轮只做表达与判定；如实标注\"还没装上\"。",
+      "next": "在 sandbox/src/main.rs 里按 policy 调 SetInformationJobObject。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

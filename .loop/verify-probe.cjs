@@ -176,6 +176,35 @@ check('★ 仍未知的项单列', has('### 18.4 仍然未知的'));
   check('★★ 文档标注 allow-hosts 未实现（§16 E2）', has('§16 E2'));
 }
 
+// ★ 第 25 轮：Job 配额实测（§8.1.5.1）
+{
+  const probeSrc = 'sandbox/src/bin/probe_job_quota.rs';
+  check('★ Job 配额探针源码保留在仓库', fs.existsSync(probeSrc));
+
+  if (fs.existsSync(probeSrc)) {
+    const src = fs.readFileSync(probeSrc, 'utf8');
+    check('★★ 探针测 ACTIVE_PROCESS', src.includes('JOB_OBJECT_LIMIT_ACTIVE_PROCESS'));
+    check('★★ 探针测 PROCESS_MEMORY', src.includes('JOB_OBJECT_LIMIT_PROCESS_MEMORY'));
+    /*
+     * 〔为什么必须有对照组〕
+     * 没有对照，"PowerShell 自己炸了"与"限额拦住了"无法区分。
+     * 这条断言防止将来有人把对照组删掉。
+     */
+    check('★★★ 探针含对照组（无限额）', src.includes('对照组'));
+    check('★★ 探针查 Job 会计（区分"没计入"与"没生效"）',
+      src.includes('query_peak_mem') && src.includes('QueryInformationJobObject'));
+    check('★ 探针判读对齐限额本身（不是它的分数）',
+      src.includes('peak_proc < limit_bytes'));
+  }
+
+  const cargo = fs.readFileSync('sandbox/Cargo.toml', 'utf8');
+  check('★ Cargo.toml 注册了 probe_job_quota', cargo.includes('probe_job_quota'));
+
+  check('★★ 文档记录了配额实测（嵌套下有效）', has('8.1.5.1'));
+  check('★★★ 文档明确"配额可用 Job，生命周期不可"', has('配额可用 Job') || has('可以**依赖 Job'));
+  check('★★ 文档保留 KILL_ON_JOB_CLOSE 无效的结论', has('KILL_ON_JOB_CLOSE'));
+}
+
 console.log('\n================');
 console.log(failed === 0
   ? '第五轮（实测一致性）通过（' + total + ' 条断言）'
