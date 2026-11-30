@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 146,
+  "iteration": 147,
   "currentTask": null,
   "completed": [
     "patch",
@@ -138,7 +138,8 @@
     "impl-step35-agent-limits",
     "verify-acceptance-matrix",
     "impl-step37-write-quota",
-    "acceptance-25-42"
+    "acceptance-25-42",
+    "fix-hardlink-nlink"
   ],
   "history": [
     {
@@ -2051,6 +2052,19 @@
       "accept": "新增 7 条测试全过；全量 1699/1698/0；八脚本全绿；验收 36/44 有标注、0 无标注、8 E3例外",
       "acceptExit": 0,
       "approach": "验收42分两层实测；缺陷用断言固化而非删除；隔离来自SID构造时用对照实验代替破坏验证"
+    },
+    {
+      "n": 147,
+      "task": "fix-hardlink-nlink",
+      "title": "修硬链接缺口：推翻了上一轮 realpath 的计划，改用 nlink>1；读侧仍未覆盖",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出 file-fence.ts 加 checkHardlink + FenceDenyReason 加 hardlink-multi-name + 8 条测试 + 破坏验证 5 条；docs 升 v1.34 新增 §51。 ★★★上一轮记的 next 是错的：第146轮我记\"在沙箱侧加写入前的 realpath 检查\"，实测证明那修不了。outside realpath=...outside.txt / inside realpath=...wslink.txt，两者不同。因为硬链接不是\"链接文件\"（那是指针/重解析点），它是同一份 inode 的多个名字——每个名字都同样\"真实\"，realpath 只能返回\"你打开的那个名字\"无法告诉你它还有别的名字。我把\"符号链接的解法\"套到了\"硬链接\"上，那是两种完全不同的机制。 ★★唯一可靠判据 nlink>1（硬链接计数）。实测 inside 的 stat: ino=42221246506607970, nlink=2。 ★★★误伤调查（必做否则不敢上线）：git clone --local 用硬链接复制 .git/objects，若拒绝所有 nlink>1 那些仓库还能用吗？实测一个真仓库+一个--local clone：nlink>1 的文件 3 个全在 .gitobjects 下（已禁写），非 .git 下 0 个。结论：不会误伤。并且实测验证了规则顺序——写 .git/objects 下的 nlink=2 命中的是 deny-write-rule 不是 hardlink，更具体的规则优先。 ★实现：checkHardlink 用 statSync 读 nlink，不存在时返回 null（新建=新 inode 不可能是硬链接）。新增 FenceDenyReason: hardlink-multi-name。为什么单列一个 reason 而不并进 outside-writable-root——两者处置不同：前者是用户指错路径改路径就行，后者是路径对但文件有多个名字要么删链接重写要么换目标，分开能让模型知道该做什么。 ★★实测修复生效：写普通文件→allow、写跨边界硬链接→deny(hardlink-multi-name)、新建文件→allow、.git 下 nlink=2→deny(deny-write-rule 不误伤)、outside 内容仍是 ORIGINAL。 ★★★一个没修的地方（如实记）：FileFence 只管写不管读（FenceOp 只有 write|create|delete|rename 没有 read）。所以\"读一个跨边界硬链接会读到工作区外的内容\"这个泄漏仍然存在——读的边界由 resolveInWorkspace 管而它同样看不出硬链接。怎么钉住：测试里断言 assert.ok(!ops.includes(read), FenceOp 至今没有 read——读侧未覆盖)，将来若有人加了 read 这条会挂提醒补上读侧检查。 破坏验证 5/5：①不检查 nlink 抓3条 ②阈值写成>2抓3条 ③不用nlink抓3条 ④检查加了但没接抓3条 ⑤文件不存在时也报错抓1条。⑤最有价值——它防的是\"修漏洞时把正常功能弄坏\"。 ★一次 Flaky（既有不是本轮引入）：全量跑出 not ok 393 - 并发写同一路径200次，重跑通过 1707/1706/0。这是 fsx-race.test.ts 的既有 flaky（约1/3概率），早已记在 knownGaps，与本轮无关（本轮只改了 file-fence.ts）。如实记录不当作\"修好了\"。 全量 1707/1706/0；破坏验证 5/5 抓到且还原干净；八脚本全绿。",
+      "testsBefore": 1699,
+      "testsAfter": 1707,
+      "accept": "新增 8 条测试全过；全量 1707/1706/0；破坏验证 5/5 抓到且还原干净；八脚本全绿；硬链接写侧已修、读侧如实标注未修",
+      "acceptExit": 0,
+      "approach": "先验证计划是否可行（realpath 不行）；误伤调查后再上线；未修的部分用断言钉住"
     }
   ],
   "blocked": [],
@@ -2058,7 +2072,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "在沙箱侧加写入前的 realpath 检查，修复预置硬链接缺口",
+  "next": "修读侧硬链接泄漏（给 FenceOp 加 read，或在 resolveInWorkspace 做 nlink 检查）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2726,10 +2740,10 @@
       "next": "若将来有非 apply_patch 的写入路径，单文件上限才有意义。"
     },
     {
-      "what": "工作区里预置的跨边界硬链接可被沙箱内写入（会改到工作区外文件）",
-      "evidence": "acceptance-temp-hardlink.test.ts 断言缺陷存在；probe-hardlink-write.cjs 实测 outside.txt 变成 PWNED。",
-      "decision": "防御纵深缺口，与 D1 同类（agent 自己造不出链接，实测 EPERM）。记为已知缺口。",
-      "next": "沙箱侧用 GetFinalPathNameByHandleW 解析重解析点，或在写入前做 realpath 检查。"
+      "what": "读跨边界硬链接仍会泄漏工作区外内容（FileFence 的 FenceOp 没有 read）",
+      "evidence": "file-fence-hardlink.test.ts 断言 FenceOp 至今无 read。",
+      "decision": "本轮只修写侧；读侧由 resolveInWorkspace 负责，而它同样看不出硬链接。",
+      "next": "给 FenceOp 加 read，或在 resolveInWorkspace 里做 nlink 检查。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

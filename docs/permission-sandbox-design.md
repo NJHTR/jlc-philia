@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.33
+# 工作区 · 权限 · 沙箱：完整设计 v1.34
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.33**（终态设计 + 三十一轮实测） |
+| 版本 | **v1.34**（终态设计 + 三十二轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -56,6 +56,7 @@
 | **v1.31** | **★ 验收标准逐条核对（首次系统化）：32/44 有标注，4 缺测试，8 无实现** | 第二十九轮（见 §49） |
 | **v1.32** | **★ 补 §12.2 两条写配额；发现它们互相矛盾（单文件那条是死代码）；顺带修复多文件 add 丢内容** | 第三十轮（见 §12.2.1 / §50） |
 | **v1.33** | **★ 验收 42 分两层实测：agent 造链接被拒，但预置的跨边界硬链接可被写入（防御纵深缺口）** | 第三十一轮（见 §15.2.1 / §51） |
+| **v1.34** | **★ 修硬链接缺口：realpath 行不通，改用 nlink>1；读侧仍未覆盖** | 第三十二轮（见 §51） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -6987,6 +6988,167 @@ write-quota 测试   12/12
 | 多文件 add 丢内容 | **✅ 本轮修复** |
 | **#25 系统 TEMP 不可写** | **仍缺测试** |
 | **#42 跨边界硬链接被拒** | **仍缺测试** |
+| #29–36（安装/账号） | 设计上不做（E3） |
+| `JOB_MEMORY` / CPU 时间实测 | 未做 |
+| macOS / Linux 后端 | 仅设计 |
+| 诊断 + 自修复（§9.4） | 未做 |
+| P4 性能门禁 | 未做 |
+---
+
+## 51. 第三十二轮：修硬链接缺口 —— **先推翻了上一轮的计划**
+
+> 产出：`file-fence.ts` 加 `checkHardlink` + 8 条测试 + 破坏验证 5 条
+
+### 51.1 ★★★ 上一轮记的 next 是错的
+
+第 146 轮我把下一步记成：
+
+> 在沙箱侧加写入前的 realpath 检查
+
+**实测证明那修不了这个缺口。**
+
+```text
+outside realpath = ...\outside.txt
+inside  realpath = ...\ws\link.txt
+→ 两者不同
+```
+
+**〔为什么〕**
+硬链接不是「链接文件」（那是指针 / 重解析点）。
+它是**同一份 inode 的多个名字** —— 每个名字都同样「真实」。
+`realpath` 只能返回「你打开的那个名字」，**无法告诉你它还有别的名字**。
+
+> **我把「符号链接的解法」套到了「硬链接」上 —— 那是两种完全不同的机制。**
+
+### 51.2 ★★ 唯一可靠判据：`nlink > 1`
+
+```text
+inside 的 stat:
+  ino   = 42221246506607970
+  nlink = 2     ← 硬链接计数
+```
+
+**`nlink > 1` 说明这个 inode 有多个名字。**
+
+### 51.3 ★★★ 误伤调查（必做，否则不敢上线）
+
+**问题**：`git clone --local` 用硬链接复制 `.git/objects`。
+若拒绝所有 `nlink>1`，那些仓库还能用吗？
+
+**实测一个真仓库 + 一个 `--local` clone：**
+
+```text
+[原仓库]
+  nlink>1 的文件 3 个
+    全部在 .git\objects\ 下  [已禁写]
+  → 非 .git 下的 nlink>1 文件数: 0
+
+[clone --local]
+  同上，非 .git 下 0 个
+```
+
+**结论：拒绝 `nlink>1` 不会误伤正常仓库** ——
+唯一会出现 `nlink>1` 的地方（`.git/objects`）本来就被 `deny-write-rule` 挡住。
+
+**并且实测验证了规则顺序**：写 `.git/objects` 下的 `nlink=2` 文件时，
+命中的是 `deny-write-rule`（不是 hardlink）—— 更具体的规则优先。
+
+### 51.4 实现
+
+```ts
+function checkHardlink(p: string): string | null {
+  let st;
+  try { st = statSync(p); }
+  catch { return null; }   // 不存在 = 新建 = 新 inode，不可能是硬链接
+  if (st.nlink > 1) return `目标是硬链接（nlink=${st.nlink}）—— 可能指向工作区外，拒绝写入`;
+  return null;
+}
+```
+
+**新增 `FenceDenyReason: 'hardlink-multi-name'`。**
+
+**〔为什么单列一个 reason 而不是并进 `outside-writable-root`〕**
+两者**处置不同**：
+- `outside-writable-root` —— 用户指错了路径，改路径就行
+- `hardlink-multi-name` —— 路径是对的，但文件本身有多个名字，
+  要么删掉链接重写，要么换目标
+**分开能让模型知道该做什么。**
+
+### 51.5 ★★ 实测：修复生效
+
+```text
+写普通文件          → allow                          ✅
+写跨边界硬链接      → deny (hardlink-multi-name)      ✅
+新建文件（不存在）  → allow                          ✅
+.git 下 nlink=2     → deny (deny-write-rule，不误伤)  ✅
+outside 内容仍是 ORIGINAL                            ✅
+```
+
+### 51.6 ★★★ 一个**没修**的地方（如实记）
+
+**`FileFence` 只管写，不管读。**
+
+```ts
+export type FenceOp = 'write' | 'create' | 'delete' | 'rename';
+```
+
+**没有 `'read'`。**
+
+所以「**读**一个跨边界硬链接会读到工作区外的内容」这个泄漏
+**在当前实现里仍然存在** —— 读的边界由 `resolveInWorkspace` 管，
+而它同样看不出硬链接。
+
+**〔怎么钉住这个事实〕** 测试里断言：
+
+```ts
+assert.ok(!ops.includes('read'), 'FenceOp 至今没有 read —— 读侧未覆盖');
+```
+
+**将来若有人加了 `'read'`，这条会挂 —— 提醒补上读侧检查。**
+
+### 51.7 破坏验证：5 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 不检查 `nlink` | **3 条** |
+| ② | 阈值写成 `> 2`（漏掉单链接） | **3 条** |
+| ③ | 不用 `nlink`（回到原计划思路） | **3 条** |
+| ④ | 检查加了但没接（`checkHardlink` 不调） | **3 条** |
+| ⑤ | 文件不存在时也报错（误伤新建） | 1 条 |
+
+**⑤ 是最有价值的一条** —— 它防的是「修漏洞时把正常功能弄坏」。
+
+### 51.8 ★ 一次 Flaky（既有，不是本轮引入）
+
+全量跑出 1 条失败：
+
+```text
+not ok 393 - 并发写同一路径 200 次：全部成功，无临时文件残留
+```
+
+**重跑通过（1,707 / 1,706 / 0）。**
+
+这是 `fsx-race.test.ts` 的**既有 flaky**（约 1/3 概率），
+早已记在 `knownGaps` 里，与本轮改动无关 —— 本轮只改了 `file-fence.ts`。
+
+**如实记录，不当作"修好了"。**
+
+### 51.9 验证
+
+```text
+file-fence-hardlink 测试   8/8
+全量测试                   1,707 tests / 1,706 pass / 0 fail
+破坏验证                   5/5 抓到且还原干净
+八脚本                     全绿
+```
+
+### 51.10 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 写跨边界硬链接 | **✅ 已修** |
+| **读跨边界硬链接** | **仍存在**（`FenceOp` 无 read） |
+| Flaky 测试（`fsx-race`） | 既有，未修 |
 | #29–36（安装/账号） | 设计上不做（E3） |
 | `JOB_MEMORY` / CPU 时间实测 | 未做 |
 | macOS / Linux 后端 | 仅设计 |

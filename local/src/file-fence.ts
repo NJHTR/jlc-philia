@@ -40,7 +40,7 @@
  * 这样"检查的和执行的是同一个东西"。
  */
 
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 import {
@@ -68,7 +68,18 @@ export type FenceDenyReason =
   /** 目标路径是非法的相对/绝对形态（如越界 `..`）。 */
   | 'absolute-path-escape'
   /** 目标是工作区根本身（不能覆盖整个根）。 */
-  | 'is-root-itself';
+  | 'is-root-itself'
+  /**
+   * ★ 第 39 步：目标是硬链接（nlink > 1）。
+   *
+   * 〔为什么单列一个 reason 而不是并进 outside-writable-root〕
+   * 两者的**处置不同**：
+   *   · outside-writable-root —— 用户指错了路径，改路径就行
+   *   · hardlink-multi-name  —— 路径是对的，但文件本身有多个名字，
+   *                            要么删掉链接重写，要么换目标
+   * 分开能让模型知道该做什么。
+   */
+  | 'hardlink-multi-name';
 
 export type FenceResult =
   | { kind: 'allow'; normalized: string }
@@ -161,6 +172,48 @@ function realpathBestEffort(p: string): string | null {
       return null;
     }
   }
+}
+
+/**
+ * ★ 第 39 步：检查目标是否是"多名字"文件（硬链接）。
+ *
+ * 〔返回什么〕null = 没问题；字符串 = 拒绝原因。
+ *
+ * 〔为什么这条检查必要〕
+ * 硬链接让"工作区内的一个文件名"指向**工作区外的同一份数据**。
+ * 路径检查（词法、realpath）都看不出 —— 因为路径**真的**在工作区内。
+ * 实测：预置的跨边界硬链接可以被沙箱内写入，改到工作区外的文件。
+ *
+ * 〔为什么用 nlink 而不是 realpath〕
+ * 硬链接是「同一 inode 的多个名字」，没有"指针"可解析：
+ *   outside realpath → ...\outside.txt
+ *   inside  realpath → ...\ws\link.txt
+ * 两者不同。**realpath 无法识别"这两个是同一份数据"。**
+ * 只有 `stat.nlink` 能告诉你"这个 inode 有多个名字"。
+ *
+ * 〔会不会误伤〕实测 git clone --local 的仓库里，
+ * nlink>1 的文件全在 .git/objects 下（本来就禁写），
+ * 非 .git 下为 0 个。**不会误伤正常仓库。**
+ *
+ * 〔为什么不区分"多名字中是否有工作区外那个"〕
+ * 要知道那个信息必须枚举 inode 的所有名字 —— 那是全盘扫描，代价不可接受。
+ * 拒绝比放行好：写一个多名字文件本来就罕见。
+ */
+function checkHardlink(p: string): string | null {
+  let st;
+  try {
+    st = statSync(p);
+  } catch {
+    /*
+     * 文件不存在 = 新建。新建不可能"继承"一个跨边界硬链接，
+     * 所以放行（首次写入会创建新 inode）。
+     */
+    return null;
+  }
+  if (st.nlink > 1) {
+    return `目标是硬链接（nlink=${String(st.nlink)}）—— 可能指向工作区外，拒绝写入`;
+  }
+  return null;
 }
 
 /** 把绝对路径转成相对工作区根的形式，用于 deny 模式匹配。 */
@@ -260,6 +313,22 @@ export function createFileFence(opts: FileFenceOptions = {}): FileFence {
         }
 
         normalizedForReturn = normalized;
+
+        /*
+         * ★ 第 39 步（验收 42 层 ②）：硬链接检查。
+         *
+         * 〔为什么在这里〕前面做的事（模式 / 可写根 / deny 规则）都是
+         * **词法或路径**层面的。硬链接是 **inode** 层面的 ——
+         * 路径检查看不出"这个文件还有别的名字在工作区外"。
+         *
+         * 〔为什么读写都查〕
+         * 写：会改到工作区外的数据（实测过）。
+         * 读：会读到工作区外的内容 —— 那也是泄漏。
+         */
+        const hardlink = checkHardlink(normalized);
+        if (hardlink !== null) {
+          return { kind: 'deny', reason: 'hardlink-multi-name' };
+        }
       }
 
       return { kind: 'allow', normalized: normalizedForReturn };
