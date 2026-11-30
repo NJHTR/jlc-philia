@@ -62,6 +62,8 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
 };
 
+mod acl_repair;
+
 const EXIT_SANDBOX_FAILED: u8 = 125;
 const EXIT_SANDBOX_DENIED: u8 = 126;
 
@@ -136,8 +138,69 @@ fn main() -> ExitCode {
     }
 }
 
+/// 修复：给目录补一条"当前用户完全控制"ACE。
+///
+/// 〔返回什么〕退出码 —— **只有 verified 才返回 0**。
+fn run_repair_grant(target: &Path) -> Res<u8> {
+    if !target.exists() {
+        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 路径不存在: {}", target.display());
+        return Ok(EXIT_SANDBOX_DENIED);
+    }
+    if !target.is_dir() {
+        /*
+         * 〔为什么非目录直接拒〕
+         * 设计 §9.4 的修复对象是**目录**（补 ACE 会带继承标志）。
+         * 对文件做继承 ACE 没有意义。
+         */
+        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 不是目录: {}", target.display());
+        return Ok(EXIT_SANDBOX_DENIED);
+    }
+
+    let outcome = acl_repair::grant_current_user_full_control(target);
+
+    println!("completed={}", outcome.completed);
+    println!("verified={}", outcome.verified);
+    if let (Some(b), Some(a)) = (outcome.ace_count_before, outcome.ace_count_after) {
+        println!("ace-count={b}->{a}");
+    }
+
+    if outcome.verified {
+        Ok(0)
+    } else if outcome.failure == Some(acl_repair::RepairFailure::Refused) {
+        Ok(EXIT_SANDBOX_DENIED)
+    } else {
+        Ok(EXIT_SANDBOX_FAILED)
+    }
+}
+
+/// 修复：移除外来包 ACE（当前**未实现**，只拒绝并说明）。
+fn run_repair_remove_package(target: &Path) -> Res<u8> {
+    let outcome = acl_repair::remove_foreign_package_aces(target);
+    println!("completed={}", outcome.completed);
+    println!("verified={}", outcome.verified);
+    Ok(EXIT_SANDBOX_DENIED)
+}
+
 fn run() -> Res<u8> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    /*
+     * ★ 第 46 步：修复子命令。
+     *
+     * 〔为什么在解析 --policy 之前〕
+     * 修复模式不需要 policy，也不需要受限令牌。
+     * 放在前面能让用法更清晰：两种模式互斥。
+     */
+    if let Some(pos) = args.iter().position(|a| a == "--repair-grant") {
+        let target = args.get(pos + 1).ok_or("--repair-grant 后面要跟目录路径")?;
+        return run_repair_grant(Path::new(target));
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--repair-remove-package") {
+        let target = args.get(pos + 1).ok_or("--repair-remove-package 后面要跟目录路径")?;
+        return run_repair_remove_package(Path::new(target));
+    }
+
+    // 用法：jlc-sandbox --policy <file> -- <command...>
 
     // 用法：jlc-sandbox --policy <file> -- <command...>
     let policy_pos = args

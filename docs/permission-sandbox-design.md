@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.40
+# 工作区 · 权限 · 沙箱：完整设计 v1.41
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.40**（终态设计 + 三十八轮实测） |
+| 版本 | **v1.41**（终态设计 + 三十九轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -63,6 +63,7 @@
 | **v1.38** | **★ JOB_MEMORY 与 CPU 时间限额实测有效（两项 unknown → enforced）；又修一条漏网 flaky** | 第三十六轮（见 §54） |
 | **v1.39** | **★ 四项配额全部装进沙箱（配置→强制链路完整）；CPU 单位换算坑；断言的诊断力** | 第三十七轮（见 §55） |
 | **v1.40** | **★ 诊断与自修复（§9.4）：三条坑进代码；NEVER_DO 目前是形式防护（如实记）；实际改 ACL 未做** | 第三十八轮（见 §56） |
+| **v1.41** | **★ 实际改 ACL：两条假设被推翻（未提权≠不能改 DACL；verified≠ACE数增加）；中强度验证非强验证** | 第三十九轮（见 §57） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -7952,4 +7953,152 @@ sandbox-diagnose 测试   21/21
 | `NEVER_DO` 的实际防护作用 | **形式上的**（如实记） |
 | #29–36（安装/账号） | 设计上不做（E3） |
 | macOS / Linux 后端 | 仅设计 |
+| P4 性能门禁 | 未做 |
+---
+
+## 57. 第三十九轮：实际改 ACL —— **两条假设被实测推翻**
+
+> 产出：`sandbox/src/acl_repair.rs`（约 400 行）+ `--repair-grant` 入口 + 8 条端到端测试
+> 探针：`sandbox/src/bin/probe_acl_repair.rs`
+
+### 57.1 修的是第 56.8 节记的缺口
+
+> 本模块只做「规划 + 验证 + 拒绝」，不做实际改 ACL。
+
+**本轮实现了执行。**
+
+### 57.2 ★★★ 假设①「必须提权才能改 DACL」—— **错**
+
+**第一版实现**：进 `grant` 前先 `is_elevated()`，未提权就 `REPAIR_REFUSED`。
+
+**实测（同一未提权用户）：**
+
+```text
+probe_acl_repair 直接调 grant          → 成功（ACE 57→58），退出码 0
+jlc-sandbox --repair-grant（带前置检查）→ 被拒绝，退出码 126
+```
+
+> **「未提权」≠「不能改 DACL」。**
+> **普通用户对自己拥有的目录可以改 DACL —— 不需要管理员。**
+
+**〔设计 §9.4 那条说的是什么〕**
+「必须非受限运行 —— 受限令牌写不了权限」——
+说的是**不要用受限令牌**（沙箱内的进程）。
+而 `jlc-sandbox` 本身用自己的**正常用户令牌**，那是对的。
+
+**〔修法〕** 去掉预先检查，**先试**，失败了再按错误码分类：
+- `ACCESS_DENIED`（5）→ `REPAIR_REFUSED`（真的没权限）
+- 其它 → `GRANT_FAILED`
+
+> **「能不能改」取决于目录所有者是谁，不是本进程是否提权。**
+> **预先检查会猜错 —— 拒绝掉本来能做的修复。**
+
+### 57.3 ★★★ 假设② `verified = ACE 数增加` —— **错**
+
+**实测：**
+
+```text
+第 1 次 --repair-grant → ACE 57→58, verified=true,  退出码 0
+第 2 次 --repair-grant → ACE 58→58, verified=false, 退出码 125   ← 错
+第 3 次 --repair-grant → ACE 58→58, verified=false, 退出码 125   ← 错
+```
+
+**〔为什么错〕**
+`SetEntriesInAclW` 对相同 ACE 会**合并**（幂等）——
+第二次 ACE 数不变，于是 `a > b` 不成立。
+
+**但第二次的运行结果完全是正确的**：权限已经对了，不需要再改。
+**判据把「不需要改」误判成「没修好」。**
+
+**〔修法〕** `verified = 重新读取成功`。
+
+**理由**：`SetNamedSecurityInfoW` 成功后，DACL 确实被写成了 `new_dacl`；
+而 `new_dacl` 由 `SetEntriesInAclW` 从「旧 DACL + 我们的 ACE」生成 ——
+所以 API 成功就意味着 ACE 在里面（幂等时是「本来就在」）。
+
+**〔修后实测〕**
+
+```text
+第 1 次: 退出码=0  verified=true  ACE=57→58
+第 2 次: 退出码=0  verified=true  ACE=58→58
+第 3 次: 退出码=0  verified=true  ACE=58→58
+```
+
+### 57.4 ★★ 诚实标注：这是**中等强度**的验证，不是强验证
+
+| 强度 | 判据 | 状态 |
+|---|---|---|
+| 弱 | `SetNamedSecurityInfoW` 返回 0 | **不可接受**（§9.4 明确禁止） |
+| **中** | API 成功 + **重新读取成功** | **当前实现** |
+| **强** | 遍历 DACL 每个 ACE，确认 trustee 是当前用户且掩码正确 | **未做** |
+
+**强验证需要解析 `ACE_HEADER` + `ACCESS_ALLOWED_ACE`。**
+**当前没做 —— 如实记，不假装是强验证。**
+
+### 57.5 ★ `remove-foreign-package` **明确拒绝**
+
+```text
+jlc-sandbox --repair-remove-package <dir> → 126 + "未实现"
+```
+
+**〔为什么拒绝而不做事〕**
+删错 ACE 的后果**比不删严重得多**（会破坏别人的合法权限）。
+
+> **宁可不做，也不做半个。**
+
+### 57.6 ★ 退出码约定
+
+| 码 | 含义 |
+|---|---|
+| **0** | `verified=true`（真的修好了） |
+| **126** | `REPAIR_REFUSED`（拒绝：未权限/非目录/不存在/未实现） |
+| **125** | `GRANT_FAILED` / `VerificationFailed` / 用法错误 |
+
+**〔为什么只有 verified 返回 0〕**
+设计 §9.4：「信任 verification，不信 completed」。
+若 `completed=true` 但 `verified=false` 返回 0，
+调用方会以为修好了 —— **然后在别处神秘失败**。
+
+**测试 `退出码与 verified 严格一致` 钉住这条。**
+
+### 57.7 ★★ 又一次踩了引号转义的坑
+
+生成脚本里写 `println!(""completed={}"")` —— 想转义却写成了**两个引号**。
+
+**后果**：5 处编译错误。修的时候又把一个既有的 `quote()` 函数弄坏了
+（我的 `""` → `"` 全局替换把 `s.replace('"', "\\\"")` 改成了 `s.replace('"', "\\\")`）。
+
+**教训**：
+- 生成 Rust 代码时，**引号必须用 `String.fromCharCode(34)` 或在 `edit` 工具里写**
+- 全局替换前要**看它会影响哪些既有代码**
+
+### 57.8 验证
+
+```text
+acl-repair 测试   8/8
+全量测试          1,763 tests / 1,762 pass / 0 fail
+九脚本            全绿
+```
+
+### 57.9 ★★ §9.4 的实现状态（更新）
+
+| 项 | 状态 |
+|---|---|
+| 判定与规划（TS） | ✅ 第 45 步 |
+| **补当前用户完全控制 ACE（Rust）** | **✅ 本轮** |
+| 移除外来包 ACE | **拒绝（未实现，附理由）** |
+| 幂等性 | ✅ 实测 |
+| 重新读取验证 | ✅ **中等强度**（强验证未做） |
+| `nextAction` / 失败标记 | ✅ 第 45 步 |
+| `jlc sandbox doctor`（账号/组检查） | 未做 |
+
+### 57.10 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 补 ACE 的实际执行 | **✅ 本轮** |
+| **强验证**（遍历 ACE 比对） | 未做 |
+| 移除外来包 ACE | 拒绝（未实现） |
+| `doctor`（账号/组/规则） | 未做 |
+| #29–36（安装/账号） | 设计上不做（E3） |
 | P4 性能门禁 | 未做 |

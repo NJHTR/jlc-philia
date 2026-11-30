@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 153,
+  "iteration": 154,
   "currentTask": null,
   "completed": [
     "patch",
@@ -145,7 +145,8 @@
     "fix-flaky-rename",
     "measure-job-memory-cpu",
     "quota-four-enforce",
-    "impl-step45-diagnose"
+    "impl-step45-diagnose",
+    "impl-step46-acl-repair"
   ],
   "history": [
     {
@@ -2149,6 +2150,19 @@
       "accept": "新增 21 条测试全过；全量 1755/1754/0；破坏验证 5/5 抓到且还原干净；九脚本全绿；三条坑在代码里可检查",
       "acceptExit": 0,
       "approach": "设计里最强调的坑要变成可检查的代码；形式防护要如实标注而非假装有效"
+    },
+    {
+      "n": 154,
+      "task": "impl-step46-acl-repair",
+      "title": "实际改 ACL——两条假设被推翻：未提权≠不能改 DACL；verified≠ACE数增加",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 sandbox/src/acl_repair.rs 约400行 + --repair-grant/--repair-remove-package 入口 + probe_acl_repair.rs 探针 + 8 条端到端测试；docs 升 v1.41 新增 §57。 ★★★假设①「必须提权才能改 DACL」——错。第一版实现进 grant 前先 is_elevated()，未提权就 REPAIR_REFUSED。实测同一未提权用户：probe_acl_repair 直接调 grant → 成功（ACE 57→58）退出码 0；jlc-sandbox --repair-grant（带前置检查）→ 被拒绝退出码 126。「未提权」≠「不能改 DACL」，普通用户对自己拥有的目录可以改 DACL 不需要管理员。设计 §9.4 那条\"必须非受限运行\"说的是不要用受限令牌（沙箱内的进程），而 jlc-sandbox 本身用自己的正常用户令牌那是对的。修法：去掉预先检查，先试，失败再按错误码分类（ACCESS_DENIED=5→REPAIR_REFUSED，其它→GRANT_FAILED）。\"能不能改\"取决于目录所有者是谁不是本进程是否提权，预先检查会猜错拒绝掉本来能做的修复。 ★★★假设② verified = ACE 数增加 —— 错。实测：第1次 ACE 57→58 verified=true 退出码0；第2/3次 ACE 58→58 verified=false 退出码125（错）。因为 SetEntriesInAclW 对相同 ACE 会合并（幂等），第二次 ACE 数不变于是 a>b 不成立。但第二次运行结果完全正确——权限已经对了不需要再改，判据把\"不需要改\"误判成\"没修好\"。修法：verified = 重新读取成功。理由：SetNamedSecurityInfoW 成功后 DACL 确实被写成 new_dacl，而 new_dacl 由 SetEntriesInAclW 从\"旧DACL+我们的ACE\"生成，所以 API 成功就意味着 ACE 在里面（幂等时是本来就在）。修后实测三次全部退出码0 verified=true ACE 57→58 然后 58→58 58→58。 ★★诚实标注：这是中等强度的验证不是强验证。弱=SetNamedSecurityInfoW返回0（不可接受，§9.4明确禁止）；中=API成功+重新读取成功（当前实现）；强=遍历DACL每个ACE确认trustee是当前用户且掩码正确（未做）。强验证需要解析 ACE_HEADER + ACCESS_ALLOWED_ACE，当前没做如实记不假装。 ★remove-foreign-package 明确拒绝（126+\"未实现\"）：删错 ACE 的后果比不删严重得多（会破坏别人的合法权限）。宁可不做也不做半个。 ★退出码约定：0=verified=true真的修好了；126=REPAIR_REFUSED（未权限/非目录/不存在/未实现）；125=GRANT_FAILED/VerificationFailed/用法错误。为什么只有 verified 返回0——若 completed=true 但 verified=false 返回0，调用方会以为修好了然后在别处神秘失败。测试\"退出码与 verified 严格一致\"钉住这条。 ★★又一次踩了引号转义的坑：生成脚本里写 println!(\"\"completed={}\"\") 想转义却写成两个引号，5处编译错误。修的时候又把既有的 quote() 函数弄坏了（我的 \"\" → \" 全局替换把 s.replace('\"', \"\\\\\\\"\") 改成了错误形式）。教训：生成 Rust 代码时引号必须用 String.fromCharCode(34) 或在 edit 工具里写；全局替换前要看它会影响哪些既有代码。 ★★§9.4 实现状态更新：判定与规划(TS)✅第45步；补当前用户完全控制ACE(Rust)✅本轮；移除外来包ACE→拒绝未实现附理由；幂等性✅实测；重新读取验证✅中等强度（强验证未做）；nextAction/失败标记✅第45步；doctor未做。 全量 1763/1762/0；九脚本全绿。",
+      "testsBefore": 1755,
+      "testsAfter": 1763,
+      "accept": "新增 8 条测试全过；全量 1763/1762/0；九脚本全绿；ACL 修复实测幂等且退出码与 verified 严格一致",
+      "acceptExit": 0,
+      "approach": "预先检查会猜错——先试再按错误码分类；判据要区分\"不需要改\"与\"没修好\""
     }
   ],
   "blocked": [],
@@ -2156,7 +2170,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "在 Rust 侧实现实际改 ACL（按 RepairAction 调 SetNamedSecurityInfoW + 重新读取验证）",
+  "next": "给 ACL 修复做强验证（遍历 ACE 比对 trustee 与掩码）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2812,16 +2826,22 @@
       "next": "若将来有非 apply_patch 的写入路径，单文件上限才有意义。"
     },
     {
-      "what": "诊断模块只做判定与规划，实际改 ACL（SetNamedSecurityInfoW）未实现",
-      "evidence": "sandbox-diagnose.ts 不 import 任何 Win32；RepairAction 只被规划不被执行。",
-      "decision": "local/ 是跨平台 TS；如实标注\"部分实现\"。",
-      "next": "在 sandbox/src/main.rs 里按 RepairAction 调 GetNamedSecurityInfoW + SetNamedSecurityInfoW。"
-    },
-    {
       "what": "NEVER_DO 常量目前是形式上的防护（没有任何代码路径会踩它）",
       "evidence": "violatesNeverDo 的 switch 两个分支都返回 null；破坏\"不过滤\"抓不到。",
       "decision": "保留作为将来扩展的护栏，但文档里写明是\"形式上的\"。",
       "next": "若将来加了新 RepairAction 类型，需给 violatesNeverDo 补上对应判定。"
+    },
+    {
+      "what": "ACL 修复的验证是中等强度（API成功+重新读取），不是强验证（遍历 ACE 比对 trustee 与掩码）",
+      "evidence": "acl_repair.rs 的 verified = after.is_some()。",
+      "decision": "强验证需解析 ACE_HEADER + ACCESS_ALLOWED_ACE；如实标注未做。",
+      "next": "遍历 DACL 每个 ACE，比对 trustee==当前用户 SID 且 grfAccessPermissions 含 FILE_ALL_ACCESS。"
+    },
+    {
+      "what": "remove-foreign-package-aces 未实现（明确拒绝而不是半做）",
+      "evidence": "acl_repair.rs 里直接 eprintln 未实现并返回 refused。",
+      "decision": "删错 ACE 会破坏别人的合法权限，宁可不做。",
+      "next": "遍历 DACL，用 ConvertSidToStringSidW 判断 S-1-15-2-* 前缀，逐条 REVOKE_ACCESS。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
