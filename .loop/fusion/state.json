@@ -37,7 +37,9 @@
       "A10",
       "A11",
       "A12",
-      "I1"
+      "I1",
+      "A8",
+      "A7"
     ],
     "inProgress": [],
     "inconclusive": [],
@@ -49,7 +51,9 @@
       "A11": "所有者可信校验。三个可信 SID：Administrators / SYSTEM / TrustedInstaller。★实测推翻了我的推断：LookupAccountNameW 用的是 canonical 英文名，在任何语言系统都能查（Administrators→S-1-5-32-544 成功，中文「管理员」反而失败）。→ codex 的做法没错；我们改用 CreateWellKnownSid 只是省一次系统调用，不是修 bug。TrustedInstaller 名字查不到（服务 SID 不是账户）→ 硬编码正确。★我们对 codex 的真实改进：判据改为「所有者是自己 或 可信」。codex 的语义是 shadow check（系统目录是否被可信主体拥有），照抄会拒绝所有正常用户自己的目录。INCONCLUSIVE 清零。",
       "A12": "拒绝把文件系统根当授权目标。★实测：GetFinalPathNameByHandleW + VOLUME_NAME_NONE + 2u16 小缓冲的判据成立 ——根目录返回 length=1 内容\"\\\"；非根+小缓冲返回所需长度(32>2)；★junction 指向 C:\\ 也被解析成\"\\\" length=1（链接绕过被正确识别）。★实测发现隐含依赖：缓冲区不足时返回值含结尾0（32），足够时不含（31）——差值1。判据只用 n==1 不受影响，但不能用 n 推断路径长度。★融合：codex 的句柄判据 + DSH 的 assertTempOutsideWorkspace（防两个授权互相覆盖）+ 我们加的词法层早拒。INCONCLUSIVE 清零。",
       "_wave1": "完成：A9 A10 A11 A12（4 项，全部含实测探针）",
-      "I1": "专用账号创建 + 组（codex 独有，DSH 无账号层）。★源码级：ensure_local_user（NetUserAdd + USER_INFO_1）；失败时只用 NetUserSetInfo(1003) 改密码，  源码注释解释三个理由：账号已存在/企业策略拥标志/分开两次调用有中间态风险。★建组在 winutil.rs:226（不在 sandbox_users.rs）—— 我原以为缺，核实后 codex 确实建组。  接受两个已存在错误码：ERROR_ALIAS_EXISTS(1379) + NERR_GROUP_EXISTS(2223)，建完立刻 resolve_sid 返回 SID。★★★实测（probe_account）：NetUserAdd 未提权 → 5=ERROR_ACCESS_DENIED；NetLocalGroupAdd 同样 → 5。  本机密码策略：min_passwd_len=0、max_passwd_age=3628800s(42天)、history=0 —— 只强制过期不强制复杂度。★★★最关键实测：纯随机 24 位 1000 样本里 32 个缺数字（3.2%）—— 证实 codex 注释「合并字母表仍可能缺类」是真的。  codex 的三步法（四类各1 + 随机填充 + shuffle）100 样本全部四类齐全、长度 24、样本显示 shuffle 生效。★我们对 codex 的改进：账号/组前缀用 JlcSandbox（§61 实测不能与 Codex 混淆）；错误码分四类而非三类。INCONCLUSIVE 清零。"
+      "I1": "专用账号创建 + 组（codex 独有，DSH 无账号层）。★源码级：ensure_local_user（NetUserAdd + USER_INFO_1）；失败时只用 NetUserSetInfo(1003) 改密码，  源码注释解释三个理由：账号已存在/企业策略拥标志/分开两次调用有中间态风险。★建组在 winutil.rs:226（不在 sandbox_users.rs）—— 我原以为缺，核实后 codex 确实建组。  接受两个已存在错误码：ERROR_ALIAS_EXISTS(1379) + NERR_GROUP_EXISTS(2223)，建完立刻 resolve_sid 返回 SID。★★★实测（probe_account）：NetUserAdd 未提权 → 5=ERROR_ACCESS_DENIED；NetLocalGroupAdd 同样 → 5。  本机密码策略：min_passwd_len=0、max_passwd_age=3628800s(42天)、history=0 —— 只强制过期不强制复杂度。★★★最关键实测：纯随机 24 位 1000 样本里 32 个缺数字（3.2%）—— 证实 codex 注释「合并字母表仍可能缺类」是真的。  codex 的三步法（四类各1 + 随机填充 + shuffle）100 样本全部四类齐全、长度 24、样本显示 shuffle 生效。★我们对 codex 的改进：账号/组前缀用 JlcSandbox（§61 实测不能与 Codex 混淆）；错误码分四类而非三类。INCONCLUSIVE 清零。",
+      "A8": "授权对象生命周期 standing/revocable（DSH 独有，codex 无此抽象）。★源码级（grant.ts 134 行 + acl.ts 430 行）：  · add() 先记录路径再 grant —— 注释说明「post-apply throw 仍必须撤销，撤销未授予路径是 no-op」  · dispose 只撤 revocable，standing 完全不碰（复用缓存）；逐项容错 + AggregateError  · create 用嵌套 try 分层释放 SID★★★补齐读 acl.ts 解决了三个 INCONCLUSIVE：  · grantWrite 确实三合一：DENY(FILE_DELETE_CHILD, Everyone, CONTAINER_INHERIT) + GRANT(GRANT_MASK) + Low label，一次 mergeAndApply  · 精确 ACE 跳过：hasExactGrant && hasExactDeny && hasExactLabel 全在 → 只释放描述符（O(1) 复用关键）  · revokeWrite 的 label 清除非平凡：hasForeignGrant 判「目录上还有别的 capability grant」才保留 —— 两个 grant 可能指向同一目录★我们对 DSH 的改进：add() 内部串 A10/A11/A9 四层检查（DSH 假定上游已校验，我们没有上游）；Rust OwnedSid+Drop 替代手工嵌套 try。INCONCLUSIVE 清零。",
+      "A7": "deny-read ACL 增量状态（codex 独有，DSH 不持久化）。★源码级（deny_read_state.rs 167 行 + deny_read_acl.rs 153 行）：  · ★★★先应用新的再撤销陈旧的 —— 注释：宁可过度限制不可短时放开（fail-safe 顺序）  · load: 2s deadline + 25ms 重试；stable 后收紧 share_mode 才能恢复畸形文件；畸形→空状态继续（一致性让位可用性）  · store: truncate(false) + 后 set_len（避免崩溃留空文件）；ERROR_SHARING_VIOLATION 重试  · validate: 非 reparse + nNumberOfLinks==1（防劫持/硬链接）★★★补齐读 deny_read_acl.rs：  · lexical_path_key = 反斜杠→斜杠 + 去尾斜杠 + to_ascii_lowercase（不是 to_lowercase，避免 Unicode 折叠改变长度）  · plan_deny_read_acl_paths 同时保留词法路径 + dunce::canonicalize 路径（后者防链接绕过；前者允许不存在）  · apply 对失败回滚本次已加的全部★★★实测发现 codex 一处真实缺陷（probe_materialize）：目录占位会阻止同名文件创建（ERROR_ACCESS_DENIED=5）。  若 denyRead 含 **/.env，codex 会把工作区每个 .env 位置变成**目录**，用户之后无法创建 .env 文件，且错误信息看不出原因。  → 我方修正：按目标类型物化（文件型建空文件=无害占位，目录型建目录）。空文件可被覆盖写入，目录不能变文件。★仍未定的边界：无扩展名文件（id_rsa）的启发式判据不可靠 → 实现时应从 glob 遍历结果带类型，不事后猜。"
     }
   },
   "order": {
@@ -127,7 +131,7 @@
       "reason": "卸载依赖 account + firewall + setup 全部就位。"
     }
   },
-  "nextAction": "wave1 剩余：P3（私有桌面）、P4（stdio 接管）；然后 wave2 A7",
+  "nextAction": "wave1 剩余 P3/P4；然后 wave2 完成（A7/A8 已设计）→ wave3 Y2/Y3",
   "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划",
   "architecture": {
     "doc": "docs/permission-sandbox-fusion-design.md",
@@ -139,5 +143,9 @@
     "codex": "D:/refs/codex/codex-rs/windows-sandbox-rs",
     "dsh": "D:/refs/dsh/packages/sandbox",
     "note": "已从 %TEMP% 固化到 D:/refs/，避免被系统清理"
+  },
+  "progress": {
+    "designed": 8,
+    "total": 27
   }
 }
