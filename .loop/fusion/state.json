@@ -179,7 +179,7 @@
       "reason": "卸载依赖 account + firewall + setup 全部就位。"
     }
   },
-  "nextAction": "设计 loop 全部完成（27/27）。进入阶段二开发 loop：按 arch.json 拓扑序实现",
+  "nextAction": "阶段二第 2 项：A11 所有者校验",
   "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划",
   "architecture": {
     "doc": "docs/permission-sandbox-fusion-design.md",
@@ -194,6 +194,13 @@
   },
   "progress": {
     "designed": 27,
-    "total": 27
+    "total": 27,
+    "implemented": 1
+  },
+  "implemented": [
+    "A10"
+  ],
+  "implementationNotes": {
+    "A10": "已实现（阶段二第 1 项）。源码依据：codex no_reparse_dir.rs（272 行）。★★★核心：OBJ_DONT_REPARSE 传给 NtCreateFile —— 内核在解析路径**每一级**时不跟随 reparse，  比「逐级 GetFileAttributesW 检查」强（无 TOCTOU 窗口：检查与打开是同一原子操作）。★需要 QueryDosDeviceW 预热：Windows 10 在 OBJ_DONT_REPARSE 下会拒绝 Object Manager 的盘符链接  （\\??\\C: 本身是 reparse-like）→ 必须先把 C: 解析成 \\Device\\HarddiskVolumeN。★is_disk_volume 拒绝网络驱动器与设备命名空间（照 codex）。★create_directory_guard：在目录里放随机命名 guard 文件，使目录非空 → 无法就地转成 junction。文件：sandbox/src/no_reparse.rs(~470 行) + src/lib.rs + tests/no_reparse.rs(170 行) + bin/probe_abs_check.rs测试：单测 10 个 + 集成测试 6 个（含真实 junction）。★★★破坏验证（break-test-a10.cjs）：5 个破坏场景全部被抓 + 无害改动不误报。  · 去掉 OBJ_DONT_REPARSE → 集成测试 ×2 失败（rejects_junction_as_final_component / _in_parent_chain）  · 去掉 ADS 检查 → 单测 reject_ads 失败  · 去掉 is_absolute() 检查 → 单测 reject_drive_relative_path 失败（★补测试后才抓到）  · 去掉 is_disk_volume 编号校验 → 单测失败  · 去掉「必须本地盘符」→ 单测 reject_non_disk_prefix 失败★★★破坏验证暴露的真实缺口：场景③ 一开始没抓到。原因 reject_relative_path 用 foo\\bar（无盘符）  → 会被「必须本地盘符」拒绝 → 即使去掉 is_absolute() 测试仍通过（弱断言）。  写 probe_abs_check.rs 实测 12 种路径，找到反例 C:data（盘符相对路径）：    is_absolute()=false 但首个组件是 Prefix(Disk) → 能通过盘符检查；组件里无 RootDir → 循环不拒。    → 只有 is_absolute() 能拦住 → 检查不冗余，是测试太弱 → 补 reject_drive_relative_path。★★构建产物检查（verify-a10-artifacts.cjs）：build exit 0；jlc-sandbox.exe 226KB、probe_abs_check.exe 114KB；  --recon 可运行（612 字节输出）；lib 10 passed + integ 6 passed。日志：.loop/log/A10-implementation.md⚠️遗留 INCONCLUSIVE：create_directory_guard 未测（需真实「目录非空防转换」场景）；  NtCreateFile 对网络盘的行为（本机无网络盘）；符号链接（非 junction）未测。"
   }
 }

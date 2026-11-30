@@ -63,6 +63,7 @@ use windows::Win32::System::JobObjects::{
 };
 
 mod acl_repair;
+/* A10：模块在 lib.rs 里，bin 通过 use 引用，避免编译两份 */
 mod recon;
 
 const EXIT_SANDBOX_FAILED: u8 = 125;

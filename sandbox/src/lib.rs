@@ -1,0 +1,11 @@
+//! jlc-sandbox 库入口。
+//!
+//! 〔为什么需要 lib target〕
+//! 集成测试（tests/*.rs）只能引用 lib crate，不能引用 bin crate。
+//! 而 A10 等能力的核心断言必须用集成测试验证（需要真实创建 junction）。
+//!
+//! 〔为什么只暴露 no_reparse〕
+//! 先只暴露已经实现并有集成测试的模块；其它模块逐步迁入，
+//! 避免一次性大改动导致 main.rs 语法错乱。
+
+pub mod no_reparse;

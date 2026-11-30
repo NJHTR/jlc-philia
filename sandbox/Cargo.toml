@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "JLC 受限令牌沙箱：创建受限令牌 + 授予工作区写权限，然后执行命令"
 
+[lib]
+name = "jlc_sandbox"
+path = "src/lib.rs"
+
 [[bin]]
 name = "jlc-sandbox"
 path = "src/main.rs"
