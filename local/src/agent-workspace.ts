@@ -29,6 +29,14 @@ export interface ResolvedWorkspace {
   alias: string;
   /** canonical 后的绝对路径。 */
   path: string;
+  /**
+   * ★ 第 30 步：注册表里的完整记录。
+   *
+   * 〔为什么带整个 entry 而不是只带命令规则〕
+   * 将来还会有别的策略字段（网络、denyWrite）。
+   * 只挑一个字段会让"加字段"必须改这里 —— 而漏改是静默的。
+   */
+  entry: import('./workspace.js').WorkspaceEntry;
 }
 
 export interface WorkspaceResolution {
@@ -54,7 +62,7 @@ export async function resolveAgentWorkspaces(
   for (const alias of config.workspaces) {
     try {
       const entry = await resolveWorkspace(root, alias);
-      resolved.push({ alias, path: entry.path });
+      resolved.push({ alias, path: entry.path, entry });
     } catch (e) {
       failed.push({ alias, reason: e instanceof Error ? e.message : String(e) });
     }

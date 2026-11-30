@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 137,
+  "iteration": 138,
   "currentTask": null,
   "completed": [
     "patch",
@@ -129,7 +129,8 @@
     "impl-step26-cleanup",
     "impl-step27-sweep",
     "impl-step28-require-approval",
-    "impl-step29-pre-execute"
+    "impl-step29-pre-execute",
+    "impl-step30-command-rules"
   ],
   "history": [
     {
@@ -1925,6 +1926,19 @@
       "accept": "新增 19 条测试全过；全量 1587/1586/0；破坏验证 6/6 抓到且还原干净；六脚本全绿",
       "acceptExit": 0,
       "approach": "意图提取器而不是硬编码 switch；逐个路径检查；提取器 bug 不能让策略静默失效"
+    },
+    {
+      "n": 138,
+      "task": "impl-step30-command-rules",
+      "title": "第二段第 30 步：工作区级命令白名单 —— run_command 在产品里可用",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 workspace.ts 加工作区级命令规则（allowCommands + allowCommandRules）+ agent-workspace.ts 的 ResolvedWorkspace 带 entry + worker-factory 读规则 + 13 条测试 + 破坏验证 6 条；docs 升 v1.25 新增 §43。 ★设计：命令白名单放在工作区而不是 agent 配置——§5.5 的 allowCommandRules 属于 WorkspacePolicy，是拥有者定的边界（\"这个仓库允许跑什么\"），不是使用者偏好；agent 只能收紧不能放宽（§5.3）。 ★三个字段/两个开关：allowCommands（总开关，缺省 false）+ allowCommandRules（参数级白名单）。为什么两个字段：分开才能区分\"明确关闭\"与\"没配\"。 ★★加载时就校验规则（两道防线）：写入时（addWorkspace）+ 加载时（parseRegistry）都校验。为什么加载时也要——用户可能手改注册表，加载校验是最后一道防线。为什么不能跳过非法规则：跳过会让\"我以为配了5条\"变成\"实际3条生效\"且没有提示，配置错误必须在写入时暴露。破坏①②分别打这两道防线各抓到1-2条。 ★★★实测两种拒绝路径的区别：①没配（allowCommands=undefined）→\"这个工作区不允许执行命令\"②allowCommands=true+没配规则→\"工作区没有配置命令白名单（空=全部拒绝）\"。第一条测试我一开始断言错了：期望\"白名单\"文案实际是\"不允许执行命令\"——因为 undefined 按 ===true 判成 false 先命中 allowCommands===false 那条。这不是 bug 是更清楚的错误信息，已改成两条测试分别覆盖。 ★★取舍：空白名单=全拒（allowCommands:true + rules:[] → deny）。若空表示\"全允许\"，\"忘配\"就变成裸奔。这是 §5.5 核心默认，测试钉住。allowCommands 是总开关：false + 规则非空 → 仍全拒。 ★配置示例写进文档：allowCommands:true + allowCommandRules（npm test / git status / git diff * / git log * maxMode read-only）。 ★破坏验证 6/6：①加载时不校验规则抓1条 ②写入时不校验抓2条 ③不持久化 allowCommands 抓1条 ④不持久化 allowCommandRules 抓4条 ⑤加载时不解析 allowCommands 抓1条 ⑥加载时不解析 allowCommandRules 抓3条。④⑥各抓3-4条说明持久化往返被充分覆盖。 ★★仍未完成清单更新：网络策略（WFP）未做、配额（进程数/内存/CPU）未做、macOS/Linux 后端仅设计、提权账户路径未做、隐藏账户+生命周期未做、诊断+自修复（§9.4）未做、性能四门槛实测部分完成（P1/P2测过，P3已删，P4未单测）。 全量 1600/1599/0；破坏验证 6/6 抓到且还原干净；六脚本全绿。",
+      "testsBefore": 1587,
+      "testsAfter": 1600,
+      "accept": "新增 13 条测试全过；全量 1600/1599/0；破坏验证 6/6 抓到且还原干净；六脚本全绿",
+      "acceptExit": 0,
+      "approach": "命令白名单属于工作区（拥有者边界）；两道防线校验；空白名单=全拒"
     }
   ],
   "blocked": [],
@@ -1932,7 +1946,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "第二段第 30 步：给工作区配置命令白名单（让 run_command 在产品里可用）",
+  "next": "第二段第 31 步：网络策略（WFP）—— §8.2 设计有、代码无",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2580,12 +2594,6 @@
       "evidence": "worker-factory 的 AgentWorker 构造里没有 preExecute 字段。",
       "decision": "本轮未接；但因此会走\"工具声明\"分支。",
       "next": "实现一个基于 permission-check.checkAction 的 preExecute。"
-    },
-    {
-      "what": "产品路径里 run_command 默认被全拒（allowCommands: false）",
-      "evidence": "worker-factory 造的闸门 allowCommands: false；pre-execute 测试证明 run_command 被拒。",
-      "decision": "安全的默认（§5.5 白名单唯一正确）。设计意图，不是缺陷。",
-      "next": "若要启用，需要给工作区配置 allowCommandRules。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"

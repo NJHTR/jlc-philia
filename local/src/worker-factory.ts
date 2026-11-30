@@ -214,6 +214,13 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
   // 解析工作区授权（别名 → 真实路径）。失败不阻断启动，只是不能读那个目录。
   const workspaces: WorkspaceResolution = await resolveAgentWorkspaces(root, agentConfig);
   const workspaceRoot = pickWorkspaceRoot(workspaces);
+  /*
+   * ★ 第 30 步：选中的那个工作区的完整记录（含命令白名单）。
+   *
+   * 〔为什么取第一个〕与 pickWorkspaceRoot 同一策略（见其注释）——
+   * 多工作区留给后续，那时应让模型显式指定 workspace 参数。
+   */
+  const firstWs = workspaces.resolved[0];
 
   /*
    * 工具表：只读三个 + 任务板；**写工具按 writeScope 条件挂载**。
@@ -448,12 +455,26 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
       workspace: {
         defaultAccess: agentConfig.writeScope === 'workspace' ? 'read-write' : 'read-only',
         /*
-         * 〔为什么 allowCommands 默认 false〕
+         * ★ 第 30 步：从工作区注册表读命令白名单。
+         *
+         * 〔为什么 allowCommands 缺省仍是 false〕
          * §5.5：命令空间无限（node -e / powershell -c / python -c），
          * 黑名单永远列不完 —— 所以白名单是唯一正确的默认。
          * 而"没配白名单"应当等于"什么都不能跑"。
+         *
+         * 〔怎么打开〕在注册表里给这个工作区配
+         *   "allowCommands": true,
+         *   "allowCommandRules": [{ "command": "npm", "args": ["test"] }]
+         * 然后用 `jlc workspace add` 或手改注册表。
+         *
+         * 〔为什么读 entry 而不是 agentConfig〕
+         * 命令白名单是**拥有者**定的边界（§5.5 / §5.3），
+         * 挂在数据目录的注册表里；agent 配置是使用者偏好。
          */
-        allowCommands: false,
+        allowCommands: firstWs?.entry.allowCommands === true,
+        ...(firstWs?.entry.allowCommandRules !== undefined
+          ? { allowCommandRules: firstWs.entry.allowCommandRules }
+          : {}),
       },
     }),
 

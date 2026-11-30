@@ -30,6 +30,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { readTextFile, withLock, writeFileAtomic } from './fsx.js';
+import { validateCommandRule, type CommandRule } from './permission-check.js';
 import { expandPath, layout } from './paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -55,6 +56,34 @@ export interface WorkspaceEntry {
   description?: string;
   createdAt: string;
   updatedAt: string;
+
+  /*
+   * ★ 第 30 步：命令白名单（§5.5）。
+   *
+   * 〔为什么是工作区级〕命令白名单是**拥有者**定的边界
+   * （"这个仓库允许跑什么"），不是使用者偏好。
+   * agent 侧只能收紧，不能放宽（§5.3）。
+   *
+   * 〔不给时〕`allowCommands` 缺省即 `false` ——
+   * **没配白名单 = 什么都不能跑**。
+   * 这是 §5.5 的核心默认：命令空间无限（node -e / powershell -c /
+   * python -c），黑名单永远列不完。
+   */
+  /**
+   * 是否允许执行命令。缺省 false。
+   *
+   * 〔为什么单独一个开关〕即使配了规则，生产部署也可能整体关闭执行能力。
+   * 两个字段分开表达"关掉"与"配了什么"。
+   */
+  allowCommands?: boolean;
+  /**
+   * 命令白名单规则。
+   *
+   * 〔为什么用 CommandRule 而不是字符串数组〕
+   * `git status` 与 `git push` 需要区分 —— 只写 `git` 会放过整族。
+   * 参数级规则才是真正的最小授权。
+   */
+  allowCommandRules?: CommandRule[];
 }
 
 export interface WorkspaceRegistry {
@@ -128,6 +157,27 @@ export interface LoadResult {
 }
 
 /**
+ * 校验一组命令规则，非法时抛错。
+ *
+ * 〔为什么不做"跳过非法规则"〕
+ * 跳过会让"我以为配了 5 条"变成"实际 3 条生效"，而且没有提示。
+ * 配置错误必须在写入时暴露。
+ */
+function validateRulesOrThrow(rules: CommandRule[], wsName: string): CommandRule[] {
+  const out: CommandRule[] = [];
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (rule === undefined) continue;
+    const bad = validateCommandRule(rule);
+    if (bad !== null) {
+      throw new Error(`工作区 ${wsName} 的 allowCommandRules[${i}] 非法：${bad}`);
+    }
+    out.push({ ...rule });
+  }
+  return out;
+}
+
+/**
  * 读取注册表。
  * 旧版本（无 id）在读取时补齐 uuid 并标记 migrated，由调用方决定是否回写。
  */
@@ -191,6 +241,68 @@ function parseRegistry(raw: string, source: string): LoadResult {
     };
     if (typeof w['title'] === 'string') entry.title = w['title'];
     if (typeof w['description'] === 'string') entry.description = w['description'];
+
+    /*
+     * ★ 第 30 步：命令白名单。
+     *
+     * 〔为什么这里要严格校验〕
+     * 非法规则（`*` 在中间位置）若被静默接受，白名单语义会模糊 ——
+     * 而模糊的白名单比没有更危险。
+     * 所以**加载时就抛错**，让配置错误立刻暴露。
+     */
+    if (typeof w['allowCommands'] === 'boolean') {
+      entry.allowCommands = w['allowCommands'];
+    }
+    const rawRules = w['allowCommandRules'];
+    if (rawRules !== undefined) {
+      if (!Array.isArray(rawRules)) {
+        throw new Error(`工作区 ${name} 的 allowCommandRules 必须是数组：${source}`);
+      }
+      const rules: CommandRule[] = [];
+      for (let i = 0; i < rawRules.length; i += 1) {
+        const item: unknown = rawRules[i];
+        if (typeof item !== 'object' || item === null) {
+          throw new Error(`工作区 ${name} 的 allowCommandRules[${i}] 不是对象：${source}`);
+        }
+        const r = item as Record<string, unknown>;
+        const command = r['command'];
+        if (typeof command !== 'string') {
+          throw new Error(`工作区 ${name} 的 allowCommandRules[${i}] 缺少 command：${source}`);
+        }
+        const rule: CommandRule = { command };
+        const args = r['args'];
+        if (args !== undefined) {
+          if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) {
+            throw new Error(
+              `工作区 ${name} 的 allowCommandRules[${i}].args 必须是字符串数组：${source}`,
+            );
+          }
+          rule.args = args as string[];
+        }
+        const maxMode = r['maxMode'];
+        if (typeof maxMode === 'string') {
+          if (maxMode !== 'read-only' && maxMode !== 'workspace-write' && maxMode !== 'danger-full-access') {
+            throw new Error(
+              `工作区 ${name} 的 allowCommandRules[${i}].maxMode 非法：${maxMode}（${source}）`,
+            );
+          }
+          rule.maxMode = maxMode;
+        }
+        /*
+         * 〔为什么用 validateCommandRule 而不是自己判〕
+         * 它与 permission-check 的匹配逻辑同源 —— 分开写会漂移。
+         */
+        const bad = validateCommandRule(rule);
+        if (bad !== null) {
+          throw new Error(
+            `工作区 ${name} 的 allowCommandRules[${i}] 非法：${bad}（${source}）`,
+          );
+        }
+        rules.push(rule);
+      }
+      entry.allowCommandRules = rules;
+    }
+
     return entry;
   });
 
@@ -223,6 +335,10 @@ export interface AddOptions {
   description?: string;
   title?: string;
   base?: string;
+  /** ★ 第 30 步：是否允许执行命令。缺省 false。 */
+  allowCommands?: boolean;
+  /** ★ 第 30 步：命令白名单规则。 */
+  allowCommandRules?: CommandRule[];
 }
 
 /**
@@ -262,6 +378,15 @@ export async function addWorkspace(
       existing.updatedAt = now;
       if (options.description !== undefined) existing.description = options.description;
       if (options.title !== undefined) existing.title = options.title;
+      /*
+       * ★ 第 30 步：命令白名单也随"改指向"一起更新。
+       * 〔为什么显式判 undefined〕`false` 与"没给"含义不同 ——
+       * 前者是"明确关闭"，后者是"保持不变"。
+       */
+      if (options.allowCommands !== undefined) existing.allowCommands = options.allowCommands;
+      if (options.allowCommandRules !== undefined) {
+        existing.allowCommandRules = validateRulesOrThrow(options.allowCommandRules, name);
+      }
       await saveRegistry(root, registry);
       return { ...existing };
     }
@@ -273,6 +398,17 @@ export async function addWorkspace(
       createdAt: now,
       updatedAt: now,
     };
+    /*
+     * ★ 第 30 步：命令白名单。
+     *
+     * 〔为什么 allowCommands 不在这里默认 false〕
+     * 缺省就是 undefined —— 读取方按 `=== true` 判定。
+     * 显式写 false 只是"记录已知状态"，语义相同。
+     */
+    if (options.allowCommands !== undefined) entry.allowCommands = options.allowCommands;
+    if (options.allowCommandRules !== undefined) {
+      entry.allowCommandRules = validateRulesOrThrow(options.allowCommandRules, name);
+    }
     if (options.title !== undefined) entry.title = options.title;
     if (options.description !== undefined) entry.description = options.description;
     registry.workspaces.push(entry);
