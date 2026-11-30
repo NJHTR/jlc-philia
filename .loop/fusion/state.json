@@ -5,7 +5,7 @@
   "baseline": {
     "codex": {
       "repo": "github.com/openai/codex",
-      "local": "%TEMP%/codex-src",
+      "local": "D:/refs/codex",
       "sandboxCrate": "codex-rs/windows-sandbox-rs",
       "files": 121,
       "prodLines": 24248,
@@ -13,7 +13,7 @@
     },
     "dsh": {
       "repo": "github.com/deepseek-ai/deepseek-harness",
-      "local": "%TEMP%/dsh-git",
+      "local": "D:/refs/dsh",
       "sandboxPackage": "packages/sandbox",
       "files": 54,
       "prodLines": 4029,
@@ -36,7 +36,8 @@
       "A9",
       "A10",
       "A11",
-      "A12"
+      "A12",
+      "I1"
     ],
     "inProgress": [],
     "inconclusive": [],
@@ -47,7 +48,8 @@
       "_wave1_progress": "A9/A10/A11 完成（含实测探针）。A12 待设计。",
       "A11": "所有者可信校验。三个可信 SID：Administrators / SYSTEM / TrustedInstaller。★实测推翻了我的推断：LookupAccountNameW 用的是 canonical 英文名，在任何语言系统都能查（Administrators→S-1-5-32-544 成功，中文「管理员」反而失败）。→ codex 的做法没错；我们改用 CreateWellKnownSid 只是省一次系统调用，不是修 bug。TrustedInstaller 名字查不到（服务 SID 不是账户）→ 硬编码正确。★我们对 codex 的真实改进：判据改为「所有者是自己 或 可信」。codex 的语义是 shadow check（系统目录是否被可信主体拥有），照抄会拒绝所有正常用户自己的目录。INCONCLUSIVE 清零。",
       "A12": "拒绝把文件系统根当授权目标。★实测：GetFinalPathNameByHandleW + VOLUME_NAME_NONE + 2u16 小缓冲的判据成立 ——根目录返回 length=1 内容\"\\\"；非根+小缓冲返回所需长度(32>2)；★junction 指向 C:\\ 也被解析成\"\\\" length=1（链接绕过被正确识别）。★实测发现隐含依赖：缓冲区不足时返回值含结尾0（32），足够时不含（31）——差值1。判据只用 n==1 不受影响，但不能用 n 推断路径长度。★融合：codex 的句柄判据 + DSH 的 assertTempOutsideWorkspace（防两个授权互相覆盖）+ 我们加的词法层早拒。INCONCLUSIVE 清零。",
-      "_wave1": "完成：A9 A10 A11 A12（4 项，全部含实测探针）"
+      "_wave1": "完成：A9 A10 A11 A12（4 项，全部含实测探针）",
+      "I1": "专用账号创建 + 组（codex 独有，DSH 无账号层）。★源码级：ensure_local_user（NetUserAdd + USER_INFO_1）；失败时只用 NetUserSetInfo(1003) 改密码，  源码注释解释三个理由：账号已存在/企业策略拥标志/分开两次调用有中间态风险。★建组在 winutil.rs:226（不在 sandbox_users.rs）—— 我原以为缺，核实后 codex 确实建组。  接受两个已存在错误码：ERROR_ALIAS_EXISTS(1379) + NERR_GROUP_EXISTS(2223)，建完立刻 resolve_sid 返回 SID。★★★实测（probe_account）：NetUserAdd 未提权 → 5=ERROR_ACCESS_DENIED；NetLocalGroupAdd 同样 → 5。  本机密码策略：min_passwd_len=0、max_passwd_age=3628800s(42天)、history=0 —— 只强制过期不强制复杂度。★★★最关键实测：纯随机 24 位 1000 样本里 32 个缺数字（3.2%）—— 证实 codex 注释「合并字母表仍可能缺类」是真的。  codex 的三步法（四类各1 + 随机填充 + shuffle）100 样本全部四类齐全、长度 24、样本显示 shuffle 生效。★我们对 codex 的改进：账号/组前缀用 JlcSandbox（§61 实测不能与 Codex 混淆）；错误码分四类而非三类。INCONCLUSIVE 清零。"
     }
   },
   "order": {
@@ -125,6 +127,17 @@
       "reason": "卸载依赖 account + firewall + setup 全部就位。"
     }
   },
-  "nextAction": "wave1 完成，进入 wave2：A6 已设计，补 A7（deny-read 增量状态）；然后 A8（grant 生命周期）",
-  "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划"
+  "nextAction": "wave1 剩余：P3（私有桌面）、P4（stdio 接管）；然后 wave2 A7",
+  "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划",
+  "architecture": {
+    "doc": "docs/permission-sandbox-fusion-design.md",
+    "archFile": ".loop/fusion/arch.json",
+    "levels": 5,
+    "order": "A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4 → A7 → A8 → I2 → I4 → I5 → S1 → Y2 → Y3 → H1 → I3 → S2 → S4 → W1 → H2 → I6 → U1 → W2 → H3 → W3"
+  },
+  "sourcePaths": {
+    "codex": "D:/refs/codex/codex-rs/windows-sandbox-rs",
+    "dsh": "D:/refs/dsh/packages/sandbox",
+    "note": "已从 %TEMP% 固化到 D:/refs/，避免被系统清理"
+  }
 }

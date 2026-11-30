@@ -80,7 +80,7 @@ const inventory = { codex: [], dsh: [], generatedAt: new Date().toISOString() };
 
 /* ── codex：windows-sandbox-rs 全部 ── */
 {
-  const root = path.join(TMP, 'codex-src', 'codex-rs', 'windows-sandbox-rs');
+  const root = 'D:/refs/codex/codex-rs/windows-sandbox-rs';
   if (!fs.existsSync(root)) {
     console.log('✗ codex 源码不在:', root);
   } else {
@@ -99,7 +99,7 @@ const inventory = { codex: [], dsh: [], generatedAt: new Date().toISOString() };
 
 /* ── DSH：packages/sandbox 全部 .ts（含 profiles 等） ── */
 {
-  const root = path.join(TMP, 'dsh-git', 'packages', 'sandbox');
+  const root = 'D:/refs/dsh/packages/sandbox';
   if (!fs.existsSync(root)) {
     console.log('✗ DSH 源码不在:', root);
   } else {
