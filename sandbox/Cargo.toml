@@ -48,6 +48,8 @@ windows = { version = "0.58", features = [
     "Win32_NetworkManagement_WindowsFilteringPlatform",
     # WFP 的 FwpmEngineOpen0 签名里带 SEC_WINNT_AUTH_IDENTITY_W，需要这个 feature
     "Win32_System_Rpc",
+    # 隐藏账号：注册表 UserList
+    "Win32_System_Registry",
     # 私有桌面（P3）：CreateDesktopW 需要
     "Win32_System_StationsAndDesktops",
     # CreateDesktopW 的 pdevmode 参数类型在 Graphics::Gdi
