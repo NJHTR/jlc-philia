@@ -40,7 +40,17 @@ test('★★★ windows 后端下 maxProcessMemoryBytes 是 enforced（实测）
   if (s[0] !== undefined) assert.match(s[0].note, /对照|峰值|PROCESS_MEMORY/);
 });
 
-test('★★★ 验收 43：maxJobMemoryBytes 已实测有效（第 43 步）', () => {
+test('★★★ 第 43 步：maxJobMemoryBytes 已实测有效', () => {
+  /*
+   * 〔命名为什么改过〕
+   * 原来叫「验收 43：...」—— 那个「验收 43」指的是「第 43 步的验收」，
+   * 但 .loop/verify-acceptance.cjs 把「验收 N」理解为**验收标准第 N 条**。
+   * 于是它把这条当成验收 #43 的覆盖证据，而验收 #43 实际是
+   * 「restricting 必须同时含 logonSid 与 Everyone」—— 两者毫无关系。
+   *
+   * **那是假阳性：看起来覆盖了，实际没覆盖。**
+   * 改名后这条不再干扰验收核对（验收 #43 由 probe-p4.cjs 覆盖）。
+   */
   /*
    * 〔历史〕第 32 步时它是 unknown —— 我们只测了 PROCESS_MEMORY，
    * 而"同族不等于同一个"是对的顾虑。
@@ -58,7 +68,7 @@ test('★★★ 没有 Job 的后端下 maxJobMemoryBytes 仍是 not-enforced', 
   assert.equal(s[0]?.enforcement, 'not-enforced');
 });
 
-test('★★★ 验收 43：maxCpuTimeMs 已实测有效（第 43 步）', () => {
+test('★★★ 第 43 步：maxCpuTimeMs 已实测有效', () => {
   /*
    * 〔历史〕第 32 步时它是 unknown —— CPU 时间限制从未测过。
    *

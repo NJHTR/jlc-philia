@@ -60,7 +60,19 @@ function marker(over: Partial<SandboxMarker> = {}): SandboxMarker {
 // ★★★ 验收 #32：孤儿检测（marker 缺失但账号还在）
 // ══════════════════════════════════════════════════
 
-test('★★★ marker 缺失 + 账号存在 → 报孤儿（error）', () => {
+test('★★★ 验收 32：marker 缺失但账号还在 → doctor 报出孤儿（error）', () => {
+  /*
+   * ★ 验收 #32 的逐字实现。
+   *
+   * 〔为什么曾经报"无实现"〕
+   * doctor 在 §49–§51 就实现了，但测试名里没写「验收 32」标注，
+   * 于是 .loop/verify-acceptance.cjs 看不到它 ——
+   * 那是**追溯性缺失**，不是实现缺失。
+   *
+   * 〔为什么这是"最危险的状态"〕
+   * 账号存在、对工作区有 ACL 授权，但**我们的代码认为"没装"**。
+   * 没人知道它存在 —— 那是最难发现的安全残留。
+   */
   /*
    * 〔为什么这是最危险的状态〕
    * 账号存在、对工作区有 ACL 授权，但**我们的代码认为"没装"**。
@@ -255,11 +267,11 @@ test('★★★ marker 损坏时仍报残留账号（不能因为坏了就说没
 // ★★ 验收 #35：unelevated 不建账号
 // ══════════════════════════════════════════════════
 
-test('★★★ unelevated 的 marker 里没有账号 → null（合规）', () => {
+test('★★★ 验收 35：unelevated 的 marker 里没有账号 → null（合规）', () => {
   assert.equal(checkNoAccountsInUnelevated(marker({ accounts: [] })), null);
 });
 
-test('★★★ unelevated 的 marker 里却有账号 → 报错', () => {
+test('★★★ 验收 35（反向）：unelevated 的 marker 里却有账号 → 报错', () => {
   const f = checkNoAccountsInUnelevated(marker({ accounts: ['A'] }));
   assert.notEqual(f, null);
   assert.match(f?.detail ?? '', /E3/);
