@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 149,
+  "iteration": 150,
   "currentTask": null,
   "completed": [
     "patch",
@@ -141,7 +141,8 @@
     "acceptance-25-42",
     "fix-hardlink-nlink",
     "fix-read-hardlink",
-    "fix-list-hardlink"
+    "fix-list-hardlink",
+    "fix-flaky-rename"
   ],
   "history": [
     {
@@ -2093,6 +2094,19 @@
       "accept": "新增 2 条测试全过；全量 1717/1716/0；破坏验证 3/3 抓到且还原干净；八脚本全绿；四条路径全部覆盖硬链接",
       "acceptExit": 0,
       "approach": "低成本完整性优先于挂缺口；断言缺陷的价值在修好时会挂；有效不等于可观测"
+    },
+    {
+      "n": 150,
+      "task": "fix-flaky-rename",
+      "title": "修既有 flaky：rename 重试预算太小（30ms）；发现 EPERM 歧义；确立容量指标≠正确性指标",
+      "outcome": "PASS",
+      "strategy": "FIX",
+      "note": "产出 fsx.ts 重写 renameWithRetry（时间预算 500ms + 指数退避 + 抖动 + 目标是目录预判）+ 7 条测试 + 容量探针 verify-race-capacity.cjs + 破坏验证 3 条；docs 升 v1.37 加 §12.1.1 与 §12.1.2。 ★★★这是一条真 bug 不是\"测试太严\"：原实现 RENAME_ATTEMPTS=6 + sleep(attempt*2) 总共只等 30ms。实测 N=800 并发时出现 EPERM（重试耗尽）。writeFileAtomic 是对外暴露原语，identity.writeSelf 直接并发调用，生产并发度由用户负载决定不能假设≤200。 ★★实测根源：裸 rename 并发到同一目标首次成功率恒 ~75%（N=200/800/1600 都是 73-77%），与 N 无关——这是 Windows 平台固有行为，多个 rename 同时指向同一目标只有一个能赢其余 EPERM。重试是唯一应对，加大预算能提高最终成功率但改不了首次成功率。 ★★★发现 EPERM 是歧义错误码：①目标被短暂占着（并发争抢）→重试能解决 ②目标是个目录（rename文件到目录）→永远失败。实测 rename(file→existing dir)=EPERM 与并发争抢的错误码完全相同。早期实现把②也当瞬时→白等500ms。修法：重试前先 stat 目标，是目录就直接抛（廉价判断）。为什么不用错误消息区分——EPERM的message没有可靠线索且随Node版本变化，查文件系统状态更可靠。 ★★★容量指标≠正确性指标（本轮反复三次的教训）：尝试1断言800并发全部成功→单独跑5/5通过但全量跑偶发失败；尝试2降到400→全量跑3次2次失败；尝试3降到200→会失去回归价值。根因：全量测试时几百个测试并行CPU/IO被抢→每次rename更慢→500ms预算内重试次数变少→必然偶发失败。关键认识：正确性（内容完整/无残留/失败路径）进测试套件必须任何负载下稳定；容量（N个并发能否全成功/吞吐/延迟）进探针受控环境单独跑。把容量指标塞进共享测试套件会得到永远不稳定的测试。最终划分：测试套件保留\"200并发失败率≤5%\"（原实现远超5%，修复后远低于5%，能区分修没修又不被负载打挂），容量进 .loop/verify-race-capacity.cjs（断言800并发全成功5轮+平台事实）。 破坏验证 3/3：①预算改回30ms（修复前行为）抓3条 ②完全不重试抓3条 ③不清理临时文件抓1条。③能抓到是因为新加了\"主动制造rename失败\"的测试（target做成目录），原来rm只在rename最终失败后执行而基线里几乎不失败所以从不可观测。 ★★两条删掉的破坏（附理由）：③去掉抖动——不可观测，每次重试成功概率仍~75%，6次后失败概率≈0.024%，800并发期望失败0.2个大多数轮次为0，抖动是优化不是正确性必需；④把非瞬时错误也重试——不可观测，!transient分支处理ENOENT/ENOSPC之类，ENOENT在写tmp时就失败进不了renameWithRetry，EPERM一律当瞬时一定重试，目标目录的EPERM已被预判在循环外拦住。 ★破坏脚本自身的健壮性问题：反复write/restore同一文件时tsc/node可能短暂持句柄→fs.readFileSync抛UNKNOWN(-4094)。加writeWithRetry/readWithRetry解决。那是脚本问题不是被测代码问题。 全量 1724/1723/0，连续跑4次全部通过（flaky 已修）；破坏验证 3/3；容量探针 800并发5轮全成功；八脚本全绿。",
+      "testsBefore": 1717,
+      "testsAfter": 1724,
+      "accept": "新增 7 条测试全过；全量 1724/1723/0 且连续 4 次稳定；破坏验证 3/3；容量探针通过；八脚本全绿",
+      "acceptExit": 0,
+      "approach": "容量指标≠正确性指标——容量进探针、正确性进套件；EPERM 歧义靠文件系统状态而非错误消息区分"
     }
   ],
   "blocked": [],
@@ -2100,7 +2114,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "修既有 flaky 测试（fsx-race 的并发写同一路径 200 次）",
+  "next": "继续推进剩余缺口：JOB_MEMORY/CPU 时间实测，或诊断+自修复（§9.4）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2118,12 +2132,6 @@
       "evidence": "做了一次对照（回传 vs 不回传），回传反而多走一步；但我的测试桩有错（两次工具都返回同一个结果，模型困惑才重读），所以对照无效，不能下结论。",
       "decision": "按文档契约实现（带 tools 必须回传）。质量差异需要正确构造的对照实验才能测。",
       "next": "构造正确对照：两个不同的工具结果，比较收敛步数与工具调用次数。"
-    },
-    {
-      "what": "fsx-race 全量跑时偶发 EPERM（Windows 文件锁）",
-      "evidence": "单独跑 10 次全过；全量跑 3 次里 1 次失败。报错是 rename EPERM，Windows 典型竞态。本轮未改动 fsx。",
-      "decision": "确认为已知 flaky，非本轮引入。单测稳定，全量偶发。",
-      "next": "若影响 CI，考虑全量跑时给 fsx-race 串行标记，或加大重试窗口。"
     },
     {
       "what": "模型是否调工具不稳定",
@@ -2658,12 +2666,6 @@
       "evidence": "脚本原设计是\"全部跑完统一还原\"，中途被杀就留下坏代码，导致后续在坏文件上打补丁。",
       "decision": "已改成每条破坏后 try/finally 立刻还原。",
       "next": "所有破坏验证脚本都要遵守这个模式。"
-    },
-    {
-      "what": "fsx-race.test.ts「并发写同一路径 200 次」约 1/3 概率偶发失败",
-      "evidence": "本轮 4 次全量跑中 1 次失败；第 99 轮也见过同样现象；失败信息与并发写临时文件有关。",
-      "decision": "记为 FLAKY，不在本轮修（与本轮改动无关）。",
-      "next": "若要修，需要查 fsx.writeFileAtomic 在 Windows 上的 rename 竞争。"
     },
     {
       "what": "danger-full-access 与 read-only 的 writableRoots 都返回空数组",
