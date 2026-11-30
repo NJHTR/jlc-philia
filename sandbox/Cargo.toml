@@ -50,6 +50,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Rpc",
     # 隐藏账号：注册表 UserList
     "Win32_System_Registry",
+    # 提权 helper 启动：ShellExecuteExW + runas
+    "Win32_UI_Shell",
     # 私有桌面（P3）：CreateDesktopW 需要
     "Win32_System_StationsAndDesktops",
     # CreateDesktopW 的 pdevmode 参数类型在 Graphics::Gdi
