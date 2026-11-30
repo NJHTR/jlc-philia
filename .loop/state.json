@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 161,
+  "iteration": 162,
   "currentTask": null,
   "completed": [
     "patch",
@@ -153,7 +153,8 @@
     "impl-step50-recon",
     "impl-step51-doctor-wire",
     "impl-step52-p4-gate",
-    "acceptance-audit"
+    "acceptance-audit",
+    "caller-audit"
   ],
   "history": [
     {
@@ -2261,6 +2262,19 @@
       "accept": "验收 38/44 有显式标注（无标注 0）；全量 1842/1841/0；九脚本全绿；假阳性与假阴性都已修正",
       "acceptExit": 0,
       "approach": "核验脚本也会有过时前提；假阳性与假阴性两种方向都要防"
+    },
+    {
+      "n": 162,
+      "task": "caller-audit",
+      "title": "调用方审计：72 个导出 0 孤儿；网络策略诚实性复查；第 10 个核验脚本",
+      "outcome": "PASS",
+      "strategy": "AUDIT",
+      "note": "产出 .loop/verify-callers.cjs（第 10 个核验脚本）；docs 升 v1.49 新增 §65。 ★★★审计目标：本会话累积发现 7+ 次「模块写了但没人调用」——那时测试全过功能却完全没生效。这是最难发现的一类缺陷：代码存在✅、单测通过✅、但没有任何生产路径调用它❌。所以做最后一道检查：每个安全模块的导出是否真有外部引用。 ★★★结果：72 个导出 0 个孤儿。file-fence(2)、permission-check(10)、pre-execute(6)、network-policy(7)、quota(6)、sandbox-diagnose(6)、sandbox-doctor(6)、sandbox-recon(8)、sandbox-doctor-run(3)、env-policy(8)、violation(10) 全部有调用方。这意味着\"模块存在但没生效\"这个反复出现的失败模式现在是关闭的。 ★审计方法的局限（诚实说明）：①只看\"有没有引用\"，引用了≠正确调用（可能传错参数）②测试也算调用方，只有测试用生产不用的导出会被判为\"有调用方\"——那仍是孤儿 ③正则近似，字符串里出现同名标识符会误判。所以这个脚本证明的是\"没有完全没人引用的导出\"，不是\"每个导出都在正确的位置生效\"。后者只能靠端到端测试（各步骤已做）。 ★★顺带复查网络策略的诚实性：§8.2.1 实测未提权下 FwpmFilterAdd0 → ERROR_ACCESS_DENIED，所以 {kind:\"deny\"} 在网络层不可强制。代码怎么处理——WINDOWS_WFP_UNELEVATED: NetworkEnforcement = \"no\"，如实报 no 而不是假装 yes。而且还做了两件事：unenforcedNetworkHint() 写进 content（日志给人看，这条事实模型必须知道否则它以为网络被隔离）、withProxyBlackhole() 设代理环境变量（礼貌性缓解，挡住遵守约定的程序，不等于网络隔离）。为什么把提示写进 content 而不是日志——若给模型一个\"在 deny 模式下运行\"的假象，它会假设网络不通，于是可能以为\"我的 curl 失败了是因为被挡\"而实际是别的错误；反过来也一样，它可能以为自己不能联网而实际上能。 ★调用方确认（网络策略真的接线了）：sandbox-exec.ts 调用 checkNetwork 与 unenforcedNetworkHint；worker-factory.ts 调用 withProxyBlackhole 与 checkNetwork。生产路径真的用了它，不是\"写了没接线\"。 ★allow-hosts 为什么仍然不做：§16 E2 三个问题——DNS 解析位置（agent 进程内的 DNS 会绕过，要拦得在 WFP 层做）、IP 漂移（CDN 域名多 IP 且会变，静态白名单会失效）、WFP 提权（实测 5 次 ERROR_ACCESS_DENIED）。做出来会让人误以为安全——那比不做更危险。\"未实现\"是诚实的状态。 ★★★目标达成盘点：第一段——§18 的 13 项有结论✅；实验可重复运行脚本入仓✅（27 个 probe-*.cjs + 5 个 probe_*.rs）；实验结果反写设计✅（47 轮文档 v1.49 共 9333 行）；核验脚本全绿✅（10/10）；文档升级✅ v1.49。第二段——§17 步骤 1-20✅；第27步诊断+自修复✅；第30步性能四门槛✅（P1/P2/P4 实测 PASS，P3 删除）；第21-26步设计上不做（§16 E3）其中#35已由 doctor 覆盖；第28-29步仅设计；第32步 allow-hosts 未实现（§16 E2 附实测理由）；全量测试通过✅ 1842/1841/0；验收 38 条逐条有测试✅ 38/44 显式标注。 仍未完成（如实列）：allow-hosts（设计例外 E2）；#29-31/#33/#34/#36（设计例外 E3）；macOS/Linux 后端（仅设计）；WFP 枚举 INCONCLUSIVE；强验证 false 分支 INCONCLUSIVE；NEVER_DO 的实际防护是形式上的。 全量 1842/1841/0；十脚本全绿。",
+      "testsBefore": 1842,
+      "testsAfter": 1842,
+      "accept": "导出孤儿 0/72；全量 1842/1841/0；十脚本全绿；验收 38/44",
+      "acceptExit": 0,
+      "approach": "「模块存在但没生效」要专门审计；诚实标注比假装强制更安全"
     }
   ],
   "blocked": [],
@@ -2268,7 +2282,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "通读 §17 检查是否还有可实现的步骤（allow-hosts 有实测阻碍，账号族 E3 不做）",
+  "next": "目标要求均已达成或已如实标注为设计例外；做最终一致性核验",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
