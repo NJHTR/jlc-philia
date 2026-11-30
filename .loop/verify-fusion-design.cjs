@@ -79,7 +79,37 @@ if (fs.existsSync(STATE)) {
   const st = JSON.parse(fs.readFileSync(STATE, 'utf8'));
   const designed = new Set(st.capabilities?.designed ?? []);
   const onDisk = new Set(files.map((f) => f.replace(/\.md$/, '')));
-  const inStateNotDisk = [...designed].filter((d) => !onDisk.has(d));
+  /*
+   * 覆盖关系：某些能力项由另一份文档覆盖（同一能力的两种表述）。
+   * 被覆盖的 id 不要求自己的 .md，但必须在覆盖者文档里留下痕迹。
+   */
+  const coveredBy = st.capabilities?.coveredBy ?? {};
+  const uncovered = [];
+  for (const [id, info] of Object.entries(coveredBy)) {
+    if (!info || typeof info !== 'object') continue;
+    const owner = info.by;
+    if (!onDisk.has(owner)) {
+      uncovered.push(`${id} 声明由 ${owner} 覆盖，但 ${owner}.md 不存在`);
+      continue;
+    }
+    const ownerDoc = fs.readFileSync(path.join(DESIGN_DIR, owner + '.md'), 'utf8');
+    /* 覆盖者文档里必须提到被覆盖的 id（证明不是空口声明） */
+    if (!ownerDoc.includes(id)) {
+      uncovered.push(`${id} 声明由 ${owner} 覆盖，但 ${owner}.md 里找不到 "${id}"`);
+    }
+    if (!info.reason || String(info.reason).trim().length < 20) {
+      uncovered.push(`${id} 的覆盖理由过短（需说明为什么是同一能力）`);
+    }
+  }
+  if (uncovered.length > 0) {
+    console.log('\n⚠ 覆盖关系有问题:');
+    for (const u of uncovered) console.log('   · ' + u);
+    stateOk = false;
+  }
+
+  /* 被覆盖的 id 不算「state 有磁盘没有」 */
+  const covered = new Set(Object.keys(coveredBy));
+  const inStateNotDisk = [...designed].filter((d) => !onDisk.has(d) && !covered.has(d));
   const onDiskNotState = [...onDisk].filter((d) => !designed.has(d));
   if (inStateNotDisk.length > 0) {
     console.log(`\n⚠ state.json 说已设计但磁盘上没有: ${inStateNotDisk.join(', ')}`);
