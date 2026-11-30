@@ -53,6 +53,28 @@ export interface ApplyPatchArgs {
   patch: string;
 }
 
+/**
+ * ★ 验收 #16（§12.2）：单文件大小上限 8 MB。
+ *
+ * 〔为什么按**字节**而不是字符数〕
+ * `Buffer.byteLength(s, "utf8")` 才是磁盘占用。
+ * 一个中文字符是 3 字节 —— 用 `s.length` 会把 3 MB 的中文当成 1 MB 放行。
+ *
+ * 〔为什么是 8 MB〕§12.2 的默认值。
+ * 它足够装下正常源码文件，又能挡住"往仓库里塞二进制"。
+ */
+export const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * ★ 验收 #16：单次补丁总量上限 2 MB（§12.2）。
+ *
+ * 〔为什么补丁总量比单文件小〕
+ * 补丁是**模型生成的** —— 2 MB 的补丁意味着模型输出了 200 万字符，
+ * 那已经超出任何模型的单次输出上限。
+ * 所以这条更多是防"上下文被撑爆"而不是防磁盘。
+ */
+export const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+
 export interface ApplyPatchOutput {
   /** 变更的文件数与行数统计。 */
   files: Array<{
@@ -322,6 +344,47 @@ export function applyPatchTool(): ToolDefinition<ApplyPatchArgs, ApplyPatchOutpu
             renderDiff(file.hunks) +
             (applied.applied.length > 0 ? `\n(应用 ${applied.applied.length} 处)` : ''),
         });
+      }
+
+      /*
+       * ★ 验收 #16（§12.2）：写盘前的两道配额检查。
+       *
+       * 〔为什么在写盘之前〕
+       * 此时所有文件的新内容都算好了，但**一个字节都没写** ——
+       * 这是"知道总量但还没造成损害"的唯一时刻。
+       * 写盘之后再检查就只能回滚，而回滚会引入新的失败模式。
+       *
+       * 〔为什么抛 invalid 而不是 forbidden〕
+       * 这是**模型生成的内容太大**，不是策略拒绝。
+       * 归到 forbidden 会让它以为"这个路径不许写"，
+       * 而实际上它应该"生成更小的补丁"。
+       */
+      for (const item of planned) {
+        const bytes = Buffer.byteLength(item.content, "utf8");
+        if (bytes > MAX_FILE_BYTES) {
+          throw new ToolError(
+            "invalid",
+            `文件过大：${item.file.path} 是 ${bytes} 字节（上限 ${MAX_FILE_BYTES}）。` +
+              `请拆成多个较小的文件，或用 read_file 之外的方式写入。`,
+          );
+        }
+      }
+
+      {
+        /*
+         * 〔为什么总量只算 added 字节〕
+         * §12.2 写的是"所有 hunk 的 added 字节和"。
+         * removed 的字节不需要写盘（只是删掉已有内容）。
+         */
+        let patchBytes = 0;
+        for (const item of planned) patchBytes += Buffer.byteLength(item.diff, "utf8");
+        if (patchBytes > MAX_PATCH_BYTES) {
+          throw new ToolError(
+            "invalid",
+            `补丁总量过大：${patchBytes} 字节（上限 ${MAX_PATCH_BYTES}）。` +
+              `请分成多个较小的补丁。`,
+          );
+        }
       }
 
       /*

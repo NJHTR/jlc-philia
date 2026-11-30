@@ -102,6 +102,7 @@ export function parsePatch(text: string): ParsedPatch {
        * 表面上原子性成立，实际是**第一个文件压根没被改**。
        */
       if (current !== null) flush(hunk, current, lineNo);
+      flushAdd(current, addContent);
       const path = line.slice(UPDATE.length).trim();
       if (path === '') throw new Error(`${UPDATE} 后面必须有路径（第 ${lineNo} 行）`);
       current = { path, kind: 'update', hunks: [] };
@@ -121,6 +122,7 @@ export function parsePatch(text: string): ParsedPatch {
     if (line.startsWith(ADD)) {
       // 同样要先 flush：Add 段也可能出现在 Update 段之后
       if (current !== null) flush(hunk, current, lineNo);
+      flushAdd(current, addContent);
       const path = line.slice(ADD.length).trim();
       if (path === '') throw new Error(`${ADD} 后面必须有路径（第 ${lineNo} 行）`);
       current = { path, kind: 'add', hunks: [], content: '' };
@@ -187,18 +189,32 @@ export function parsePatch(text: string): ParsedPatch {
 
   if (hunk !== null && current !== null) flush(hunk, current, end + 1);
 
-  // 收尾：把 add 段收集到的行写回 content
-  if (addContent !== null && current !== null && current.kind === 'add') {
-    // 末尾空行来自补丁格式的填充，去掉一个
-    if (addContent.length > 0 && addContent[addContent.length - 1] === '') addContent.pop();
-    current.content = addContent.length === 0 ? '' : addContent.join('\n') + '\n';
-  }
+  // 收尾：把**最后一个** add 段的内容写回（其余段在遇到新段时已 flush）
+  flushAdd(current, addContent);
 
   if (files.length === 0) {
     throw new Error(`补丁里没有任何 ${UPDATE} 或 ${ADD} 段`);
   }
 
   return { files };
+}
+
+/**
+ * ★ 把已收集的 add 段内容写回文件的 `content`。
+ *
+ * 〔为什么需要这个函数〕
+ * `addContent` 是"正在收集"的临时数组，必须在一个段结束时**显式 flush**。
+ * 早先只在解析循环末尾 flush 一次 —— 于是多文件 add 里
+ * **除了最后一个，前面的内容全丢**。
+ *
+ * 〔为什么末尾空行要 pop 一个〕
+ * 补丁格式要求在 `*** End Patch` 前有一个换行，那会被当成内容的一部分。
+ * 去掉一个才能得到"用户真正想写的"内容。
+ */
+function flushAdd(file: PatchFile | null, collected: string[] | null): void {
+  if (file === null || collected === null || file.kind !== 'add') return;
+  if (collected.length > 0 && collected[collected.length - 1] === '') collected.pop();
+  file.content = collected.length === 0 ? '' : collected.join('\n') + '\n';
 }
 
 /** 校验并挂上一个 hunk：必须有实际改动，否则视为畸形。 */
