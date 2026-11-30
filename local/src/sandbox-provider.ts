@@ -246,6 +246,11 @@ export class WindowsRestrictedTokenProvider implements SandboxProvider {
         enforcement: 'partial',
         pidTreeCleanup: 'none',
         mode: policy.mode,
+        /*
+         * ★ 第 31 步：网络策略随命令传递（§6.2：策略随调用传递）。
+         * 〔但未提权时装不了 WFP（§8.2.1）—— 执行层会如实标注。〕
+         */
+        ...(policy.network !== undefined ? { network: policy.network } : {}),
       };
     }
 
@@ -286,6 +291,14 @@ export class WindowsRestrictedTokenProvider implements SandboxProvider {
       pidTreeCleanup: 'pid-tree',
       mode: policy.mode,
       ...(rustPolicy.temp_dir !== undefined ? { tempDir: rustPolicy.temp_dir } : {}),
+      /*
+       * ★ 第 31 步：网络策略。
+       *
+       * 〔诚实标注〕沙箱 exe 里**没有** WFP 代码 ——
+       * 所以这个字段只用于**告知执行层"策略存在但未被强制"**，
+       * 不是"已经强制了"。
+       */
+      ...(policy.network !== undefined ? { network: policy.network } : {}),
     };
   }
 }

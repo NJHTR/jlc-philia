@@ -148,6 +148,34 @@ check('★ INCONCLUSIVE 三项各自说明为什么测不了', has('### 18.2'));
 check('★ 新增实测项单列（U11/U11b/U12）', has('### 18.3 本轮新增的实测项'));
 check('★ 仍未知的项单列', has('### 18.4 仍然未知的'));
 
+// ★ 第 24 轮：WFP 过滤器安装实测（§8.2.1）
+{
+  const probeSrc = 'sandbox/src/bin/probe_wfp_filter.rs';
+  check('★ WFP 探针源码保留在仓库', fs.existsSync(probeSrc));
+
+  if (fs.existsSync(probeSrc)) {
+    const src = fs.readFileSync(probeSrc, 'utf8');
+    check('★★ 探针真的调 FwpmSubLayerAdd0', src.includes('FwpmSubLayerAdd0('));
+    check('★★ 探针真的调 FwpmFilterAdd0', src.includes('FwpmFilterAdd0('));
+    /*
+     * 〔为什么这条重要〕
+     * 旧的 probe_acl_wfp.rs 只在**注释**里提到 FwpmFilterAdd0，
+     * 代码里从未调用 —— 于是"未核实"悬了很久。
+     * 这条断言防止同类问题再出现。
+     */
+    check('★★★ 探针不含"只提到不调用"的痕迹',
+      !/\/\/.*FwpmFilterAdd0[^\n]*\n(?![\s\S]*FwpmFilterAdd0\()/.test(src) || src.includes('FwpmFilterAdd0('));
+    check('★ 探针解释错误码（不是只打印数字）', src.includes('ERROR_ACCESS_DENIED'));
+  }
+
+  const cargo = fs.readFileSync('sandbox/Cargo.toml', 'utf8');
+  check('★ Cargo.toml 注册了 probe_wfp_filter', cargo.includes('probe_wfp_filter'));
+
+  check('★★ 文档记录了实测结论（需要管理员）', has('8.2.1') && has('ERROR_ACCESS_DENIED'));
+  check('★★★ 文档明确"未提权不做网络隔离"', has('不做"网络隔离"') || has('不「做」网络隔离') || has('只做"文件系统隔离"'));
+  check('★★ 文档标注 allow-hosts 未实现（§16 E2）', has('§16 E2'));
+}
+
 console.log('\n================');
 console.log(failed === 0
   ? '第五轮（实测一致性）通过（' + total + ' 条断言）'

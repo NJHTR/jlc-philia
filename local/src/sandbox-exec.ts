@@ -48,8 +48,12 @@ import {
   type Classification,
   type ExecClass,
 } from './exit-classify.js';
+import {
+  checkNetwork,
+  unenforcedNetworkHint,
+} from './network-policy.js';
 
-import type { ConfinedCommand } from './sandbox-seam.js';
+import { DEFAULT_NETWORK, type ConfinedCommand } from './sandbox-seam.js';
 
 // ── 上限 ────────────────────────────────────────────
 
@@ -129,6 +133,15 @@ export interface ExecOptions {
    * 需要某个变量时用 `set` 显式给 —— 那是**有意为之**，不是"顺手继承"。
    */
   envPolicy?: EnvPolicy;
+  /**
+   * ★ 第 31 步：当前进程是否已提权。
+   *
+   * 〔为什么需要〕WFP 过滤器安装实测需要管理员（§8.2.1）。
+   * 提权与未提权的网络强制能力不同。
+   *
+   * 〔不给时按 false〕—— 未提权是默认状态。
+   */
+  elevated?: boolean;
 }
 
 // ── 截断 ────────────────────────────────────────────
@@ -308,7 +321,20 @@ export function execConfined(
        * 它决定 hint，而 hint 与 class 必须同源 —— 分开算会漂移。
        */
       const cls = classify({ exitCode, stderr: err.text, timedOut, aborted });
-      const hint = recoveryHint(cls.class, cmd.mode);
+      const hintBase = recoveryHint(cls.class, cmd.mode);
+
+      /*
+       * ★ 第 31 步：网络策略是否被强制。
+       *
+       * 〔为什么必须告诉模型〕
+       * 若它以为网络被隔离，它会把"连接失败"归因于沙箱 ——
+       * 而实际可能是别的错。反过来也危险：它可能以为自己不能联网，
+       * 而实际上能。
+       */
+      const netPolicy = cmd.network ?? DEFAULT_NETWORK;
+      const netVerdict = checkNetwork(netPolicy, cmd.backend, opts.elevated === true);
+      const netHint = unenforcedNetworkHint(netVerdict);
+      const hint = [hintBase, netHint].filter((s) => s !== '').join('\n');
 
       resolve({
         exitCode,

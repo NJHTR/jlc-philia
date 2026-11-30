@@ -187,11 +187,32 @@ test('★★ sandbox-failed 的 hint 说明"命令没有运行"', { timeout: TES
   assert.match(r.hint, /命令没有运行/);
 });
 
-test('★★ succeeded / command-failed 没有 hint', { timeout: TEST_TIMEOUT }, async () => {
+test('★★★ succeeded / command-failed 没有"恢复"提示（但可能有网络提示）', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * 〔这条断言为什么改了〕
+   * 第 31 步之后，hint 还承载**网络未强制**这个事实。
+   * 即使命令成功，模型也必须知道"这次成功是在没有网络隔离下发生的"。
+   *
+   * 〔所以断言的是"没有恢复提示"而不是"hint 为空"〕
+   * 恢复提示（"可以升权重试" / "命令没有运行"）只属于失败情形。
+   */
   const a = await run([nodeExe, '-e', 'process.exit(0)']);
-  assert.equal(a.hint, '');
+  assert.ok(!/升权重试/.test(a.hint), '成功的命令不该有"升权重试"提示');
+  assert.ok(!/命令没有运行/.test(a.hint), '成功的命令不该有"命令没有运行"提示');
+
   const b = await run([nodeExe, '-e', 'process.exit(3)']);
-  assert.equal(b.hint, '');
+  assert.ok(!/升权重试/.test(b.hint), '命令失败不该有"升权重试"提示');
+});
+
+test('★★★ 网络未强制时 hint 里带上这条事实', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * 〔为什么这条重要〕
+   * 模型的判断依赖"网络是否被隔离"。
+   * 若它以为被隔离，会把"连接失败"归因于沙箱 —— 而实际可能是别的错。
+   */
+  const r = await run([nodeExe, '-e', 'process.exit(0)']);
+  assert.match(r.hint, /未被强制/, 'hint 应说明网络未被强制');
+  assert.match(r.hint, /不要假设网络被隔离/);
 });
 
 test('★★ hint 里带上了模式名', { timeout: TEST_TIMEOUT }, async () => {

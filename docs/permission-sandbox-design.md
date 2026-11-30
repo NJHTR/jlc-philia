@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.25
+# 工作区 · 权限 · 沙箱：完整设计 v1.26
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.25**（终态设计 + 二十三轮实测） |
+| 版本 | **v1.26**（终态设计 + 二十四轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -48,6 +48,7 @@
 | **v1.23** | **requireApproval 从未被读取；修正语义（只在无 preExecute 时生效）** | 第二十一轮（见 §41） |
 | **v1.24** | **五维判定接进生产闸门（checkAction 调用者曾为 0）；产品里 run_command 默认被全拒** | 第二十二轮（见 §42） |
 | **v1.25** | **工作区级命令白名单落地；run_command 在产品里可用（需显式配规则）** | 第二十三轮（见 §43） |
+| **v1.26** | **★ WFP 过滤器安装实测需要管理员 → 未提权路径不做网络隔离（设计修正）** | 第二十四轮（见 §8.2.1 / §44） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -1802,7 +1803,59 @@ FwpmFilterAdd0(...)   BLOCK 条件 = 沙箱 SID，动作 = FWP_ACTION_BLOCK
 |---|---|
 | DNS 解析位置 | 按域名允许必须先解析；在哪解析？ |
 | IP 漂移 | CDN 域名多 IP 且会变，静态白名单会失效 |
-| WFP 提权 | `install_wfp_filters_for_account` 的命名暗示需要管理员，**未核实** |
+| WFP 提权 | ★ **已核实：需要管理员**（见下方 §8.2.1） |
+
+#### 8.2.1 ★★ 实测：WFP 过滤器安装**确实需要管理员**
+
+> 探针：`sandbox/src/bin/probe_wfp_filter.rs`
+> 可重复运行：`cargo run --release --bin probe_wfp_filter`
+
+**实测（未提权，Windows 11）：**
+
+```text
+[1] 提权状态：未提权（普通用户）
+[2] FwpmEngineOpen0        → 0    (ERROR_SUCCESS)      engine 能打开
+[3] FwpmSubLayerAdd0       → 5    (ERROR_ACCESS_DENIED) ★
+[4] FwpmFilterAdd0         → 5    (ERROR_ACCESS_DENIED) ★
+```
+
+**结论：**
+
+| 操作 | 未提权能否 | 含义 |
+|---|---|---|
+| `FwpmEngineOpen0` | **能** | 只读访问可以 |
+| `FwpmSubLayerAdd0` | **不能** | 建 sublayer 被拒 |
+| `FwpmFilterAdd0` | **不能** | 装过滤器被拒 |
+
+**这推翻了什么：**
+
+v1.3 的设计假设是"WFP 可以在沙箱进程里装规则，用 persistent 模式保证退出后仍生效"。
+**实测证明这条路径在未提权模式下走不通。**
+
+**因此：**
+
+1. **未提权路径下网络策略无法用 WFP 强制。**
+   `{ kind: 'deny' }` 在网络层**不可强制** —— 必须如实标注。
+2. **要么提权**（走 elevated account 路径），**要么承认限制**。
+3. 中间路线（如 Windows 防火墙 `netsh advfirewall`）同样需要管理员 ——
+   **没有免管理的网络隔离手段。**
+
+**〔诚实的设计结论〕**
+
+> **本设计在未提权模式下只做"文件系统隔离"，不做"网络隔离"。**
+> 网络策略的表达存在（`NetworkPolicy` 类型），但**执行能力缺失**，
+> 且在 `enforcement` 上如实标为 `partial`。
+
+**〔缓解手段（未实现，记入 §16 E2 的扩展）〕**
+
+| 手段 | 效果 | 代价 |
+|---|---|---|
+| 环境变量 `HTTP_PROXY` 指向黑洞 | 只能挡住遵守约定的程序 | 低 |
+| 提权账户路径（§8.4） | 真能装 WFP 规则 | 需管理员装服务 |
+| 私有桌面 + 受限令牌 | **不影响网络** | —— |
+
+**前一条（`HTTP_PROXY` 黑洞）是"礼貌性"的，不是强制** ——
+任何程序都可以忽略它。**不能说它等于网络隔离。**
 
 **→ v1.3 只实现 `deny` 与 `allow-all`。`allow-hosts` 列入 §16 例外 E2。**
 
@@ -5673,3 +5726,204 @@ workspace-command-rules 测试   13/13
 | 隐藏账户 + 生命周期 | **未做** |
 | 诊断 + 自修复（§9.4） | **未做** |
 | 性能四门槛实测（§15.4） | **部分**（P1/P2 测过，P3 已删，P4 未单测） |
+---
+
+## 44. 第二十四轮：WFP 实测需要管理员 —— 未提权路径**不做网络隔离**（设计修正）
+
+> 探针：`sandbox/src/bin/probe_wfp_filter.rs`
+> 产出：`local/src/network-policy.ts`（约 220 行）+ 18 条测试 + 破坏验证 8 条
+
+### 44.1 ★★★ 补上了 §18 最后一项不确定
+
+**设计 §8.2 原文：**
+
+> WFP 提权 —— `install_wfp_filters_for_account` 的命名暗示需要管理员，**未核实**
+
+**而 U7（第 ~90 轮）只测了 `FwpmEngineOpen0`（成功）与"写防火墙规则"（Access denied），
+`FwpmFilterAdd0` 本身从未被测。**
+
+**本轮的实测（未提权，Windows 11）：**
+
+```text
+[1] 提权状态：未提权（普通用户）
+[2] FwpmEngineOpen0        → 0    (ERROR_SUCCESS)       engine 能打开
+[3] FwpmSubLayerAdd0       → 5    (ERROR_ACCESS_DENIED) ★
+[4] FwpmFilterAdd0         → 5    (ERROR_ACCESS_DENIED) ★
+```
+
+**结论：WFP 过滤器安装确实需要管理员。推测被实测证实。**
+
+### 44.2 ★ 探针本身的一个问题（值得记）
+
+`probe_acl_wfp.rs` 的注释里提到 `FwpmFilterAdd0`，但**代码里从未调用它** ——
+所以那条"未核实"一直悬着。
+
+**这不是探针写错了，是"注释承诺了代码没做的事"。**
+新探针 `probe_wfp_filter.rs` 真的调了。
+
+### 44.3 这推翻了什么
+
+**v1.3 的假设：** WFP 可以在沙箱进程里装规则，用 persistent 模式保证退出后仍生效。
+
+**实测证明这条路径在未提权下走不通。**
+
+**而且 Windows 上没有任何免管理的替代：**
+
+| 手段 | 是否免管理 |
+|---|---|
+| WFP (`FwpmFilterAdd0`) | **否**（实测 ACCESS_DENIED） |
+| `netsh advfirewall` | 否 |
+| 受限令牌 | **不影响网络** |
+| 私有桌面 | **不影响网络** |
+
+### 44.4 ★★ 诚实的设计结论
+
+> **本设计在未提权模式下只做「文件系统隔离」，不做「网络隔离」。**
+
+网络策略的表达存在（`NetworkPolicy` 类型），但**执行能力缺失**，
+`enforcement` 如实标为 `partial`。
+
+### 44.5 ★★ fail-closed 的两种错误选择
+
+```text
+① "拒绝运行联网命令"  —— 但我们无法判断一条命令是否会联网
+② "拒绝运行任何命令"  —— 太粗暴
+```
+
+**两者都不对。**
+
+**② 尤其错**：§6.1 的默认模式是 `read-only`，而只读命令仍可能联网
+（`git fetch`、`npm install` 都要）。若"不能强制网络 → 拒绝一切"，
+**沙箱就完全不能用了**。
+
+**正确做法是 ③：如实标注 `unenforced`，让上层决定怎么呈现。**
+
+**但也不能静默放行** —— 那等于把"没做到"说成"做到了"。
+
+### 44.6 实现：三种判定结果
+
+```ts
+checkNetwork(policy, backend, elevated)
+  → { kind: 'not-needed' }        // allow-all，不需要强制
+  | { kind: 'enforced' }          // 真的强制了
+  | { kind: 'unenforced', ... }   // ★ 有策略但没强制
+```
+
+**`unenforced` 不是错误，是一个事实。**
+
+### 44.7 ★★ 强制能力的三值而不是布尔
+
+```ts
+type NetworkEnforcement = 'yes' | 'no' | 'unknown';
+```
+
+**为什么 `unknown` 与 `no` 不同：**
+
+| 值 | 含义 |
+|---|---|
+| `'no'` | 实测过，确实不能（WFP 未提权） |
+| `'unknown'` | **没测过**（提权路径、macOS/Linux 后端） |
+
+**把"没测"说成"不能"和说成"能"一样有害。**
+
+**所以：**
+- Windows 未提权 → `'no'`（实测）
+- Windows 提权 → `'unknown'`（**推断，不是实测**）
+- macOS/Linux → `'unknown'`（只有设计）
+
+**破坏 ②（提权也说 `'yes'`）抓到 5 条** —— 这条边界被充分覆盖。
+
+### 44.8 ★★★ 提示文本必须进 hint
+
+```text
+[sandbox: 网络策略 deny **未被强制**]
+[sandbox: 当前后端在未提权模式下无法安装 WFP 过滤器（实测 ERROR_ACCESS_DENIED）]
+[sandbox: 命令仍可自由联网 —— 不要假设网络被隔离]
+```
+
+**为什么必须告诉模型**：
+若它以为网络被隔离，会把「连接失败」归因于沙箱 —— 而实际可能是别的错。
+**反过来也危险**：它可能以为自己不能联网，而实际上能。
+
+### 44.9 ★ 礼貌性缓解：代理黑洞
+
+```ts
+withProxyBlackhole(env)  // HTTP_PROXY=http://127.0.0.1:1, NO_PROXY=''
+```
+
+**〔这是"礼貌性"的，不是强制的〕**
+任何程序都可以忽略 `HTTP_PROXY`。**不能说它等于网络隔离。**
+
+**为什么仍然实现**：零成本挡住「遵守约定」的程序（curl / npm / pip 大部分场景）。
+
+**两个细节：**
+
+| 细节 | 为什么 |
+|---|---|
+| 用 `127.0.0.1:1` 而不是不存在的主机名 | 端口 1 无人监听 → **立刻失败**；不存在主机名要走 DNS，会拖慢每条命令 |
+| **`NO_PROXY` 显式清空** | 若继承宿主的 `NO_PROXY`，那些域会**绕过黑洞** |
+
+**破坏 ⑥（不清空 NO_PROXY）、⑧（用不存在主机名）各抓到 1–2 条。**
+
+### 44.10 破坏验证：8 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 未提权也说 `'yes'`（编造强制能力） | **5 条** |
+| ② | 提权也说 `'yes'`（推断当实测） | **5 条** |
+| ③ | 未实现后端编成 `'yes'` | 2 条 |
+| ④ | `allow-hosts` 的报告说谎 | 1 条 |
+| ⑤ | `unknown` 被当成 enforced | 1 条 |
+| ⑥ | `NO_PROXY` 不清空 | 1 条 |
+| ⑦ | 提示不写「不要假设网络被隔离」 | 1 条 |
+| ⑧ | 黑洞用不存在的主机名 | 2 条 |
+
+### 44.11 ★ 破坏 ④ 写三版才成功（又是 TS 收窄）
+
+| 版本 | 问题 |
+|---|---|
+| 1 | `if (allow-all \|\| allow-hosts)` → TS 把余下类型收窄 → TS2367 |
+| 2 | 加 `if (allow-hosts) return enforced` → **同样收窄** → TS2367 |
+| 3 | **不动控制流，只把 reason 换成"已强制"** → 报告说谎，测试挂 ✅ |
+
+> **破坏「返回值的分类」时，改报告文本比改控制流更容易绕过类型检查。**
+
+### 44.12 ★ 一条既有测试的前提被改变
+
+```ts
+test('★★ succeeded / command-failed 没有 hint')
+  → assert.equal(a.hint, '')
+```
+
+**现在 hint 还承载「网络未强制」这个事实** —— 即使命令成功。
+
+**这是正确的行为变化**：模型必须知道「这次成功是在没有网络隔离下发生的」。
+
+**改法**：断言「没有**恢复**提示」（`升权重试` / `命令没有运行`），
+并新增一条断言「有网络提示」。
+
+### 44.13 验证
+
+```text
+network-policy 测试   18/18
+全量测试              1,619 tests / 1,618 pass / 0 fail
+破坏验证              8/8 抓到且还原干净
+六脚本                全绿
+```
+
+### 44.14 ★★ §18 的 13 项不确定 —— 现在全部有结论
+
+| # | 项 | 结论 |
+|---|---|---|
+| U1 | confine seam 形态 | **PASS** |
+| U2 | 硬链接逃逸 | **PASS**（跨边界被拒） |
+| U3/U4 | Job Object | **FAIL**（嵌套下失效） |
+| U5 | ACL 成本 | **0.137 ms**（730× 低于估计） |
+| U6 | 性能 P1/P2 | **PASS**（46 ms） |
+| U7 | WFP 提权 | **★ 本轮补完：需要管理员** |
+| U8/U9 | 多工作区 / UI 风险 | **INCONCLUSIVE** |
+| U10 | capability SID | **必需** |
+| U11 | 命名管道 | listen OK / connect EPERM |
+| U12 | `\\.\nul` | **可写**（设备不受 ACL 约束） |
+
+**第一段的"13 项全部有结论"这一条，现在真正达成了。**

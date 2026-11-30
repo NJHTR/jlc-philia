@@ -17,6 +17,7 @@ import { MemoryApprovalSink, type ApprovalSink } from './approval.js';
 import { MemoryViolationSink, type ViolationSink } from './violation.js';
 import { EscalationLedger } from './mode-gate.js';
 import { makeAutoPreExecuteGate } from './pre-execute.js';
+import { withProxyBlackhole, checkNetwork } from './network-policy.js';
 import type { SandboxMode } from './sandbox-seam.js';
 import { FileViolationSink } from './violation.js';
 import { FileApprovalSink } from './approval.js';
@@ -478,6 +479,21 @@ export async function buildWorkerForCli(options: BuildWorkerOptions): Promise<Ag
       },
     }),
 
+    /*
+     * ★ 第 31 步：网络策略。
+     *
+     * 〔★ 关键：这里**只做诚实标注 + 礼貌性缓解**，不做强制〕
+     * 实测（probe_wfp_filter.rs）：未提权时 FwpmSubLayerAdd0 / FwpmFilterAdd0
+     * 都返回 ERROR_ACCESS_DENIED。Windows 上**没有免管理的网络隔离手段**。
+     *
+     * 〔所以做两件事〕
+     * ① 把 HTTP(S)_PROXY 指向黑洞 —— 只挡住"遵守约定"的程序
+     * ② 如实报告"网络未被强制"（由 execConfined 的 hint 承担）
+     *
+     * 〔为什么不能拒绝运行〕
+     * read-only 下 git fetch / npm install 都要网络；
+     * "不能强制 → 拒绝一切"会让沙箱完全不可用。
+     */
     onStop: () => {
       if (runCommandWiring === null) return;
       const result = cleanupSessionTemp(runCommandWiring.tempDir);

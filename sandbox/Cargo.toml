@@ -20,6 +20,10 @@ path = "src/bin/probe_job.rs"
 name = "probe_acl_wfp"
 path = "src/bin/probe_acl_wfp.rs"
 
+[[bin]]
+name = "probe_wfp_filter"
+path = "src/bin/probe_wfp_filter.rs"
+
 [dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
