@@ -1,8 +1,8 @@
-# 工作区 · 权限 · 沙箱：完整设计 v1.39
+# 工作区 · 权限 · 沙箱：完整设计 v1.40
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.39**（终态设计 + 三十七轮实测） |
+| 版本 | **v1.40**（终态设计 + 三十八轮实测） |
 | 日期 | 2026-11-29 |
 | 状态 | 完整设计。**不砍能力，不分阶段裁剪。** |
 | 配套 | [`agent-collaboration-design.md §6/§7`](./agent-collaboration-design.md) · [`agent-page-paradigm.md §2.2`](./agent-page-paradigm.md) · [`sandbox-feasibility.md`](./sandbox-feasibility.md) · [`sandbox-language-choice.md`](./sandbox-language-choice.md) · [`sandbox-s1-measurements.md`](./sandbox-s1-measurements.md) · [`audit-response.md`](./audit-response.md) |
@@ -62,6 +62,7 @@
 | **v1.37** | **★ 修 rename 重试预算（时间预算+抖动）；实测 Windows 并发 rename 成功率恒 ~75%，800 是上限** | 第三十五轮（见 §12.1.1 / §54） |
 | **v1.38** | **★ JOB_MEMORY 与 CPU 时间限额实测有效（两项 unknown → enforced）；又修一条漏网 flaky** | 第三十六轮（见 §54） |
 | **v1.39** | **★ 四项配额全部装进沙箱（配置→强制链路完整）；CPU 单位换算坑；断言的诊断力** | 第三十七轮（见 §55） |
+| **v1.40** | **★ 诊断与自修复（§9.4）：三条坑进代码；NEVER_DO 目前是形式防护（如实记）；实际改 ACL 未做** | 第三十八轮（见 §56） |
 
 ### 0.1 ★ v1.3 修正的三处**真实安全缺陷**
 
@@ -7790,3 +7791,165 @@ quota-four-e2e 测试   8/8
 | 诊断 + 自修复（§9.4） | 未做 |
 | P4 性能门禁 | 未做 |
 | 提权账户路径 | 未做 |
+---
+
+## 56. 第三十八轮：诊断与自修复（§9.4）—— 三条坑写进代码
+
+> 产出：`local/src/sandbox-diagnose.ts`（约 330 行）+ 21 条测试 + 破坏验证 5 条
+
+### 56.1 设计 §9.4 的核心
+
+```text
+jlc sandbox diagnose --path <失败路径> --allow-root <工作区根> --out <输出目录>
+```
+
+**一条命令诊断 + 修复；无模式开关；同一次运行内修复。**
+
+### 56.2 ★★★ 三条坑 —— 每条都变成了可检查的代码
+
+**① deny ACE 的存在本身不能确立因果**
+
+设计原文：
+
+> DSH 的 `S-1-4-*` 授权与 Everyone 的 `DeleteSubdirectoriesAndFiles` deny
+> 是**预期的，不是冲突**。
+
+**代码里怎么落实**：`Finding.deny-ace-present` 的 `actionable` **恒为 `false`**
+—— 即使 `isExpected: false` 也不修。
+
+**〔为什么连"看起来不是预期的"也不修〕**
+「绝不」清单里有 `delete-deny-ace`。删除 deny 必须**人工确认**，
+不是诊断工具该自动做的事。
+
+**② 必须非受限运行 —— 本模块只判定，不执行**
+
+受限令牌写不了 DACL，它会把自己的限制报成"缺失权限"。
+
+**本模块只做**：规划 + 验证 + 拒绝。**实际改 ACL 由沙箱 exe / helper 承担。**
+
+**③ 信任 `verification`，不信 `completed`**
+
+```ts
+export interface RepairVerification {
+  completed: boolean;   // ★ 不可信
+  verified: boolean;    // ★ 只有这个能作为成功依据
+}
+
+export function repairSucceeded(v: RepairVerification): boolean {
+  return v.verified;    // completed 完全不参与
+}
+```
+
+**〔为什么这条最关键〕**
+`SetNamedSecurityInfoW` 返回成功**不代表**权限真的变了。
+若判成成功，调用方会继续用一个实际没权限的目录，
+**然后在别处神秘失败** —— 那时没人会想到是这里。
+
+### 56.3 ★★ `--allow-root` 边界：按分隔符而不是前缀
+
+```ts
+if (t === root) return true;
+return t.startsWith(root + sep);
+```
+
+**〔为什么加 `+ sep`〕**
+朴素的 `startsWith` 会把 `C:\ws2` 判成在 `C:\ws` 内 —— **那是越界**。
+
+**破坏 ④（去掉 `+ sep`）抓到 2 条。**
+
+### 56.4 ★ 只移除 `S-1-15-2-*` 的 ACE
+
+**`S-1-15-2-*` 是 AppContainer 包 SID 前缀。**
+
+**其它 SID 可能是有意的授权 —— 不盲删。**
+命中非包 SID 时**拒绝并在报告里说明**。
+
+**破坏 ⑤（什么 SID 都删）抓到 1 条。**
+
+### 56.5 ★★★ `NEVER_DO` 目前是**形式上的防护**（如实记）
+
+```ts
+export const NEVER_DO = [
+  'edit-acl-textually',
+  'change-owner',
+  'delete-deny-ace',
+  'replace-children-permissions',
+] as const;
+```
+
+**〔破坏验证发现的事实〕**
+破坏「不过滤 `NEVER_DO`」**抓不到** —— 原因不是测试不够，而是**结构性的**：
+
+| 事实 | 后果 |
+|---|---|
+| `RepairAction` 只有两种合法形态 | —— |
+| `violatesNeverDo` 是 switch，两个分支**都返回 null** | **它永远返回 null** |
+| 所以过滤这一步从不改变结果 | **不可观测** |
+
+> **`NEVER_DO` 目前是一份文档性常量：没有任何代码路径会踩它。**
+> **过滤代码是防御性的 —— 防止将来有人加了新动作类型。**
+
+**按诚实原则删掉这条破坏，并把这条事实写进文档**（而不是假装它有防护作用）。
+
+### 56.6 ★★ 破坏 ⑥ 抓不到 —— 这次是**测试用例没造对**
+
+**破坏**：删掉「非目录 → return」。
+
+**为什么原测试抓不到**：测试只传 `{ path: file, allowRoot: ws }` ——
+**没有 ACL 观察**，所以删掉 return 后循环一次都不跑，行为恰好相同。
+
+**修法**：让测试**故意传一个可修的 `missingWriteDac`**：
+
+| | 正确行为 | 破坏后 |
+|---|---|---|
+| `nextAction` | `stop` | `verify-original` |
+| `repairs.length` | 0 | 1 |
+
+→ **形成可观测差异。抓到 1 条。**
+
+> **破坏抓不到时，先分辨是「代码不可观测」还是「用例没造对」。**
+> **这次是后者 —— 补测试，不是删破坏。**
+
+### 56.7 破坏验证：5 条全抓到
+
+| # | 破坏 | 抓到 |
+|---|---|---|
+| ① | 看到 deny ACE 就修（拆掉安全边界） | **2 条** |
+| ② | 信任 `completed` 而非 `verified` | **2 条** |
+| ④ | 朴素 `startsWith` 判 allow-root | **2 条** |
+| ⑤ | 不检查包 SID 前缀 | 1 条 |
+| ⑥ | 非目录也继续诊断 | 1 条 |
+
+**③ 删掉（结构性不可观测，附理由）。**
+
+### 56.8 ★ 本轮的边界（没做实际修复）
+
+**本模块只做「规划 + 验证 + 拒绝」，不做实际改 ACL。**
+
+**〔为什么〕** 改 ACL 需要 Win32（`SetNamedSecurityInfoW`），
+而 `local/` 是跨平台 TS。
+
+**〔那 §9.4 的"一条命令诊断+修复"算实现了吗〕**
+**部分。** 判定与规划实现了；**执行还没接**。
+如实记在这里。
+
+### 56.9 验证
+
+```text
+sandbox-diagnose 测试   21/21
+全量测试                1,755 tests / 1,754 pass / 0 fail
+破坏验证                5/5 抓到且还原干净
+九脚本                  全绿
+```
+
+### 56.10 仍未完成
+
+| 缺口 | 状态 |
+|---|---|
+| 诊断的**判定与规划** | **✅ 本轮** |
+| **实际改 ACL**（Rust 侧 `SetNamedSecurityInfoW`） | **未做** |
+| `jlc sandbox doctor`（账号/组/规则检查） | 未做 |
+| `NEVER_DO` 的实际防护作用 | **形式上的**（如实记） |
+| #29–36（安装/账号） | 设计上不做（E3） |
+| macOS / Linux 后端 | 仅设计 |
+| P4 性能门禁 | 未做 |

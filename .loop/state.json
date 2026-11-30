@@ -1,6 +1,6 @@
 {
   "goal": "项目完成：全部 P/R/M/A/S 阶段（最小可用 G1–G4 已达成，那是里程碑不是终点）",
-  "iteration": 152,
+  "iteration": 153,
   "currentTask": null,
   "completed": [
     "patch",
@@ -144,7 +144,8 @@
     "fix-list-hardlink",
     "fix-flaky-rename",
     "measure-job-memory-cpu",
-    "quota-four-enforce"
+    "quota-four-enforce",
+    "impl-step45-diagnose"
   ],
   "history": [
     {
@@ -2135,6 +2136,19 @@
       "accept": "新增 8 条测试全过；全量 1734/1733/0 且连续 3 次稳定；破坏验证 5/5 抓到且还原干净；九脚本全绿；五项配额配置→强制链路完整",
       "acceptExit": 0,
       "approach": "断言要指向原因不只是发现问题；\"不改\"与\"改\"都可能是对的，关键是有没有新证据"
+    },
+    {
+      "n": 153,
+      "task": "impl-step45-diagnose",
+      "title": "诊断与自修复（§9.4）：三条坑进代码；NEVER_DO 目前是形式防护；实际改 ACL 未做",
+      "outcome": "PASS",
+      "strategy": "IMPL",
+      "note": "产出 local/src/sandbox-diagnose.ts 约330行 + 21 条测试 + 破坏验证 5 条；docs 升 v1.40 新增 §56。 ★★★三条坑每条都变成可检查的代码：①deny ACE的存在本身不能确立因果——Finding.deny-ace-present 的 actionable 恒为 false，即使 isExpected:false 也不修（因为\"绝不\"清单里有 delete-deny-ace，删除deny必须人工确认）②必须非受限运行——本模块只判定不执行，受限令牌写不了DACL会把自身限制报成缺失权限 ③信任 verification 不信 completed——repairSucceeded 只看 v.verified，completed 完全不参与，因为 SetNamedSecurityInfoW 返回成功不代表权限真的变了，若判成成功调用方会继续用一个实际没权限的目录然后在别处神秘失败。 ★★--allow-root 边界按分隔符而不是前缀：`if (t === root) return true; return t.startsWith(root + sep);`。为什么加 sep——朴素 startsWith 会把 C:\\ws2 判成在 C:\\ws 内那是越界。破坏④去掉+sep抓到2条。 ★只移除 S-1-15-2-* 的 ACE：那是 AppContainer 包 SID 前缀。其它 SID 可能是有意授权不盲删，命中非包 SID 时拒绝并在报告说明。破坏⑤抓到1条。 ★★★NEVER_DO 目前是形式上的防护（如实记）：破坏\"不过滤NEVER_DO\"抓不到，原因不是测试不够而是结构性的——RepairAction 只有两种合法形态(grant/remove-foreign)，violatesNeverDo 是 switch 两个分支都返回 null，所以它永远返回 null，过滤这一步从不改变结果。NEVER_DO 目前是一份文档性常量，没有任何代码路径会踩它，过滤代码是防御性的防止将来有人加新动作类型。按诚实原则删掉这条破坏并把事实写进文档而不是假装它有防护作用。 ★★破坏⑥抓不到——这次是测试用例没造对：破坏\"非目录→return\"，原测试只传 {path:file, allowRoot:ws} 没有ACL观察，删掉return后循环一次都不跑行为恰好相同。修法：让测试故意传一个可修的 missingWriteDac，那样正确行为是stop/repairs=0，破坏后是verify-original/repairs=1，形成可观测差异。教训：破坏抓不到时先分辨是\"代码不可观测\"还是\"用例没造对\"，这次是后者——补测试不是删破坏。 破坏验证 5/5：①看到deny ACE就修抓2条 ②信任completed而非verified抓2条 ④朴素startsWith判allow-root抓2条 ⑤不检查包SID前缀抓1条 ⑥非目录也继续诊断抓1条。③删掉（结构性不可观测附理由）。 ★本轮的边界（没做实际修复）：本模块只做\"规划+验证+拒绝\"，不做实际改ACL。为什么——改ACL需要Win32(SetNamedSecurityInfoW)而 local/ 是跨平台TS。那§9.4的\"一条命令诊断+修复\"算实现了吗——**部分**：判定与规划实现了，执行还没接，如实记。 全量 1755/1754/0；破坏验证 5/5 抓到且还原干净；九脚本全绿。",
+      "testsBefore": 1734,
+      "testsAfter": 1755,
+      "accept": "新增 21 条测试全过；全量 1755/1754/0；破坏验证 5/5 抓到且还原干净；九脚本全绿；三条坑在代码里可检查",
+      "acceptExit": 0,
+      "approach": "设计里最强调的坑要变成可检查的代码；形式防护要如实标注而非假装有效"
     }
   ],
   "blocked": [],
@@ -2142,7 +2156,7 @@
     "fail": 0,
     "noTestGrowth": 0
   },
-  "next": "推进 §9.4 诊断 + 自修复（sandbox doctor），或 P4 性能门禁",
+  "next": "在 Rust 侧实现实际改 ACL（按 RepairAction 调 SetNamedSecurityInfoW + 重新读取验证）",
   "note": "上一轮把完成条件误设成 G1–G4，导致 loop 停在最小可用。已把目标改回完整范围（17 项任务）。",
   "escalation": {
     "S1": 2,
@@ -2796,6 +2810,18 @@
       "evidence": "写 8MB+1 字节报的是\"补丁总量过大\"而非\"文件过大\"；破坏①抓不到。",
       "decision": "保留两个数字，如实标注死代码，并写成断言固化这个矛盾。",
       "next": "若将来有非 apply_patch 的写入路径，单文件上限才有意义。"
+    },
+    {
+      "what": "诊断模块只做判定与规划，实际改 ACL（SetNamedSecurityInfoW）未实现",
+      "evidence": "sandbox-diagnose.ts 不 import 任何 Win32；RepairAction 只被规划不被执行。",
+      "decision": "local/ 是跨平台 TS；如实标注\"部分实现\"。",
+      "next": "在 sandbox/src/main.rs 里按 RepairAction 调 GetNamedSecurityInfoW + SetNamedSecurityInfoW。"
+    },
+    {
+      "what": "NEVER_DO 常量目前是形式上的防护（没有任何代码路径会踩它）",
+      "evidence": "violatesNeverDo 的 switch 两个分支都返回 null；破坏\"不过滤\"抓不到。",
+      "decision": "保留作为将来扩展的护栏，但文档里写明是\"形式上的\"。",
+      "next": "若将来加了新 RepairAction 类型，需给 violatesNeverDo 补上对应判定。"
     }
   ],
   "plan": ".loop/plan-freedom-memory.md"
