@@ -1,0 +1,418 @@
+{
+  "total": 49,
+  "have": 29,
+  "miss": 20,
+  "rows": [
+    {
+      "id": "T1",
+      "domain": "token",
+      "cap": "CreateRestrictedToken + DISABLE_MAX_PRIVILEGE",
+      "codexN": 33,
+      "dshN": 7,
+      "ours": true
+    },
+    {
+      "id": "T2",
+      "domain": "token",
+      "cap": "WRITE_RESTRICTED 标志",
+      "codexN": 33,
+      "dshN": 7,
+      "ours": true
+    },
+    {
+      "id": "T3",
+      "domain": "token",
+      "cap": "restricting SID 列表（logonSid/Everyone/workspace/temp）",
+      "codexN": 33,
+      "dshN": 7,
+      "ours": true
+    },
+    {
+      "id": "T4",
+      "domain": "token",
+      "cap": "令牌降级为 Low 完整性",
+      "codexN": 33,
+      "dshN": 7,
+      "ours": true
+    },
+    {
+      "id": "T5",
+      "domain": "token",
+      "cap": "遍历令牌计算 SID 大小（两步调用）",
+      "codexN": 36,
+      "dshN": 7,
+      "ours": true
+    },
+    {
+      "id": "A1",
+      "domain": "acl",
+      "cap": "授 ACE（SetEntriesInAclW + SetNamedSecurityInfoW）",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "A2",
+      "domain": "acl",
+      "cap": "撤销 ACE（REVOKE_ACCESS）",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "A3",
+      "domain": "acl",
+      "cap": "父目录 FILE_DELETE_CHILD deny（D1）",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "A4",
+      "domain": "acl",
+      "cap": "Low 完整性标签 ACL（D2）",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "A5",
+      "domain": "acl",
+      "cap": "精确 ACE 比对（避免重复授）",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "A6",
+      "domain": "acl",
+      "cap": "★ 读白名单解析（glob → 具体路径）",
+      "codexN": 32,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "A7",
+      "domain": "acl",
+      "cap": "★ deny-read ACL 的增量状态",
+      "codexN": 13,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "A8",
+      "domain": "acl",
+      "cap": "★ 授予对象的生命周期（standing/revocable）",
+      "codexN": 0,
+      "dshN": 1,
+      "ours": false
+    },
+    {
+      "id": "A9",
+      "domain": "acl",
+      "cap": "路径级互斥锁（并发改 DACL）",
+      "codexN": 5,
+      "dshN": 6,
+      "ours": false
+    },
+    {
+      "id": "A10",
+      "domain": "acl",
+      "cap": "★ 拒绝 reparse point（符号链接目录）",
+      "codexN": 16,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "A11",
+      "domain": "acl",
+      "cap": "所有者可信校验（trusted system owner）",
+      "codexN": 63,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "A12",
+      "domain": "acl",
+      "cap": "拒绝把文件系统根当工作区",
+      "codexN": 63,
+      "dshN": 6,
+      "ours": true
+    },
+    {
+      "id": "I1",
+      "domain": "identity",
+      "cap": "★ 专用沙箱账号创建（含组）",
+      "codexN": 17,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "I2",
+      "domain": "identity",
+      "cap": "★ 密码 DPAPI 加密存储",
+      "codexN": 17,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "I3",
+      "domain": "identity",
+      "cap": "★ LogonUser 拿账号令牌",
+      "codexN": 29,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "I4",
+      "domain": "identity",
+      "cap": "★ setup marker + 版本校验",
+      "codexN": 165,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "I5",
+      "domain": "identity",
+      "cap": "★ 隐藏账号（hide_users）",
+      "codexN": 7,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "I6",
+      "domain": "identity",
+      "cap": "保留的登录会话（retained logons）",
+      "codexN": 4,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "S1",
+      "domain": "setup",
+      "cap": "★ 提权 helper 存在与查找",
+      "codexN": 136,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "S2",
+      "domain": "setup",
+      "cap": "★ setup singleflight（并发只跑一次）",
+      "codexN": 136,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "S3",
+      "domain": "setup",
+      "cap": "★ payload 下发（base64 + 长度）",
+      "codexN": 161,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "S4",
+      "domain": "setup",
+      "cap": "★ helper 失败上报",
+      "codexN": 20,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "H1",
+      "domain": "helper",
+      "cap": "★ helper 物化（复制到稳定路径）",
+      "codexN": 29,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "H2",
+      "domain": "helper",
+      "cap": "★ command-runner 独立进程",
+      "codexN": 26,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "H3",
+      "domain": "helper",
+      "cap": "★ elevated runner IPC（管道协议）",
+      "codexN": 47,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "P1",
+      "domain": "spawn",
+      "cap": "CreateProcessAsUserW（受限令牌建进程）",
+      "codexN": 54,
+      "dshN": 5,
+      "ours": true
+    },
+    {
+      "id": "P2",
+      "domain": "spawn",
+      "cap": "winsta0\\\\default 桌面",
+      "codexN": 17,
+      "dshN": 5,
+      "ours": true
+    },
+    {
+      "id": "P3",
+      "domain": "spawn",
+      "cap": "★ 私有桌面/窗口站",
+      "codexN": 17,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "P4",
+      "domain": "spawn",
+      "cap": "stdio 桥接（管道重定向）",
+      "codexN": 4,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "J1",
+      "domain": "job",
+      "cap": "Job Object 配额（进程数/内存/CPU）",
+      "codexN": 12,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "J2",
+      "domain": "job",
+      "cap": "嵌套 Job 探测 + 降级",
+      "codexN": 12,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "J3",
+      "domain": "job",
+      "cap": "PID 树兜底清理",
+      "codexN": 12,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "W1",
+      "domain": "wfp",
+      "cap": "★ WFP 引擎 + sublayer + filter",
+      "codexN": 32,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "W2",
+      "domain": "wfp",
+      "cap": "★ 按 SID 的 BLOCK 过滤器规格",
+      "codexN": 3,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "W3",
+      "domain": "wfp",
+      "cap": "★ persistent 规则（进程退出仍生效）",
+      "codexN": 42,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "Y1",
+      "domain": "policy",
+      "cap": "三模式（read-only / workspace-write / danger-full-access）",
+      "codexN": 0,
+      "dshN": 2,
+      "ours": true
+    },
+    {
+      "id": "Y2",
+      "domain": "policy",
+      "cap": "★ external-sandbox 模式",
+      "codexN": 0,
+      "dshN": 23,
+      "ours": false
+    },
+    {
+      "id": "Y3",
+      "domain": "policy",
+      "cap": "★ 策略里带 network 字段",
+      "codexN": 0,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "Y4",
+      "domain": "policy",
+      "cap": "升权阶梯",
+      "codexN": 0,
+      "dshN": 14,
+      "ours": true
+    },
+    {
+      "id": "E1",
+      "domain": "env",
+      "cap": "环境变量裁剪（exclude/includeOnly/set）",
+      "codexN": 7,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "U1",
+      "domain": "uninstall",
+      "cap": "★ 卸载：账号/组/防火墙/进程",
+      "codexN": 29,
+      "dshN": 0,
+      "ours": false
+    },
+    {
+      "id": "U2",
+      "domain": "uninstall",
+      "cap": "孤儿检测",
+      "codexN": 29,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "F1",
+      "domain": "fs",
+      "cap": "FileFence 写围栏",
+      "codexN": 0,
+      "dshN": 0,
+      "ours": true
+    },
+    {
+      "id": "F2",
+      "domain": "fs",
+      "cap": "硬链接检测（nlink>1）",
+      "codexN": 0,
+      "dshN": 0,
+      "ours": true
+    }
+  ],
+  "starredMiss": [
+    "A6",
+    "A7",
+    "A8",
+    "A10",
+    "I2",
+    "I3",
+    "I5",
+    "S1",
+    "S2",
+    "S4",
+    "H1",
+    "H2",
+    "H3",
+    "P3",
+    "W2",
+    "Y2",
+    "U1"
+  ]
+}

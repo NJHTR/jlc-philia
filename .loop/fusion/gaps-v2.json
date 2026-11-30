@@ -1,0 +1,624 @@
+{
+  "total": 49,
+  "yes": 22,
+  "partial": 1,
+  "no": 26,
+  "rows": [
+    {
+      "id": "T1",
+      "domain": "token",
+      "cap": "CreateRestrictedToken + DISABLE_MAX_PRIVILEGE",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "CreateRestrictedToken",
+          "n": 6
+        },
+        {
+          "name": "DISABLE_MAX_PRIVILEGE",
+          "n": 5
+        }
+      ]
+    },
+    {
+      "id": "T2",
+      "domain": "token",
+      "cap": "WRITE_RESTRICTED",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "WRITE_RESTRICTED",
+          "n": 7
+        }
+      ]
+    },
+    {
+      "id": "T3",
+      "domain": "token",
+      "cap": "restricting SID 列表",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "logonSid",
+          "n": 7
+        },
+        {
+          "name": "CreateWellKnownSid",
+          "n": 7
+        }
+      ]
+    },
+    {
+      "id": "T4",
+      "domain": "token",
+      "cap": "Low 完整性降级",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "SetTokenInformation",
+          "n": 3
+        }
+      ]
+    },
+    {
+      "id": "T5",
+      "domain": "token",
+      "cap": "GetTokenInformation 遍历",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "GetTokenInformation",
+          "n": 15
+        }
+      ]
+    },
+    {
+      "id": "A1",
+      "domain": "acl",
+      "cap": "授 ACE",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "SetEntriesInAclW",
+          "n": 16
+        },
+        {
+          "name": "SetNamedSecurityInfoW",
+          "n": 15
+        }
+      ]
+    },
+    {
+      "id": "A2",
+      "domain": "acl",
+      "cap": "撤销 ACE",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "REVOKE_ACCESS",
+          "n": 3
+        }
+      ]
+    },
+    {
+      "id": "A3",
+      "domain": "acl",
+      "cap": "FILE_DELETE_CHILD deny",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "DELETE_CHILD",
+          "n": 13
+        }
+      ]
+    },
+    {
+      "id": "A4",
+      "domain": "acl",
+      "cap": "Low 完整性标签 ACL",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "LABEL_SECURITY_INFORMATION",
+          "n": 3
+        }
+      ]
+    },
+    {
+      "id": "A5",
+      "domain": "acl",
+      "cap": "精确 ACE 比对",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "has_full_access",
+          "n": 4
+        },
+        {
+          "name": "EqualSid",
+          "n": 6
+        }
+      ]
+    },
+    {
+      "id": "A6",
+      "domain": "acl",
+      "cap": "★ 读白名单解析（glob→路径）",
+      "status": "no",
+      "hits": [
+        {
+          "name": "deny_read 字段",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A7",
+      "domain": "acl",
+      "cap": "★ deny-read ACL 增量状态",
+      "status": "no",
+      "hits": [
+        {
+          "name": "deny_read_acl_state",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A8",
+      "domain": "acl",
+      "cap": "★ grant 生命周期（standing/revocable）",
+      "status": "no",
+      "hits": [
+        {
+          "name": "AclWriteGrant 之类",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A9",
+      "domain": "acl",
+      "cap": "路径级互斥锁",
+      "status": "no",
+      "hits": [
+        {
+          "name": "path lock",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A10",
+      "domain": "acl",
+      "cap": "★ 拒绝 reparse point",
+      "status": "no",
+      "hits": [
+        {
+          "name": "reparse",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A11",
+      "domain": "acl",
+      "cap": "所有者可信校验",
+      "status": "no",
+      "hits": [
+        {
+          "name": "trusted owner",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "A12",
+      "domain": "acl",
+      "cap": "拒绝文件系统根",
+      "status": "no",
+      "hits": [
+        {
+          "name": "fsRoot 检查",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I1",
+      "domain": "identity",
+      "cap": "★ 专用账号创建 + 组",
+      "status": "no",
+      "hits": [
+        {
+          "name": "NetUserAdd",
+          "n": 0
+        },
+        {
+          "name": "NetLocalGroupAdd",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I2",
+      "domain": "identity",
+      "cap": "★ 密码 DPAPI",
+      "status": "no",
+      "hits": [
+        {
+          "name": "CryptProtectData",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I3",
+      "domain": "identity",
+      "cap": "★ LogonUser",
+      "status": "no",
+      "hits": [
+        {
+          "name": "LogonUser",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I4",
+      "domain": "identity",
+      "cap": "★ setup marker 版本校验",
+      "status": "no",
+      "hits": [
+        {
+          "name": "marker 结构",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I5",
+      "domain": "identity",
+      "cap": "★ 隐藏账号",
+      "status": "no",
+      "hits": [
+        {
+          "name": "SetFileAttributesW",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "I6",
+      "domain": "identity",
+      "cap": "★ retained logons",
+      "status": "no",
+      "hits": [
+        {
+          "name": "retained",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "S1",
+      "domain": "setup",
+      "cap": "★ 提权 helper 查找/启动",
+      "status": "no",
+      "hits": [
+        {
+          "name": "setup exe",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "S2",
+      "domain": "setup",
+      "cap": "★ singleflight",
+      "status": "no",
+      "hits": [
+        {
+          "name": "singleflight",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "S3",
+      "domain": "setup",
+      "cap": "★ payload 下发",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "payload",
+          "n": 2
+        }
+      ]
+    },
+    {
+      "id": "S4",
+      "domain": "setup",
+      "cap": "★ helper 失败上报",
+      "status": "no",
+      "hits": [
+        {
+          "name": "setup_error",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "H1",
+      "domain": "helper",
+      "cap": "★ helper 物化",
+      "status": "no",
+      "hits": [
+        {
+          "name": "materialization",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "H2",
+      "domain": "helper",
+      "cap": "★ command-runner 独立进程",
+      "status": "no",
+      "hits": [
+        {
+          "name": "command_runner",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "H3",
+      "domain": "helper",
+      "cap": "★ elevated runner IPC",
+      "status": "no",
+      "hits": [
+        {
+          "name": "ipc",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "domain": "spawn",
+      "cap": "CreateProcessAsUserW",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "CreateProcessAsUserW",
+          "n": 7
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "domain": "spawn",
+      "cap": "winsta0\\default",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "winsta0",
+          "n": 1
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "domain": "spawn",
+      "cap": "★ 私有桌面/窗口站",
+      "status": "no",
+      "hits": [
+        {
+          "name": "CreateDesktopW",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "domain": "spawn",
+      "cap": "stdio 接管",
+      "status": "no",
+      "hits": [
+        {
+          "name": "pipe 键",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "J1",
+      "domain": "job",
+      "cap": "Job 配额",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "SetInformationJobObject",
+          "n": 3
+        }
+      ]
+    },
+    {
+      "id": "J2",
+      "domain": "job",
+      "cap": "嵌套 Job 探测",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "IsProcessInJob",
+          "n": 1
+        }
+      ]
+    },
+    {
+      "id": "J3",
+      "domain": "job",
+      "cap": "PID 树兜底",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "Toolhelp",
+          "n": 2
+        }
+      ]
+    },
+    {
+      "id": "W1",
+      "domain": "wfp",
+      "cap": "★ WFP 引擎+sublayer+filter",
+      "status": "partial",
+      "hits": [
+        {
+          "name": "FwpmEngineOpen0",
+          "n": 1
+        },
+        {
+          "name": "FwpmSubLayerAdd0",
+          "n": 0
+        },
+        {
+          "name": "FwpmFilterAdd0",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "W2",
+      "domain": "wfp",
+      "cap": "★ 按 SID 的 BLOCK 滤镜",
+      "status": "no",
+      "hits": [
+        {
+          "name": "FWP_ACTION_BLOCK",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "W3",
+      "domain": "wfp",
+      "cap": "★ persistent 规则",
+      "status": "no",
+      "hits": [
+        {
+          "name": "FWPM_SESSION_FLAG",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "Y1",
+      "domain": "policy",
+      "cap": "三模式",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "三模式字面量",
+          "n": 33
+        }
+      ]
+    },
+    {
+      "id": "Y2",
+      "domain": "policy",
+      "cap": "★ external-sandbox 模式",
+      "status": "no",
+      "hits": [
+        {
+          "name": "external-sandbox",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "Y3",
+      "domain": "policy",
+      "cap": "★ Rust 策略带 network",
+      "status": "no",
+      "hits": [
+        {
+          "name": "Rust Policy network",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "Y4",
+      "domain": "policy",
+      "cap": "升权阶梯",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "ESCALATION_LADDER",
+          "n": 2
+        }
+      ]
+    },
+    {
+      "id": "E1",
+      "domain": "env",
+      "cap": "环境裁剪",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "buildEnv",
+          "n": 4
+        }
+      ]
+    },
+    {
+      "id": "U1",
+      "domain": "uninstall",
+      "cap": "★ 卸载全流程",
+      "status": "no",
+      "hits": [
+        {
+          "name": "NetUserDel",
+          "n": 0
+        }
+      ]
+    },
+    {
+      "id": "U2",
+      "domain": "uninstall",
+      "cap": "孤儿检测",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "orphan",
+          "n": 24
+        }
+      ]
+    },
+    {
+      "id": "F1",
+      "domain": "fs",
+      "cap": "FileFence",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "FileFence",
+          "n": 23
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "domain": "fs",
+      "cap": "硬链接检测",
+      "status": "yes",
+      "hits": [
+        {
+          "name": "nlink",
+          "n": 21
+        }
+      ]
+    }
+  ]
+}

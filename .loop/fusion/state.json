@@ -1,0 +1,125 @@
+{
+  "loop": "fusion",
+  "version": 1,
+  "startedAt": "2026-12-01",
+  "baseline": {
+    "codex": {
+      "repo": "github.com/openai/codex",
+      "local": "%TEMP%/codex-src",
+      "sandboxCrate": "codex-rs/windows-sandbox-rs",
+      "files": 121,
+      "prodLines": 24248,
+      "testLines": 6370
+    },
+    "dsh": {
+      "repo": "github.com/deepseek-ai/deepseek-harness",
+      "local": "%TEMP%/dsh-git",
+      "sandboxPackage": "packages/sandbox",
+      "files": 54,
+      "prodLines": 4029,
+      "testLines": 7668
+    },
+    "ours": {
+      "rustProd": 2779,
+      "tsProd": 6498,
+      "capabilities": {
+        "total": 49,
+        "yes": 22,
+        "partial": 1,
+        "no": 26
+      }
+    }
+  },
+  "capabilities": {
+    "designed": [
+      "A6",
+      "A9",
+      "A10"
+    ],
+    "inProgress": [],
+    "inconclusive": [],
+    "notes": {
+      "A6": "读白名单解析。已读完 codex 的 deny_read_resolver.rs + windows_glob.rs + ReadDenyMatcher。INCONCLUSIVE 清零。",
+      "A9": "路径级互斥。用命名互斥量 Local\\JlcSandboxAcl-<hash>。实测 8 并发恰好 1 个 GOT，单飞语义成立（probe_mutex.rs）。INCONCLUSIVE 清零。",
+      "A10": "拒绝 reparse point。两层：词法校验 + FILE_FLAG_OPEN_REPARSE_POINT。实测确认该标志对 junction 有效（tag=0xA0000003），但★父链是真实缺口（link\\inner 带标志仍能打开且 reparse=false）→ 必须逐级检查。codex 只在 file_write 用，ACL 层依赖上游。INCONCLUSIVE 清零。",
+      "_wave1_progress": "A9/A10 完成（含实测探针）。A11/A12 待设计。"
+    }
+  },
+  "order": {
+    "_comment": "按依赖顺序，不是字母序。理由见每条的 deps。",
+    "wave1_acl_base": {
+      "ids": [
+        "A9",
+        "A10",
+        "A11",
+        "A12"
+      ],
+      "reason": "ACL 的安全边界：互斥锁、reparse 拒绝、所有者校验、根目录拒绝。都不依赖新概念，可立即做。"
+    },
+    "wave2_read_deny": {
+      "ids": [
+        "A6",
+        "A7"
+      ],
+      "reason": "读白名单解析 + 增量状态。A7 依赖 A6。codex 独有。"
+    },
+    "wave3_grant_lifecycle": {
+      "ids": [
+        "A8"
+      ],
+      "reason": "DSH 的 standing/revocable。依赖 A1（授 ACE）已存在。"
+    },
+    "wave4_policy": {
+      "ids": [
+        "Y3",
+        "Y2"
+      ],
+      "reason": "Rust 策略带 network + external-sandbox 模式。是后续 WFP 的前提。"
+    },
+    "wave5_wfp": {
+      "ids": [
+        "W1",
+        "W2",
+        "W3"
+      ],
+      "reason": "WFP 需要管理员；W1 引擎+sublayer+filter，W2 滤镜规格，W3 persistent。"
+    },
+    "wave6_identity": {
+      "ids": [
+        "I1",
+        "I2",
+        "I3",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "reason": "账号族。I1 建账号 → I2 DPAPI → I3 LogonUser → I4 marker → I5 隐藏 → I6 retained。"
+    },
+    "wave7_setup_helper": {
+      "ids": [
+        "S1",
+        "S2",
+        "S4",
+        "H1",
+        "H2",
+        "H3"
+      ],
+      "reason": "提权 helper 族。S1 查找 → S2 singleflight → S4 错误上报 → H1 物化 → H2 runner → H3 IPC。"
+    },
+    "wave8_spawn_extras": {
+      "ids": [
+        "P3",
+        "P4"
+      ],
+      "reason": "私有桌面 + stdio 桥接。P4 与 DSH 的 pipe 限制相关。"
+    },
+    "wave9_uninstall": {
+      "ids": [
+        "U1"
+      ],
+      "reason": "卸载依赖 account + firewall + setup 全部就位。"
+    }
+  },
+  "nextAction": "wave1 剩余：A11 所有者校验、A12 拒绝文件系统根",
+  "evidenceRule": "每个设计点必须 ff 有 codex 或 DSH 的源码 file:line；没有则 INCONCLUSIVE，不写入实现计划"
+}

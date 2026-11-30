@@ -1,0 +1,2063 @@
+{
+  "rust": [
+    {
+      "file": "acl_repair.rs",
+      "lines": 781,
+      "items": [
+        {
+          "kind": "const",
+          "name": "FILE_ALL_ACCESS",
+          "isPub": false,
+          "line": 45,
+          "sig": "const FILE_ALL_ACCESS: u32 = 0x001F_01FF;"
+        },
+        {
+          "kind": "struct",
+          "name": "RepairOutcome",
+          "isPub": true,
+          "line": 53,
+          "sig": "pub struct RepairOutcome {"
+        },
+        {
+          "kind": "enum",
+          "name": "RepairFailure",
+          "isPub": true,
+          "line": 71,
+          "sig": "pub enum RepairFailure {"
+        },
+        {
+          "kind": "fn",
+          "name": "refused",
+          "isPub": false,
+          "line": 84,
+          "sig": "fn refused(ace_before: Option<u32>) -> Self {"
+        },
+        {
+          "kind": "fn",
+          "name": "grant_failed",
+          "isPub": false,
+          "line": 94,
+          "sig": "fn grant_failed(ace_before: Option<u32>) -> Self {"
+        },
+        {
+          "kind": "fn",
+          "name": "is_elevated",
+          "isPub": true,
+          "line": 111,
+          "sig": "pub fn is_elevated() -> Option<bool> {"
+        },
+        {
+          "kind": "fn",
+          "name": "current_user_sid",
+          "isPub": false,
+          "line": 135,
+          "sig": "fn current_user_sid() -> Option<Vec<u8>> {"
+        },
+        {
+          "kind": "fn",
+          "name": "to_wide",
+          "isPub": false,
+          "line": 169,
+          "sig": "fn to_wide(path: &std::path::Path) -> Vec<u16> {"
+        },
+        {
+          "kind": "fn",
+          "name": "read_ace_count",
+          "isPub": false,
+          "line": 181,
+          "sig": "fn read_ace_count(path: &std::path::Path) -> Option<u32> {"
+        },
+        {
+          "kind": "fn",
+          "name": "has_full_access_for_user",
+          "isPub": true,
+          "line": 226,
+          "sig": "pub fn has_full_access_for_user(path: &std::path::Path, sid: &[u8]) -> bool {"
+        },
+        {
+          "kind": "fn",
+          "name": "grant_current_user_full_control",
+          "isPub": true,
+          "line": 318,
+          "sig": "pub fn grant_current_user_full_control(path: &std::path::Path) -> RepairOutcome {"
+        },
+        {
+          "kind": "fn",
+          "name": "is_foreign_package_sid",
+          "isPub": false,
+          "line": 504,
+          "sig": "fn is_foreign_package_sid(sid: PSID) -> bool {"
+        },
+        {
+          "kind": "fn",
+          "name": "check_full_access",
+          "isPub": true,
+          "line": 526,
+          "sig": "pub fn check_full_access(path: &std::path::Path) -> bool {"
+        },
+        {
+          "kind": "fn",
+          "name": "remove_foreign_package_aces",
+          "isPub": true,
+          "line": 539,
+          "sig": "pub fn remove_foreign_package_aces(path: &std::path::Path) -> RepairOutcome {"
+        },
+        {
+          "kind": "fn",
+          "name": "sid_to_string",
+          "isPub": false,
+          "line": 692,
+          "sig": "fn sid_to_string(sid: PSID) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "find_foreign_package_sids",
+          "isPub": false,
+          "line": 713,
+          "sig": "fn find_foreign_package_sids(path: &std::path::Path) -> Option<Vec<(Vec<u8>, String)>> {"
+        }
+      ]
+    },
+    {
+      "file": "main.rs",
+      "lines": 1804,
+      "items": [
+        {
+          "kind": "const",
+          "name": "EXIT_SANDBOX_FAILED",
+          "isPub": false,
+          "line": 68,
+          "sig": "const EXIT_SANDBOX_FAILED: u8 = 125;"
+        },
+        {
+          "kind": "const",
+          "name": "EXIT_SANDBOX_DENIED",
+          "isPub": false,
+          "line": 69,
+          "sig": "const EXIT_SANDBOX_DENIED: u8 = 126;"
+        },
+        {
+          "kind": "struct",
+          "name": "Policy",
+          "isPub": false,
+          "line": 73,
+          "sig": "struct Policy {"
+        },
+        {
+          "kind": "fn",
+          "name": "default_write_scope",
+          "isPub": false,
+          "line": 126,
+          "sig": "fn default_write_scope() -> String {"
+        },
+        {
+          "kind": "type",
+          "name": "Res",
+          "isPub": false,
+          "line": 130,
+          "sig": "type Res<T> = Result<T, String>;"
+        },
+        {
+          "kind": "fn",
+          "name": "main",
+          "isPub": false,
+          "line": 132,
+          "sig": "fn main() -> ExitCode {"
+        },
+        {
+          "kind": "fn",
+          "name": "run_check_full_access",
+          "isPub": false,
+          "line": 152,
+          "sig": "fn run_check_full_access(target: &Path) -> Res<u8> {"
+        },
+        {
+          "kind": "fn",
+          "name": "run_recon",
+          "isPub": false,
+          "line": 165,
+          "sig": "fn run_recon() -> Res<u8> {"
+        },
+        {
+          "kind": "fn",
+          "name": "json_line",
+          "isPub": false,
+          "line": 197,
+          "sig": "fn json_line(kind: &str, payload: &serde_json::Value) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "run_repair_grant",
+          "isPub": false,
+          "line": 201,
+          "sig": "fn run_repair_grant(target: &Path) -> Res<u8> {"
+        },
+        {
+          "kind": "fn",
+          "name": "run_repair_remove_package",
+          "isPub": false,
+          "line": 238,
+          "sig": "fn run_repair_remove_package(target: &Path) -> Res<u8> {"
+        },
+        {
+          "kind": "fn",
+          "name": "run",
+          "isPub": false,
+          "line": 261,
+          "sig": "fn run() -> Res<u8> {"
+        },
+        {
+          "kind": "fn",
+          "name": "open_current_token",
+          "isPub": false,
+          "line": 615,
+          "sig": "unsafe fn open_current_token() -> Res<HANDLE> {"
+        },
+        {
+          "kind": "fn",
+          "name": "find_logon_sid",
+          "isPub": false,
+          "line": 629,
+          "sig": "unsafe fn find_logon_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {"
+        },
+        {
+          "kind": "const",
+          "name": "SE_GROUP_LOGON_ID",
+          "isPub": false,
+          "line": 631,
+          "sig": "const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;"
+        },
+        {
+          "kind": "fn",
+          "name": "workspace_write_sid",
+          "isPub": false,
+          "line": 671,
+          "sig": "fn workspace_write_sid(workspace: &Path) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "temp_write_sid",
+          "isPub": false,
+          "line": 690,
+          "sig": "fn temp_write_sid(temp_dir: &Path) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "sid_from_sddl",
+          "isPub": false,
+          "line": 701,
+          "sig": "unsafe fn sid_from_sddl(sddl: &str) -> Res<(Vec<u8>, PSID)> {"
+        },
+        {
+          "kind": "fn",
+          "name": "map_exit_code",
+          "isPub": false,
+          "line": 713,
+          "sig": "fn map_exit_code(code: u32) -> u8 {"
+        },
+        {
+          "kind": "fn",
+          "name": "create_restricted_token",
+          "isPub": false,
+          "line": 725,
+          "sig": "unsafe fn create_restricted_token() -> Res<HANDLE> {"
+        },
+        {
+          "kind": "fn",
+          "name": "token_user_sid",
+          "isPub": false,
+          "line": 792,
+          "sig": "unsafe fn token_user_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {"
+        },
+        {
+          "kind": "fn",
+          "name": "str_to_wide",
+          "isPub": false,
+          "line": 820,
+          "sig": "fn str_to_wide(s: &str) -> Vec<u16> {"
+        },
+        {
+          "kind": "fn",
+          "name": "to_wide",
+          "isPub": false,
+          "line": 826,
+          "sig": "fn to_wide(path: &Path) -> Vec<u16> {"
+        },
+        {
+          "kind": "const",
+          "name": "FILE_WRITE_MASK",
+          "isPub": false,
+          "line": 832,
+          "sig": "const FILE_WRITE_MASK: u32 = 0x4000_0000 // GENERIC_WRITE"
+        },
+        {
+          "kind": "fn",
+          "name": "set_ace",
+          "isPub": false,
+          "line": 838,
+          "sig": "unsafe fn set_ace(path: &Path, sid: PSID, mode: ACCESS_MODE) -> Res<()> {"
+        },
+        {
+          "kind": "const",
+          "name": "FILE_DELETE_CHILD_ONLY",
+          "isPub": false,
+          "line": 903,
+          "sig": "const FILE_DELETE_CHILD_ONLY: u32 = 0x0001_0000;"
+        },
+        {
+          "kind": "fn",
+          "name": "lower_token_integrity",
+          "isPub": false,
+          "line": 916,
+          "sig": "unsafe fn lower_token_integrity(token: HANDLE) -> Res<()> {"
+        },
+        {
+          "kind": "const",
+          "name": "SE_GROUP_INTEGRITY",
+          "isPub": false,
+          "line": 934,
+          "sig": "const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;"
+        },
+        {
+          "kind": "fn",
+          "name": "mark_directory_low_integrity",
+          "isPub": false,
+          "line": 963,
+          "sig": "unsafe fn mark_directory_low_integrity(path: &Path) -> Res<()> {"
+        },
+        {
+          "kind": "fn",
+          "name": "maybe_apply_d2",
+          "isPub": false,
+          "line": 1039,
+          "sig": "unsafe fn maybe_apply_d2(token: HANDLE, workspace: &Path) -> Res<()> {"
+        },
+        {
+          "kind": "fn",
+          "name": "deny_delete_child_for_world",
+          "isPub": false,
+          "line": 1086,
+          "sig": "unsafe fn deny_delete_child_for_world(path: &Path) -> Res<()> {"
+        },
+        {
+          "kind": "const",
+          "name": "_DELETE_CHILD_NOTE",
+          "isPub": false,
+          "line": 1180,
+          "sig": "const _DELETE_CHILD_NOTE: () = ();"
+        },
+        {
+          "kind": "enum",
+          "name": "ScriptKind",
+          "isPub": false,
+          "line": 1184,
+          "sig": "enum ScriptKind {"
+        },
+        {
+          "kind": "fn",
+          "name": "probe_with_pathext",
+          "isPub": false,
+          "line": 1205,
+          "sig": "fn probe_with_pathext(program: &str) -> Option<PathBuf> {"
+        },
+        {
+          "kind": "fn",
+          "name": "classify_script",
+          "isPub": false,
+          "line": 1260,
+          "sig": "fn classify_script(program: &str) -> ScriptKind {"
+        },
+        {
+          "kind": "fn",
+          "name": "resolve_script_command",
+          "isPub": false,
+          "line": 1282,
+          "sig": "fn resolve_script_command(command: &[String]) -> Vec<String> {"
+        },
+        {
+          "kind": "fn",
+          "name": "build_batch_command_line",
+          "isPub": false,
+          "line": 1341,
+          "sig": "fn build_batch_command_line(command: &[String]) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "cmd_exe",
+          "isPub": false,
+          "line": 1350,
+          "sig": "fn cmd_exe() -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "powershell_exe",
+          "isPub": false,
+          "line": 1359,
+          "sig": "fn powershell_exe() -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "is_in_external_job",
+          "isPub": false,
+          "line": 1374,
+          "sig": "fn is_in_external_job() -> bool {"
+        },
+        {
+          "kind": "fn",
+          "name": "snapshot_processes",
+          "isPub": false,
+          "line": 1398,
+          "sig": "fn snapshot_processes() -> Vec<(u32, u32)> {"
+        },
+        {
+          "kind": "fn",
+          "name": "descendants_of",
+          "isPub": false,
+          "line": 1432,
+          "sig": "fn descendants_of(root: u32) -> Vec<u32> {"
+        },
+        {
+          "kind": "fn",
+          "name": "kill_pid_tree",
+          "isPub": false,
+          "line": 1472,
+          "sig": "fn kill_pid_tree(root: u32) -> usize {"
+        },
+        {
+          "kind": "fn",
+          "name": "apply_quota",
+          "isPub": false,
+          "line": 1516,
+          "sig": "unsafe fn apply_quota(process: HANDLE, policy: &Policy) -> Option<HANDLE> {"
+        },
+        {
+          "kind": "fn",
+          "name": "spawn_with_token",
+          "isPub": false,
+          "line": 1659,
+          "sig": "unsafe fn spawn_with_token(token: HANDLE, command: &[String], policy: &Policy) -> Res<u32> {"
+        },
+        {
+          "kind": "fn",
+          "name": "quote",
+          "isPub": false,
+          "line": 1794,
+          "sig": "fn quote(s: &str) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "_unused",
+          "isPub": false,
+          "line": 1803,
+          "sig": "fn _unused(_: TOKEN_INFORMATION_CLASS) {}"
+        }
+      ]
+    },
+    {
+      "file": "recon.rs",
+      "lines": 194,
+      "items": [
+        {
+          "kind": "fn",
+          "name": "is_elevated",
+          "isPub": true,
+          "line": 44,
+          "sig": "pub fn is_elevated() -> Option<bool> {"
+        },
+        {
+          "kind": "fn",
+          "name": "read_wide",
+          "isPub": false,
+          "line": 67,
+          "sig": "fn read_wide(p: windows::core::PWSTR) -> String {"
+        },
+        {
+          "kind": "fn",
+          "name": "list_local_users",
+          "isPub": true,
+          "line": 83,
+          "sig": "pub fn list_local_users() -> Result<Vec<String>, String> {"
+        },
+        {
+          "kind": "fn",
+          "name": "list_local_groups",
+          "isPub": true,
+          "line": 121,
+          "sig": "pub fn list_local_groups() -> Result<Vec<String>, String> {"
+        },
+        {
+          "kind": "enum",
+          "name": "WfpRecon",
+          "isPub": true,
+          "line": 164,
+          "sig": "pub enum WfpRecon {"
+        },
+        {
+          "kind": "fn",
+          "name": "list_wfp_rules",
+          "isPub": true,
+          "line": 180,
+          "sig": "pub fn list_wfp_rules() -> WfpRecon {"
+        }
+      ]
+    }
+  ],
+  "ts": [
+    {
+      "file": "env-policy.ts",
+      "lines": 295,
+      "items": [
+        {
+          "kind": "type",
+          "name": "Inherit",
+          "isPub": true,
+          "line": 48,
+          "sig": "export type Inherit = 'core' | 'all' | 'none';"
+        },
+        {
+          "kind": "interface",
+          "name": "EnvPolicy",
+          "isPub": true,
+          "line": 50,
+          "sig": "export interface EnvPolicy {"
+        },
+        {
+          "kind": "const",
+          "name": "CORE_ENV_KEEP",
+          "isPub": true,
+          "line": 78,
+          "sig": "export const CORE_ENV_KEEP: readonly string[] = ["
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_ENV_EXCLUDE",
+          "isPub": true,
+          "line": 114,
+          "sig": "export const DEFAULT_ENV_EXCLUDE: readonly string[] = ["
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_ENV_POLICY",
+          "isPub": true,
+          "line": 132,
+          "sig": "export const DEFAULT_ENV_POLICY: EnvPolicy = {"
+        },
+        {
+          "kind": "function",
+          "name": "compilePatterns",
+          "isPub": true,
+          "line": 149,
+          "sig": "export function compilePatterns(patterns: readonly string[]): readonly RegExp[] {"
+        },
+        {
+          "kind": "function",
+          "name": "matchesEnvPattern",
+          "isPub": true,
+          "line": 172,
+          "sig": "export function matchesEnvPattern(name: string, patterns: readonly RegExp[]): boolean {"
+        },
+        {
+          "kind": "interface",
+          "name": "BuildEnvResult",
+          "isPub": true,
+          "line": 178,
+          "sig": "export interface BuildEnvResult {"
+        },
+        {
+          "kind": "function",
+          "name": "buildEnv",
+          "isPub": true,
+          "line": 200,
+          "sig": "export function buildEnv("
+        },
+        {
+          "kind": "function",
+          "name": "describeEnv",
+          "isPub": true,
+          "line": 265,
+          "sig": "export function describeEnv(result: BuildEnvResult): string {"
+        },
+        {
+          "kind": "function",
+          "name": "auditEnvLeaks",
+          "isPub": true,
+          "line": 286,
+          "sig": "export function auditEnvLeaks("
+        }
+      ]
+    },
+    {
+      "file": "exit-classify.ts",
+      "lines": 272,
+      "items": [
+        {
+          "kind": "const",
+          "name": "EXIT_SANDBOX_FAILED",
+          "isPub": true,
+          "line": 53,
+          "sig": "export const EXIT_SANDBOX_FAILED = 125;"
+        },
+        {
+          "kind": "const",
+          "name": "EXIT_SANDBOX_DENIED",
+          "isPub": true,
+          "line": 56,
+          "sig": "export const EXIT_SANDBOX_DENIED = 126;"
+        },
+        {
+          "kind": "const",
+          "name": "SANDBOX_STDERR_PREFIX",
+          "isPub": true,
+          "line": 66,
+          "sig": "export const SANDBOX_STDERR_PREFIX = 'jlc-sandbox:';"
+        },
+        {
+          "kind": "const",
+          "name": "SANDBOX_STDERR_NOTE_PREFIX",
+          "isPub": true,
+          "line": 75,
+          "sig": "export const SANDBOX_STDERR_NOTE_PREFIX = 'jlc-sandbox-note:';"
+        },
+        {
+          "kind": "type",
+          "name": "ExecClass",
+          "isPub": true,
+          "line": 88,
+          "sig": "export type ExecClass = 'succeeded' | 'denied' | 'sandbox-failed' | 'command-failed';"
+        },
+        {
+          "kind": "interface",
+          "name": "Classification",
+          "isPub": true,
+          "line": 90,
+          "sig": "export interface Classification {"
+        },
+        {
+          "kind": "interface",
+          "name": "ClassifyInput",
+          "isPub": true,
+          "line": 104,
+          "sig": "export interface ClassifyInput {"
+        },
+        {
+          "kind": "function",
+          "name": "classify",
+          "isPub": true,
+          "line": 129,
+          "sig": "export function classify(input: ClassifyInput): Classification {"
+        },
+        {
+          "kind": "function",
+          "name": "hasSandboxPrefix",
+          "isPub": true,
+          "line": 180,
+          "sig": "export function hasSandboxPrefix(stderr: string): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "recoveryHint",
+          "isPub": true,
+          "line": 210,
+          "sig": "export function recoveryHint(cls: ExecClass, mode: string): string {"
+        },
+        {
+          "kind": "type",
+          "name": "ToolFailureCode",
+          "isPub": true,
+          "line": 242,
+          "sig": "export type ToolFailureCode = 'forbidden' | 'transient' | 'invalid' | 'unknown';"
+        },
+        {
+          "kind": "function",
+          "name": "toToolFailureCode",
+          "isPub": true,
+          "line": 244,
+          "sig": "export function toToolFailureCode(cls: ExecClass): ToolFailureCode | null {"
+        }
+      ]
+    },
+    {
+      "file": "file-fence.ts",
+      "lines": 359,
+      "items": [
+        {
+          "kind": "type",
+          "name": "FenceDenyReason",
+          "isPub": true,
+          "line": 61,
+          "sig": "export type FenceDenyReason ="
+        },
+        {
+          "kind": "type",
+          "name": "FenceResult",
+          "isPub": true,
+          "line": 84,
+          "sig": "export type FenceResult ="
+        },
+        {
+          "kind": "type",
+          "name": "FenceOp",
+          "isPub": true,
+          "line": 97,
+          "sig": "export type FenceOp = 'write' | 'create' | 'delete' | 'rename';"
+        },
+        {
+          "kind": "interface",
+          "name": "FenceRequest",
+          "isPub": true,
+          "line": 99,
+          "sig": "export interface FenceRequest {"
+        },
+        {
+          "kind": "interface",
+          "name": "FileFence",
+          "isPub": true,
+          "line": 109,
+          "sig": "export interface FileFence {"
+        },
+        {
+          "kind": "interface",
+          "name": "FileFenceOptions",
+          "isPub": true,
+          "line": 121,
+          "sig": "export interface FileFenceOptions {"
+        },
+        {
+          "kind": "function",
+          "name": "createFileFence",
+          "isPub": true,
+          "line": 232,
+          "sig": "export function createFileFence(opts: FileFenceOptions = {}): FileFence {"
+        },
+        {
+          "kind": "function",
+          "name": "fencePolicyOf",
+          "isPub": true,
+          "line": 346,
+          "sig": "export function fencePolicyOf("
+        }
+      ]
+    },
+    {
+      "file": "mode-gate.ts",
+      "lines": 240,
+      "items": [
+        {
+          "kind": "type",
+          "name": "ModeGateResult",
+          "isPub": true,
+          "line": 61,
+          "sig": "export type ModeGateResult ="
+        },
+        {
+          "kind": "type",
+          "name": "ModeGateCode",
+          "isPub": true,
+          "line": 67,
+          "sig": "export type ModeGateCode ="
+        },
+        {
+          "kind": "interface",
+          "name": "ModeGateInput",
+          "isPub": true,
+          "line": 81,
+          "sig": "export interface ModeGateInput {"
+        },
+        {
+          "kind": "interface",
+          "name": "ModeGateOptions",
+          "isPub": true,
+          "line": 98,
+          "sig": "export interface ModeGateOptions {"
+        },
+        {
+          "kind": "function",
+          "name": "gateMode",
+          "isPub": true,
+          "line": 126,
+          "sig": "export function gateMode("
+        },
+        {
+          "kind": "function",
+          "name": "escalatedNote",
+          "isPub": true,
+          "line": 194,
+          "sig": "export function escalatedNote("
+        },
+        {
+          "kind": "function",
+          "name": "modeDenyHint",
+          "isPub": true,
+          "line": 217,
+          "sig": "export function modeDenyHint(code: ModeGateCode): string {"
+        },
+        {
+          "kind": "function",
+          "name": "isRealEscalation",
+          "isPub": true,
+          "line": 237,
+          "sig": "export function isRealEscalation(from: SandboxMode, to: SandboxMode): boolean {"
+        }
+      ]
+    },
+    {
+      "file": "model-stream.ts",
+      "lines": 276,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "ModelDelta",
+          "isPub": true,
+          "line": 28,
+          "sig": "export interface ModelDelta {"
+        },
+        {
+          "kind": "interface",
+          "name": "StreamOptions",
+          "isPub": true,
+          "line": 33,
+          "sig": "export interface StreamOptions {"
+        },
+        {
+          "kind": "class",
+          "name": "StreamError",
+          "isPub": true,
+          "line": 41,
+          "sig": "export class StreamError extends Error {"
+        },
+        {
+          "kind": "function",
+          "name": "chatCompleteStream",
+          "isPub": true,
+          "line": 81,
+          "sig": "export async function chatCompleteStream("
+        }
+      ]
+    },
+    {
+      "file": "model.ts",
+      "lines": 286,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "ModelConfig",
+          "isPub": true,
+          "line": 18,
+          "sig": "export interface ModelConfig {"
+        },
+        {
+          "kind": "interface",
+          "name": "ToolCallRequest",
+          "isPub": true,
+          "line": 33,
+          "sig": "export interface ToolCallRequest {"
+        },
+        {
+          "kind": "interface",
+          "name": "ChatMessage",
+          "isPub": true,
+          "line": 39,
+          "sig": "export interface ChatMessage {"
+        },
+        {
+          "kind": "interface",
+          "name": "ModelUsage",
+          "isPub": true,
+          "line": 59,
+          "sig": "export interface ModelUsage {"
+        },
+        {
+          "kind": "interface",
+          "name": "ModelResult",
+          "isPub": true,
+          "line": 78,
+          "sig": "export interface ModelResult {"
+        },
+        {
+          "kind": "class",
+          "name": "ModelError",
+          "isPub": true,
+          "line": 89,
+          "sig": "export class ModelError extends Error {"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_CONFIG",
+          "isPub": true,
+          "line": 100,
+          "sig": "export const DEFAULT_CONFIG: Omit<ModelConfig, 'apiKey'> = {"
+        },
+        {
+          "kind": "function",
+          "name": "loadModelConfig",
+          "isPub": true,
+          "line": 115,
+          "sig": "export async function loadModelConfig("
+        },
+        {
+          "kind": "function",
+          "name": "secretsPath",
+          "isPub": true,
+          "line": 150,
+          "sig": "export function secretsPath(): string {"
+        },
+        {
+          "kind": "function",
+          "name": "chatComplete",
+          "isPub": true,
+          "line": 160,
+          "sig": "export async function chatComplete("
+        }
+      ]
+    },
+    {
+      "file": "network-policy.ts",
+      "lines": 256,
+      "items": [
+        {
+          "kind": "type",
+          "name": "NetworkEnforcement",
+          "isPub": true,
+          "line": 70,
+          "sig": "export type NetworkEnforcement = 'yes' | 'no' | 'unknown';"
+        },
+        {
+          "kind": "const",
+          "name": "WINDOWS_WFP_UNELEVATED",
+          "isPub": true,
+          "line": 80,
+          "sig": "export const WINDOWS_WFP_UNELEVATED: NetworkEnforcement = 'no';"
+        },
+        {
+          "kind": "function",
+          "name": "networkEnforcementFor",
+          "isPub": true,
+          "line": 92,
+          "sig": "export function networkEnforcementFor("
+        },
+        {
+          "kind": "type",
+          "name": "NetworkVerdict",
+          "isPub": true,
+          "line": 122,
+          "sig": "export type NetworkVerdict ="
+        },
+        {
+          "kind": "function",
+          "name": "checkNetwork",
+          "isPub": true,
+          "line": 142,
+          "sig": "export function checkNetwork("
+        },
+        {
+          "kind": "function",
+          "name": "unenforcedNetworkHint",
+          "isPub": true,
+          "line": 186,
+          "sig": "export function unenforcedNetworkHint(verdict: NetworkVerdict): string {"
+        },
+        {
+          "kind": "function",
+          "name": "withProxyBlackhole",
+          "isPub": true,
+          "line": 211,
+          "sig": "export function withProxyBlackhole("
+        },
+        {
+          "kind": "function",
+          "name": "describeNetwork",
+          "isPub": true,
+          "line": 237,
+          "sig": "export function describeNetwork(policy: NetworkPolicy): string {"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_NETWORK_POLICY",
+          "isPub": true,
+          "line": 255,
+          "sig": "export const DEFAULT_NETWORK_POLICY: NetworkPolicy = DEFAULT_NETWORK;"
+        }
+      ]
+    },
+    {
+      "file": "permission-check.ts",
+      "lines": 495,
+      "items": [
+        {
+          "kind": "type",
+          "name": "Access",
+          "isPub": true,
+          "line": 45,
+          "sig": "export type Access = 'read-only' | 'read-write';"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_DENY_WRITE",
+          "isPub": true,
+          "line": 65,
+          "sig": "export const DEFAULT_DENY_WRITE: readonly string[] = ["
+        },
+        {
+          "kind": "function",
+          "name": "globToRegExp",
+          "isPub": true,
+          "line": 93,
+          "sig": "export function globToRegExp(pattern: string): RegExp {"
+        },
+        {
+          "kind": "function",
+          "name": "normalizeRelPath",
+          "isPub": true,
+          "line": 138,
+          "sig": "export function normalizeRelPath(p: string): string {"
+        },
+        {
+          "kind": "function",
+          "name": "matchesAny",
+          "isPub": true,
+          "line": 143,
+          "sig": "export function matchesAny(relPath: string, patterns: readonly string[]): string | null {"
+        },
+        {
+          "kind": "interface",
+          "name": "CommandRule",
+          "isPub": true,
+          "line": 154,
+          "sig": "export interface CommandRule {"
+        },
+        {
+          "kind": "function",
+          "name": "validateCommandRule",
+          "isPub": true,
+          "line": 167,
+          "sig": "export function validateCommandRule(rule: CommandRule): string | null {"
+        },
+        {
+          "kind": "function",
+          "name": "commandMatchesRule",
+          "isPub": true,
+          "line": 207,
+          "sig": "export function commandMatchesRule(argv: readonly string[], rule: CommandRule): boolean {"
+        },
+        {
+          "kind": "interface",
+          "name": "WorkspacePolicy",
+          "isPub": true,
+          "line": 238,
+          "sig": "export interface WorkspacePolicy {"
+        },
+        {
+          "kind": "interface",
+          "name": "AgentPermission",
+          "isPub": true,
+          "line": 248,
+          "sig": "export interface AgentPermission {"
+        },
+        {
+          "kind": "function",
+          "name": "intersectAccess",
+          "isPub": true,
+          "line": 273,
+          "sig": "export function intersectAccess(ws: Access, agent?: Access): Access {"
+        },
+        {
+          "kind": "function",
+          "name": "unionDeny",
+          "isPub": true,
+          "line": 280,
+          "sig": "export function unionDeny("
+        },
+        {
+          "kind": "type",
+          "name": "Verdict",
+          "isPub": true,
+          "line": 290,
+          "sig": "export type Verdict ="
+        },
+        {
+          "kind": "type",
+          "name": "ForbiddenCode",
+          "isPub": true,
+          "line": 296,
+          "sig": "export type ForbiddenCode ="
+        },
+        {
+          "kind": "interface",
+          "name": "CheckInput",
+          "isPub": true,
+          "line": 307,
+          "sig": "export interface CheckInput {"
+        },
+        {
+          "kind": "function",
+          "name": "checkAction",
+          "isPub": true,
+          "line": 334,
+          "sig": "export function checkAction(input: CheckInput): Verdict {"
+        },
+        {
+          "kind": "function",
+          "name": "modeWidth",
+          "isPub": true,
+          "line": 485,
+          "sig": "export function modeWidth(mode: SandboxMode): number {"
+        }
+      ]
+    },
+    {
+      "file": "pre-execute.ts",
+      "lines": 321,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "ToolIntent",
+          "isPub": true,
+          "line": 76,
+          "sig": "export interface ToolIntent {"
+        },
+        {
+          "kind": "type",
+          "name": "IntentExtractor",
+          "isPub": true,
+          "line": 93,
+          "sig": "export type IntentExtractor = (args: unknown) => ToolIntent;"
+        },
+        {
+          "kind": "interface",
+          "name": "GateContext",
+          "isPub": true,
+          "line": 97,
+          "sig": "export interface GateContext {"
+        },
+        {
+          "kind": "interface",
+          "name": "PreExecuteGateOptions",
+          "isPub": true,
+          "line": 106,
+          "sig": "export interface PreExecuteGateOptions extends GateContext {"
+        },
+        {
+          "kind": "function",
+          "name": "makePreExecuteGate",
+          "isPub": true,
+          "line": 130,
+          "sig": "export function makePreExecuteGate("
+        },
+        {
+          "kind": "function",
+          "name": "extractPatchIntent",
+          "isPub": true,
+          "line": 246,
+          "sig": "export function extractPatchIntent(args: unknown): ToolIntent {"
+        },
+        {
+          "kind": "function",
+          "name": "extractRunCommandIntent",
+          "isPub": true,
+          "line": 265,
+          "sig": "export function extractRunCommandIntent(args: unknown): ToolIntent {"
+        },
+        {
+          "kind": "function",
+          "name": "extractReadIntent",
+          "isPub": true,
+          "line": 276,
+          "sig": "export function extractReadIntent(args: unknown): ToolIntent {"
+        },
+        {
+          "kind": "function",
+          "name": "defaultExtractor",
+          "isPub": true,
+          "line": 291,
+          "sig": "export function defaultExtractor(toolName: string): IntentExtractor {"
+        },
+        {
+          "kind": "function",
+          "name": "makeAutoPreExecuteGate",
+          "isPub": true,
+          "line": 313,
+          "sig": "export function makeAutoPreExecuteGate("
+        }
+      ]
+    },
+    {
+      "file": "quota.ts",
+      "lines": 326,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "ResourceLimits",
+          "isPub": true,
+          "line": 50,
+          "sig": "export interface ResourceLimits {"
+        },
+        {
+          "kind": "type",
+          "name": "QuotaEnforcement",
+          "isPub": true,
+          "line": 99,
+          "sig": "export type QuotaEnforcement = 'enforced' | 'not-enforced' | 'unknown';"
+        },
+        {
+          "kind": "interface",
+          "name": "QuotaStatus",
+          "isPub": true,
+          "line": 101,
+          "sig": "export interface QuotaStatus {"
+        },
+        {
+          "kind": "function",
+          "name": "quotaStatus",
+          "isPub": true,
+          "line": 118,
+          "sig": "export function quotaStatus("
+        },
+        {
+          "kind": "function",
+          "name": "validateLimits",
+          "isPub": true,
+          "line": 214,
+          "sig": "export function validateLimits(limits: ResourceLimits): string | null {"
+        },
+        {
+          "kind": "function",
+          "name": "describeQuotas",
+          "isPub": true,
+          "line": 273,
+          "sig": "export function describeQuotas(status: readonly QuotaStatus[]): string {"
+        },
+        {
+          "kind": "function",
+          "name": "unenforcedQuotas",
+          "isPub": true,
+          "line": 294,
+          "sig": "export function unenforcedQuotas("
+        },
+        {
+          "kind": "function",
+          "name": "unenforcedQuotaHint",
+          "isPub": true,
+          "line": 307,
+          "sig": "export function unenforcedQuotaHint(status: readonly QuotaStatus[]): string {"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_LIMITS",
+          "isPub": true,
+          "line": 325,
+          "sig": "export const DEFAULT_LIMITS: ResourceLimits = {};"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-diagnose.ts",
+      "lines": 431,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "Finding",
+          "isPub": true,
+          "line": 54,
+          "sig": "export interface Finding {"
+        },
+        {
+          "kind": "type",
+          "name": "FindingKind",
+          "isPub": true,
+          "line": 74,
+          "sig": "export type FindingKind ="
+        },
+        {
+          "kind": "type",
+          "name": "RepairAction",
+          "isPub": true,
+          "line": 92,
+          "sig": "export type RepairAction ="
+        },
+        {
+          "kind": "const",
+          "name": "NEVER_DO",
+          "isPub": true,
+          "line": 104,
+          "sig": "export const NEVER_DO = ["
+        },
+        {
+          "kind": "type",
+          "name": "NeverDo",
+          "isPub": true,
+          "line": 115,
+          "sig": "export type NeverDo = (typeof NEVER_DO)[number];"
+        },
+        {
+          "kind": "function",
+          "name": "violatesNeverDo",
+          "isPub": true,
+          "line": 122,
+          "sig": "export function violatesNeverDo(action: RepairAction): NeverDo | null {"
+        },
+        {
+          "kind": "function",
+          "name": "isWithinAllowRoot",
+          "isPub": true,
+          "line": 152,
+          "sig": "export function isWithinAllowRoot(target: string, allowRoot: string): boolean {"
+        },
+        {
+          "kind": "interface",
+          "name": "DiagnoseInput",
+          "isPub": true,
+          "line": 161,
+          "sig": "export interface DiagnoseInput {"
+        },
+        {
+          "kind": "interface",
+          "name": "DiagnoseResult",
+          "isPub": true,
+          "line": 184,
+          "sig": "export interface DiagnoseResult {"
+        },
+        {
+          "kind": "function",
+          "name": "diagnose",
+          "isPub": true,
+          "line": 208,
+          "sig": "export function diagnose(input: DiagnoseInput): DiagnoseResult {"
+        },
+        {
+          "kind": "interface",
+          "name": "RepairVerification",
+          "isPub": true,
+          "line": 371,
+          "sig": "export interface RepairVerification {"
+        },
+        {
+          "kind": "function",
+          "name": "repairSucceeded",
+          "isPub": true,
+          "line": 395,
+          "sig": "export function repairSucceeded(v: RepairVerification): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "formatReport",
+          "isPub": true,
+          "line": 410,
+          "sig": "export function formatReport(r: DiagnoseResult): string {"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-doctor-run.ts",
+      "lines": 239,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "RunDoctorOptions",
+          "isPub": true,
+          "line": 50,
+          "sig": "export interface RunDoctorOptions {"
+        },
+        {
+          "kind": "interface",
+          "name": "RunDoctorResult",
+          "isPub": true,
+          "line": 73,
+          "sig": "export interface RunDoctorResult extends DoctorResult {"
+        },
+        {
+          "kind": "function",
+          "name": "runDoctor",
+          "isPub": true,
+          "line": 97,
+          "sig": "export function runDoctor(opts: RunDoctorOptions): RunDoctorResult {"
+        },
+        {
+          "kind": "function",
+          "name": "formatRunDoctor",
+          "isPub": true,
+          "line": 202,
+          "sig": "export function formatRunDoctor(r: RunDoctorResult): string {"
+        },
+        {
+          "kind": "function",
+          "name": "isConclusionTrustworthy",
+          "isPub": true,
+          "line": 223,
+          "sig": "export function isConclusionTrustworthy(r: RunDoctorResult): boolean {"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-doctor.ts",
+      "lines": 486,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "SandboxMarker",
+          "isPub": true,
+          "line": 50,
+          "sig": "export interface SandboxMarker {"
+        },
+        {
+          "kind": "const",
+          "name": "MARKER_RELATIVE_PATH",
+          "isPub": true,
+          "line": 78,
+          "sig": "export const MARKER_RELATIVE_PATH = 'sandbox/installed.json';"
+        },
+        {
+          "kind": "interface",
+          "name": "ObservedState",
+          "isPub": true,
+          "line": 89,
+          "sig": "export interface ObservedState {"
+        },
+        {
+          "kind": "type",
+          "name": "DoctorSeverity",
+          "isPub": true,
+          "line": 102,
+          "sig": "export type DoctorSeverity = 'ok' | 'warn' | 'error';"
+        },
+        {
+          "kind": "interface",
+          "name": "DoctorFinding",
+          "isPub": true,
+          "line": 104,
+          "sig": "export interface DoctorFinding {"
+        },
+        {
+          "kind": "interface",
+          "name": "DoctorResult",
+          "isPub": true,
+          "line": 133,
+          "sig": "export interface DoctorResult {"
+        },
+        {
+          "kind": "type",
+          "name": "MarkerRead",
+          "isPub": true,
+          "line": 150,
+          "sig": "export type MarkerRead ="
+        },
+        {
+          "kind": "function",
+          "name": "readMarker",
+          "isPub": true,
+          "line": 162,
+          "sig": "export function readMarker(jlcHome: string): MarkerRead {"
+        },
+        {
+          "kind": "function",
+          "name": "doctor",
+          "isPub": true,
+          "line": 239,
+          "sig": "export function doctor(jlcHome: string, observed: ObservedState): DoctorResult {"
+        },
+        {
+          "kind": "function",
+          "name": "formatDoctor",
+          "isPub": true,
+          "line": 433,
+          "sig": "export function formatDoctor(r: DoctorResult): string {"
+        },
+        {
+          "kind": "function",
+          "name": "checkNoAccountsInUnelevated",
+          "isPub": true,
+          "line": 455,
+          "sig": "export function checkNoAccountsInUnelevated(marker: SandboxMarker): DoctorFinding | null {"
+        },
+        {
+          "kind": "function",
+          "name": "probeDirectories",
+          "isPub": true,
+          "line": 475,
+          "sig": "export function probeDirectories(paths: readonly string[]): { path: string; exists: boolean }[] {"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-exec.ts",
+      "lines": 442,
+      "items": [
+        {
+          "kind": "const",
+          "name": "MAX_STDOUT_BYTES",
+          "isPub": true,
+          "line": 61,
+          "sig": "export const MAX_STDOUT_BYTES = 20 * 1024;"
+        },
+        {
+          "kind": "const",
+          "name": "MAX_STDERR_BYTES",
+          "isPub": true,
+          "line": 63,
+          "sig": "export const MAX_STDERR_BYTES = 8 * 1024;"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_TIMEOUT_MS",
+          "isPub": true,
+          "line": 65,
+          "sig": "export const DEFAULT_TIMEOUT_MS = 120_000;"
+        },
+        {
+          "kind": "interface",
+          "name": "ExecResult",
+          "isPub": true,
+          "line": 70,
+          "sig": "export interface ExecResult {"
+        },
+        {
+          "kind": "interface",
+          "name": "ExecOptions",
+          "isPub": true,
+          "line": 118,
+          "sig": "export interface ExecOptions {"
+        },
+        {
+          "kind": "function",
+          "name": "truncate",
+          "isPub": true,
+          "line": 159,
+          "sig": "export function truncate("
+        },
+        {
+          "kind": "function",
+          "name": "looksBinary",
+          "isPub": true,
+          "line": 182,
+          "sig": "export function looksBinary(buf: Buffer): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "execConfined",
+          "isPub": true,
+          "line": 194,
+          "sig": "export function execConfined("
+        }
+      ]
+    },
+    {
+      "file": "sandbox-mode.ts",
+      "lines": 233,
+      "items": [
+        {
+          "kind": "const",
+          "name": "ESCALATION_LADDER",
+          "isPub": true,
+          "line": 48,
+          "sig": "export const ESCALATION_LADDER: Readonly<Record<SandboxMode, readonly SandboxMode[]>> = {"
+        },
+        {
+          "kind": "function",
+          "name": "modeWidth",
+          "isPub": true,
+          "line": 55,
+          "sig": "export function modeWidth(mode: SandboxMode): number {"
+        },
+        {
+          "kind": "function",
+          "name": "isWider",
+          "isPub": true,
+          "line": 67,
+          "sig": "export function isWider(target: SandboxMode, current: SandboxMode): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "resolveMode",
+          "isPub": true,
+          "line": 82,
+          "sig": "export function resolveMode("
+        },
+        {
+          "kind": "function",
+          "name": "isSandboxMode",
+          "isPub": true,
+          "line": 94,
+          "sig": "export function isSandboxMode(value: string): value is SandboxMode {"
+        },
+        {
+          "kind": "type",
+          "name": "EscalationDecision",
+          "isPub": true,
+          "line": 101,
+          "sig": "export type EscalationDecision ="
+        },
+        {
+          "kind": "interface",
+          "name": "EscalationRequest",
+          "isPub": true,
+          "line": 113,
+          "sig": "export interface EscalationRequest {"
+        },
+        {
+          "kind": "function",
+          "name": "checkEscalation",
+          "isPub": true,
+          "line": 140,
+          "sig": "export function checkEscalation(req: EscalationRequest): EscalationDecision {"
+        },
+        {
+          "kind": "class",
+          "name": "EscalationLedger",
+          "isPub": true,
+          "line": 192,
+          "sig": "export class EscalationLedger {"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-provider.ts",
+      "lines": 421,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "RustPolicy",
+          "isPub": true,
+          "line": 71,
+          "sig": "export interface RustPolicy {"
+        },
+        {
+          "kind": "function",
+          "name": "modeToWriteScope",
+          "isPub": true,
+          "line": 126,
+          "sig": "export function modeToWriteScope(mode: SandboxPolicy['mode']): string {"
+        },
+        {
+          "kind": "function",
+          "name": "toRustPolicy",
+          "isPub": true,
+          "line": 155,
+          "sig": "export function toRustPolicy(policy: SandboxPolicy): RustPolicy {"
+        },
+        {
+          "kind": "interface",
+          "name": "WindowsBackendOptions",
+          "isPub": true,
+          "line": 242,
+          "sig": "export interface WindowsBackendOptions {"
+        },
+        {
+          "kind": "class",
+          "name": "WindowsRestrictedTokenProvider",
+          "isPub": true,
+          "line": 272,
+          "sig": "export class WindowsRestrictedTokenProvider implements SandboxProvider {"
+        },
+        {
+          "kind": "function",
+          "name": "policyWithTemp",
+          "isPub": true,
+          "line": 406,
+          "sig": "export function policyWithTemp("
+        }
+      ]
+    },
+    {
+      "file": "sandbox-recon.ts",
+      "lines": 298,
+      "items": [
+        {
+          "kind": "interface",
+          "name": "ReconAccount",
+          "isPub": true,
+          "line": 35,
+          "sig": "export interface ReconAccount {"
+        },
+        {
+          "kind": "interface",
+          "name": "ReconError",
+          "isPub": true,
+          "line": 47,
+          "sig": "export interface ReconError {"
+        },
+        {
+          "kind": "interface",
+          "name": "ReconGroups",
+          "isPub": true,
+          "line": 52,
+          "sig": "export interface ReconGroups {"
+        },
+        {
+          "kind": "interface",
+          "name": "ReconElevated",
+          "isPub": true,
+          "line": 57,
+          "sig": "export interface ReconElevated {"
+        },
+        {
+          "kind": "interface",
+          "name": "ReconWfpRules",
+          "isPub": true,
+          "line": 63,
+          "sig": "export interface ReconWfpRules {"
+        },
+        {
+          "kind": "interface",
+          "name": "ReconWfpUnavailable",
+          "isPub": true,
+          "line": 73,
+          "sig": "export interface ReconWfpUnavailable {"
+        },
+        {
+          "kind": "type",
+          "name": "ReconLine",
+          "isPub": true,
+          "line": 78,
+          "sig": "export type ReconLine ="
+        },
+        {
+          "kind": "interface",
+          "name": "ReconResult",
+          "isPub": true,
+          "line": 88,
+          "sig": "export interface ReconResult {"
+        },
+        {
+          "kind": "function",
+          "name": "parseRecon",
+          "isPub": true,
+          "line": 112,
+          "sig": "export function parseRecon(ndjson: string): ReconResult {"
+        },
+        {
+          "kind": "const",
+          "name": "OUR_ACCOUNT_PREFIX",
+          "isPub": true,
+          "line": 218,
+          "sig": "export const OUR_ACCOUNT_PREFIX = 'JlcSandbox';"
+        },
+        {
+          "kind": "const",
+          "name": "OUR_GROUP_PREFIX",
+          "isPub": true,
+          "line": 219,
+          "sig": "export const OUR_GROUP_PREFIX = 'JlcSandbox';"
+        },
+        {
+          "kind": "function",
+          "name": "isOurAccount",
+          "isPub": true,
+          "line": 230,
+          "sig": "export function isOurAccount(name: string): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "isOurGroup",
+          "isPub": true,
+          "line": 235,
+          "sig": "export function isOurGroup(name: string): boolean {"
+        },
+        {
+          "kind": "function",
+          "name": "filterOurs",
+          "isPub": true,
+          "line": 246,
+          "sig": "export function filterOurs(recon: ReconResult): {"
+        },
+        {
+          "kind": "function",
+          "name": "toObservedState",
+          "isPub": true,
+          "line": 263,
+          "sig": "export function toObservedState("
+        },
+        {
+          "kind": "function",
+          "name": "reconLimitations",
+          "isPub": true,
+          "line": 285,
+          "sig": "export function reconLimitations(recon: ReconResult): readonly string[] {"
+        }
+      ]
+    },
+    {
+      "file": "sandbox-seam.ts",
+      "lines": 449,
+      "items": [
+        {
+          "kind": "type",
+          "name": "SandboxMode",
+          "isPub": true,
+          "line": 57,
+          "sig": "export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';"
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_SANDBOX_MODE",
+          "isPub": true,
+          "line": 60,
+          "sig": "export const DEFAULT_SANDBOX_MODE: SandboxMode = 'read-only';"
+        },
+        {
+          "kind": "type",
+          "name": "Enforcement",
+          "isPub": true,
+          "line": 73,
+          "sig": "export type Enforcement = 'full' | 'partial';"
+        },
+        {
+          "kind": "type",
+          "name": "SandboxBackend",
+          "isPub": true,
+          "line": 78,
+          "sig": "export type SandboxBackend ="
+        },
+        {
+          "kind": "const",
+          "name": "BACKEND_ENFORCEMENT",
+          "isPub": true,
+          "line": 88,
+          "sig": "export const BACKEND_ENFORCEMENT: Readonly<Record<SandboxBackend, Enforcement>> = {"
+        },
+        {
+          "kind": "type",
+          "name": "NetworkPolicy",
+          "isPub": true,
+          "line": 106,
+          "sig": "export type NetworkPolicy ="
+        },
+        {
+          "kind": "const",
+          "name": "DEFAULT_NETWORK",
+          "isPub": true,
+          "line": 111,
+          "sig": "export const DEFAULT_NETWORK: NetworkPolicy = { kind: 'deny' };"
+        },
+        {
+          "kind": "interface",
+          "name": "SandboxPolicy",
+          "isPub": true,
+          "line": 121,
+          "sig": "export interface SandboxPolicy {"
+        },
+        {
+          "kind": "function",
+          "name": "writableRoots",
+          "isPub": true,
+          "line": 165,
+          "sig": "export function writableRoots(policy: SandboxPolicy): readonly string[] {"
+        },
+        {
+          "kind": "function",
+          "name": "isUnderWritableRoot",
+          "isPub": true,
+          "line": 208,
+          "sig": "export function isUnderWritableRoot(target: string, roots: readonly string[]): boolean {"
+        },
+        {
+          "kind": "interface",
+          "name": "ConfinedCommand",
+          "isPub": true,
+          "line": 223,
+          "sig": "export interface ConfinedCommand {"
+        },
+        {
+          "kind": "class",
+          "name": "SandboxUnavailableError",
+          "isPub": true,
+          "line": 293,
+          "sig": "export class SandboxUnavailableError extends Error {"
+        },
+        {
+          "kind": "interface",
+          "name": "ConfineOptions",
+          "isPub": true,
+          "line": 305,
+          "sig": "export interface ConfineOptions {"
+        },
+        {
+          "kind": "interface",
+          "name": "SandboxProvider",
+          "isPub": true,
+          "line": 312,
+          "sig": "export interface SandboxProvider {"
+        },
+        {
+          "kind": "type",
+          "name": "SandboxPreference",
+          "isPub": true,
+          "line": 336,
+          "sig": "export type SandboxPreference = 'auto' | 'require' | 'forbid';"
+        },
+        {
+          "kind": "interface",
+          "name": "BackendSelection",
+          "isPub": true,
+          "line": 338,
+          "sig": "export interface BackendSelection {"
+        },
+        {
+          "kind": "function",
+          "name": "selectBackend",
+          "isPub": true,
+          "line": 352,
+          "sig": "export function selectBackend("
+        },
+        {
+          "kind": "function",
+          "name": "mustFailClosed",
+          "isPub": true,
+          "line": 401,
+          "sig": "export function mustFailClosed("
+        },
+        {
+          "kind": "interface",
+          "name": "FileFence",
+          "isPub": true,
+          "line": 434,
+          "sig": "export interface FileFence {"
+        },
+        {
+          "kind": "type",
+          "name": "FenceResult",
+          "isPub": true,
+          "line": 439,
+          "sig": "export type FenceResult ="
+        },
+        {
+          "kind": "type",
+          "name": "FenceDenyReason",
+          "isPub": true,
+          "line": 444,
+          "sig": "export type FenceDenyReason ="
+        }
+      ]
+    },
+    {
+      "file": "violation.ts",
+      "lines": 373,
+      "items": [
+        {
+          "kind": "type",
+          "name": "FileViolationReason",
+          "isPub": true,
+          "line": 53,
+          "sig": "export type FileViolationReason ="
+        },
+        {
+          "kind": "const",
+          "name": "SNIPPET_MAX",
+          "isPub": true,
+          "line": 62,
+          "sig": "export const SNIPPET_MAX = 512;"
+        },
+        {
+          "kind": "interface",
+          "name": "FileSystemViolation",
+          "isPub": true,
+          "line": 64,
+          "sig": "export interface FileSystemViolation {"
+        },
+        {
+          "kind": "interface",
+          "name": "NetworkViolation",
+          "isPub": true,
+          "line": 75,
+          "sig": "export interface NetworkViolation {"
+        },
+        {
+          "kind": "interface",
+          "name": "PolicyViolation",
+          "isPub": true,
+          "line": 86,
+          "sig": "export interface PolicyViolation {"
+        },
+        {
+          "kind": "type",
+          "name": "Violation",
+          "isPub": true,
+          "line": 92,
+          "sig": "export type Violation = FileSystemViolation | NetworkViolation | PolicyViolation;"
+        },
+        {
+          "kind": "interface",
+          "name": "ViolationRecord",
+          "isPub": true,
+          "line": 96,
+          "sig": "export interface ViolationRecord {"
+        },
+        {
+          "kind": "function",
+          "name": "clipSnippet",
+          "isPub": true,
+          "line": 113,
+          "sig": "export function clipSnippet(text: string, max: number = SNIPPET_MAX): string {"
+        },
+        {
+          "kind": "function",
+          "name": "fileViolation",
+          "isPub": true,
+          "line": 126,
+          "sig": "export function fileViolation("
+        },
+        {
+          "kind": "function",
+          "name": "networkViolation",
+          "isPub": true,
+          "line": 154,
+          "sig": "export function networkViolation(input: {"
+        },
+        {
+          "kind": "function",
+          "name": "policyViolation",
+          "isPub": true,
+          "line": 174,
+          "sig": "export function policyViolation("
+        },
+        {
+          "kind": "interface",
+          "name": "ViolationSink",
+          "isPub": true,
+          "line": 190,
+          "sig": "export interface ViolationSink {"
+        },
+        {
+          "kind": "class",
+          "name": "MemoryViolationSink",
+          "isPub": true,
+          "line": 200,
+          "sig": "export class MemoryViolationSink implements ViolationSink {"
+        },
+        {
+          "kind": "class",
+          "name": "FileViolationSink",
+          "isPub": true,
+          "line": 230,
+          "sig": "export class FileViolationSink implements ViolationSink {"
+        },
+        {
+          "kind": "function",
+          "name": "defaultViolationPath",
+          "isPub": true,
+          "line": 287,
+          "sig": "export function defaultViolationPath(jlcHome: string): string {"
+        },
+        {
+          "kind": "interface",
+          "name": "ViolationStats",
+          "isPub": true,
+          "line": 293,
+          "sig": "export interface ViolationStats {"
+        },
+        {
+          "kind": "function",
+          "name": "summarize",
+          "isPub": true,
+          "line": 311,
+          "sig": "export function summarize(records: readonly ViolationRecord[], topN = 5): ViolationStats {"
+        },
+        {
+          "kind": "function",
+          "name": "looksLikeSecret",
+          "isPub": true,
+          "line": 358,
+          "sig": "export function looksLikeSecret(text: string): boolean {"
+        }
+      ]
+    }
+  ]
+}

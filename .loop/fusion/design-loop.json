@@ -1,0 +1,44 @@
+{
+  "loop": "fusion-design",
+  "version": 1,
+  "createdAt": "2026-12-01",
+  "purpose": "源码级取百家之所长：把 codex 与 DSH 的沙箱机制逐项对照，产出融合设计。",
+  "inputs": {
+    "codexSource": "%TEMP%/codex-src (github.com/openai/codex)",
+    "dshSource": "%TEMP%/dsh-git (github.com/deepseek-ai/deepseek-harness)",
+    "ourDesign": "docs/permission-sandbox-design.md",
+    "ourCode": ["sandbox/src/**", "local/src/**"],
+    "inventory": ".loop/fusion/inventory.json",
+    "gaps": ".loop/fusion/gaps-v2.json"
+  },
+  "outputs": {
+    "fusionDesign": "docs/permission-sandbox-fusion-design.md",
+    "perCapability": ".loop/fusion/design/<ID>.md"
+  },
+  "round": {
+    "steps": [
+      "1. 读 .loop/fusion/state.json 看进度",
+      "2. 挑下一个待设计的能力 ID（按依赖序，不按字母序）",
+      "3. 源码级读 codex 与 DSH 的对应实现（读源码，不读 README 摘要）",
+      "4. 摘出该能力的完整机制：数据结构、调用序列、错误处理、边界条件",
+      "5. 决定取舍：照 codex / 照 DSH / 融合 / 我们的更好 —— 必须给理由",
+      "6. 写 .loop/fusion/design/<ID>.md，每个采纳点标 来源文件:行号",
+      "7. 更新 docs/permission-sandbox-fusion-design.md",
+      "8. 跑 .loop/verify-fusion-design.cjs 核验",
+      "9. 更新 state.json，提交"
+    ]
+  },
+  "exitCriteria": [
+    "27 个待补能力每个都有 design/<ID>.md",
+    "每个设计点都有源码出处（file:line），无出处标 INCONCLUSIVE",
+    "verify-fusion-design.cjs 全绿",
+    "融合设计文档含完整的实现顺序与依赖图"
+  ],
+  "evidenceRule": "任何结论必须有 codex 或 DSH 的源码行号，或我方实测输出。三者都没有 → INCONCLUSIVE，不写入设计。",
+  "status": "not-started",
+  "capabilities": {
+    "pending": ["A6", "A7", "A8", "A9", "A10", "A11", "A12", "I1", "I2", "I3", "I4", "I5", "I6", "S1", "S2", "S4", "H1", "H2", "H3", "P3", "P4", "W1", "W2", "W3", "Y2", "Y3", "U1"],
+    "designed": [],
+    "inconclusive": []
+  }
+}
