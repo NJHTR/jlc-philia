@@ -37,6 +37,8 @@ name = "probe_acl_repair"
 path = "src/bin/probe_acl_repair.rs"
 
 [dependencies]
+# A6：禁读 glob 展开（与 codex 一致，不自己写遍历器）
+ignore = "0.4"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",

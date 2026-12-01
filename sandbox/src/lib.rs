@@ -11,3 +11,4 @@
 pub mod no_reparse;
 pub mod owner_check;
 pub mod root_guard;
+pub mod deny_read_glob;
