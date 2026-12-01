@@ -19,3 +19,4 @@ pub mod desktop;
 pub mod console;
 pub mod dpapi_store;
 pub mod setup_marker;
+pub mod deny_read_state;
