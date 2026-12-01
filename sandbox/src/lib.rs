@@ -16,3 +16,4 @@ pub mod acl_mutex;
 pub mod accounts;
 pub mod accounts_win;
 pub mod desktop;
+pub mod console;
