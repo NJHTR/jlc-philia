@@ -15,3 +15,4 @@ pub mod deny_read_glob;
 pub mod acl_mutex;
 pub mod accounts;
 pub mod accounts_win;
+pub mod desktop;
