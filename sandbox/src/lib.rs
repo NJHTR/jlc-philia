@@ -17,3 +17,4 @@ pub mod accounts;
 pub mod accounts_win;
 pub mod desktop;
 pub mod console;
+pub mod dpapi_store;
