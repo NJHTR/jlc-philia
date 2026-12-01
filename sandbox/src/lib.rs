@@ -24,3 +24,4 @@ pub mod acl_grant;
 pub mod hide_users;
 pub mod setup_helper;
 pub mod sandbox_policy;
+pub mod network_policy;
