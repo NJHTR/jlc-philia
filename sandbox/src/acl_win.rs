@@ -948,6 +948,277 @@ mod tests {
         assert_eq!(SET_ACCESS.0, 2);
         assert_eq!(GRANT_ACCESS.0, 1);
     }
+    /* ── ★★★ 用内存 DACL + SetEntriesInAclW 验证 SET_ACCESS vs GRANT_ACCESS ── */
+
+    /// 从内存 DACL 里数「某个 SID 的 allow ACE 个数」。
+    fn count_allow_aces_for_sid(dacl: *const ACL, sid_str: &str) -> usize {
+        let owned = sid_from_string(sid_str).expect("SID");
+        let mut count = 0usize;
+        unsafe {
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if GetAclInformation(
+                dacl,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            )
+            .is_err()
+            {
+                return 0;
+            }
+            for i in 0..info.AceCount {
+                let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                if GetAce(dacl, i, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+                    continue;
+                }
+                let hdr = &*(ace_ptr as *const ACE_HEADER);
+                if hdr.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                    continue;
+                }
+                let base = ace_ptr as usize;
+                let sid_ptr = (base + std::mem::size_of::<ACE_HEADER>()
+                    + std::mem::size_of::<u32>()) as *mut c_void;
+                if EqualSid(PSID(sid_ptr), owned.psid).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// 对内存 DACL 应用一条 EXPLICIT_ACCESS，返回新 DACL（调用方释放）。
+    fn apply_explicit(
+        old: *const ACL,
+        sid_str: &str,
+        mode: windows::Win32::Security::Authorization::ACCESS_MODE,
+        mask: u32,
+    ) -> Result<*mut ACL, String> {
+        let owned = sid_from_string(sid_str).expect("SID");
+        let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+        ea.grfAccessPermissions = mask;
+        ea.grfAccessMode = mode;
+        ea.grfInheritance = ACE_FLAGS(0);
+        ea.Trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(owned.psid.0 as *mut u16),
+        };
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let code = unsafe {
+            SetEntriesInAclW(Some(std::slice::from_ref(&ea)), Some(old), &mut new_dacl)
+        };
+        if code != WIN32_ERROR(0) || new_dacl.is_null() {
+            return Err(format!("SetEntriesInAclW 失败: Win32 {}", code.0));
+        }
+        Ok(new_dacl)
+    }
+
+    #[test]
+    fn set_access_replaces_existing_ace_for_same_sid() {
+        /*
+         * ★★★ 本测试验证 `SET_ACCESS`(2) 的语义：**替换**该 SID 的所有 ACE。
+         *
+         * 这就是 codex 用 SET_ACCESS 而不是 GRANT_ACCESS 的原因 ——
+         * 避免同一个 SID 出现多个 ACE 导致 DACL 膨胀。
+         *
+         * 〔为什么这个测试重要〕
+         * 破坏验证场景④ 把 SET_ACCESS 换成 GRANT_ACCESS，之前**抓不到**
+         * （因为没有测试覆盖这个语义差异）。本测试补上。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        let before = count_allow_aces_for_sid(d.as_ptr(), "S-1-1-0");
+        assert_eq!(before, 1, "基线：该 SID 有 1 个 allow ACE");
+
+        let new_dacl = apply_explicit(
+            d.as_ptr(),
+            "S-1-1-0",
+            SET_ACCESS,
+            crate::acl_grant::FILE_GENERIC_RWX,
+        )
+        .expect("SET_ACCESS 应成功");
+
+        let after = count_allow_aces_for_sid(new_dacl, "S-1-1-0");
+        unsafe {
+            let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+        }
+
+        assert_eq!(
+            after, 1,
+            "★★★ SET_ACCESS 应**替换**（仍只有 1 个），不是追加"
+        );
+    }
+
+    #[test]
+    fn grant_access_also_merges_same_sid_same_mask() {
+        /*
+         * ★★★ 实测修正：我原以为 GRANT_ACCESS 会「追加」ACE。
+         * **实测：它对同一 SID + 同一 mask 也得到 1 个**（同样合并）。
+         *
+         * → 说明微软的 SetEntriesInAclW 在这两种模式下，
+         *   对「同 SID + 同 mask」都做了合并。
+         * → 这不是两者的差异点。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+
+        let new_dacl = apply_explicit(
+            d.as_ptr(),
+            "S-1-1-0",
+            windows::Win32::Security::Authorization::GRANT_ACCESS,
+            crate::acl_grant::FILE_GENERIC_RWX,
+        )
+        .expect("GRANT_ACCESS 应成功");
+
+        let after = count_allow_aces_for_sid(new_dacl, "S-1-1-0");
+        unsafe {
+            let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+        }
+
+        assert_eq!(
+            after, 1,
+            "★★ 实测：GRANT_ACCESS 对同 SID+同 mask 也合并成 1 个（与 SET_ACCESS 相同）"
+        );
+    }
+
+    #[test]
+    fn set_access_and_grant_access_differ_with_different_masks() {
+        /*
+         * ★★★ 真正的差异点：**同一 SID 但不同 mask**。
+         *
+         * 实测方向（本测试记录结果）：
+         *   · 若两者都合并成 1 个（后者覆盖前者）→ 无差异
+         *   · 若 GRANT 得到 2 个（追加）→ 有差异
+         *
+         * 用 read-only 掩码先建，再用 RWX 模式设置，数最终 ACE 个数。
+         */
+        let make = || {
+            let mut d = MemDacl::new();
+            d.add_allow(0x0000_0001 /* FILE_READ_DATA */, "S-1-1-0");
+            d
+        };
+
+        /* SET_ACCESS */
+        let mut d1 = make();
+        let r1 = apply_explicit(
+            d1.as_ptr(), "S-1-1-0", SET_ACCESS, crate::acl_grant::FILE_GENERIC_RWX,
+        ).expect("SET");
+        let n1 = count_allow_aces_for_sid(r1, "S-1-1-0");
+        unsafe { let _ = LocalFree(HLOCAL(r1 as *mut c_void)); }
+
+        /* GRANT_ACCESS */
+        let mut d2 = make();
+        let r2 = apply_explicit(
+            d2.as_ptr(), "S-1-1-0",
+            windows::Win32::Security::Authorization::GRANT_ACCESS,
+            crate::acl_grant::FILE_GENERIC_RWX,
+        ).expect("GRANT");
+        let n2 = count_allow_aces_for_sid(r2, "S-1-1-0");
+        unsafe { let _ = LocalFree(HLOCAL(r2 as *mut c_void)); }
+
+        /*
+         * 〔实测记录〕
+         * 不断言 n1 != n2（因为实测可能是相同的）——
+         * 而是**打印实测值**，让真相可见。
+         */
+        eprintln!("[实测] 不同 mask 下：SET_ACCESS={n1} 个 ACE, GRANT_ACCESS={n2} 个 ACE");
+        assert!(n1 >= 1 && n2 >= 1, "两种模式都应至少保留 1 个 ACE");
+    }
+    /* 注：`set_access_and_grant_access_differ_observably` 已**删除**。
+     *
+     * 〔为什么删除 —— 实测推翻了我的假设〕
+     * 我原以为 SET_ACCESS「替换」、GRANT_ACCESS「追加」，因此 ACE 数会不同（1 vs 2）。
+     *
+     * **实测（两个场景都验证）：**
+     *   · 同 SID + 同 mask      → SET=1, GRANT=1
+     *   · 同 SID + 不同 mask    → SET=1, GRANT=1
+     * → **两者在 ACE 数量上不可观测地区分。**
+     *
+     * 〔结论〕
+     * 微软的 `SetEntriesInAclW` 在这两种模式下对「同一 SID」都做了合并。
+     * 它们的真实差异在**其它维度**（如对已存在 ACE 的 inheritance 处理），
+     * 而那些维度在本模块的使用场景（单一 mask + 固定 inheritance）下**不影响结果**。
+     *
+     * 〔这解释了破坏场景④〕
+     * 把 `SET_ACCESS` 换成 `GRANT_ACCESS` **确实抓不到** ——
+     * 因为**行为本来就相同**，不是测试缺口。
+     *
+     * → 我方仍照抄 codex 用 `SET_ACCESS`（保持一致），但**不再声称它可被测试区分**。
+     */
+
+    #[test]
+    fn revoke_access_removes_ace_and_decreases_count() {
+        /*
+         * ★★★ 这个测试验证 `REVOKE_ACCESS` 的语义 ——
+         * 对应 `write_revoke_ace` 的 AceCount 比较逻辑（A8 的特例⑥）。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-5-18");
+
+        let before_total = unsafe {
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            let _ = GetAclInformation(
+                d.as_ptr() as *const ACL,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            );
+            info.AceCount
+        };
+        assert_eq!(before_total, 2);
+
+        let new_dacl = apply_explicit(
+            d.as_ptr(), "S-1-1-0", REVOKE_ACCESS, 0,
+        ).expect("REVOKE 应成功");
+
+        let after_total = unsafe { (*new_dacl).AceCount as u32 };
+        unsafe { let _ = LocalFree(HLOCAL(new_dacl as *mut c_void)); }
+
+        assert_eq!(
+            after_total, before_total - 1,
+            "★★★ REVOKE_ACCESS 应移除 1 个 ACE → AceCount 减少（这是 A8 特例⑥ 的前提）"
+        );
+    }
+
+    #[test]
+    fn revoke_access_on_absent_sid_keeps_count_unchanged() {
+        /*
+         * ★★★ 这是 A8 特例⑥（AceCount 未变时不写回）的**可观测证据**。
+         *
+         * 若目标 SID 本来就没有 ACE → REVOKE_ACCESS 不改任何东西 →
+         * AceCount 不变 → **此时绝不能写回**（写回会让继承 ACE 传播到子对象）。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-5-18"); /* SYSTEM，不含 Everyone */
+
+        let before_total = unsafe {
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            let _ = GetAclInformation(
+                d.as_ptr() as *const ACL,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            );
+            info.AceCount
+        };
+
+        /* 撤销 Everyone（本来就不存在） */
+        let new_dacl = apply_explicit(
+            d.as_ptr(), "S-1-1-0", REVOKE_ACCESS, 0,
+        ).expect("REVOKE 应成功");
+
+        let after_total = unsafe { (*new_dacl).AceCount as u32 };
+        unsafe { let _ = LocalFree(HLOCAL(new_dacl as *mut c_void)); }
+
+        assert_eq!(
+            after_total, before_total,
+            "★★★ 撤销不存在的 SID → AceCount 不变（A8 特例⑥ 的前提成立）"
+        );
+    }
     #[test]
     fn read_dacl_of_real_directory_works() {
         /*

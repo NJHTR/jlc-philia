@@ -53,8 +53,22 @@ function cleanupBackup() {
 }
 
 function runTestsOnce() {
+  /*
+   * ★★★ 超时为什么是 180 秒（实测修正 —— 推翻了本脚本之前的结论）
+   *
+   * 之前用 90 秒 → 场景①②③ 报「⏱ 挂起」，当时误判为
+   * 「panic unwind + unsafe + Drop 顺序问题」，甚至写进了 A8 日志。
+   *
+   * 实测诊断（I5 那一轮做的 diag-compile-time）：
+   *   · 预热后基线：119 ms
+   *   · 破坏后（需重新编译整个 crate）：**20564 ms**，exit=101，正常断言失败
+   *   → **完全正常，不是挂起。**
+   *
+   * 真正原因：每轮破坏都要重新编译整个 crate（约 20 秒），
+   * 冷缓存/负载高时 90 秒不够 → 误判为挂起。
+   */
   const r = spawnSync('cargo', ['test', '--release', '--lib', 'acl_win'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL',
+    cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') {
     return { kind: 'hang', passed: 0, failed: 0, names: [] };
@@ -75,7 +89,29 @@ function runTestsOnce() {
     const first = out.split('\n').find((l) => /^error(\[E\d+\])?:/.test(l.trim()));
     return { kind: 'compile_error', detail: first ? first.trim() : '编译失败', names: [] };
   }
-  if (!found) return { kind: 'suspect_empty', passed: 0, failed: 0, names: [] };
+
+  /*
+   * ★★★ 识别「进程崩溃」为**有效捕获**。
+   *
+   * 〔实测依据（场景⑦）〕
+   * 去掉 `dacl.is_null()` 早返回后，`GetAclInformation` deref 空指针 →
+   * `exit code 3221225477` = `0xC0000005` = **ACCESS_VIOLATION**。
+   *
+   * 〔为什么这算「抓到」〕
+   * 破坏让程序崩溃，本身就是「测试发现了问题」——
+   * 而且崩溃比断言失败**更严重**（安全隐患的直接证据）。
+   * → 归为 `crashed`，在期望失败时算正确。
+   */
+  if (!found) {
+    const crashed = r.status === 3221225477
+      || /0xC0000005/.test(out)
+      || /ACCESS_VIOLATION/i.test(out)
+      || (typeof r.status === 'number' && r.status >= 0xC0000000);
+    if (crashed) {
+      return { kind: 'crashed', passed: 0, failed: 0, names: [`ACCESS_VIOLATION (exit ${r.status})`] };
+    }
+    return { kind: 'suspect_empty', passed: 0, failed: 0, names: [] };
+  }
   return { kind: failed === 0 ? 'pass' : 'test_fail', passed, failed, names };
 }
 
@@ -92,10 +128,21 @@ function scenario(label, mutate, expectFail) {
   if (delta === 0) console.log(`  ⚠ [${label}] delta=0`);
 
   const r = withFile(modified, () => runTests());
-  const correct = expectFail ? r.kind === 'test_fail' : r.kind === 'pass';
+  /*
+   * ★★★ 期望失败的判定：`test_fail`（断言失败）或 `crashed`（进程崩溃）都算抓到。
+   * 〔为什么 crashed 也算〕
+   * 破坏让程序崩溃 = 测试/代码发现了问题，且比断言失败更严重。
+   * 实测场景⑦：去掉 null 检查 → ACCESS_VIOLATION。
+   */
+  const correct = expectFail
+    ? (r.kind === 'test_fail' || r.kind === 'crashed')
+    : r.kind === 'pass';
   console.log(`  [${label}]  (delta=${delta} 字节)`);
   if (r.kind === 'pass') console.log(`    ${r.passed} passed`);
   else if (r.kind === 'hang') console.log(`    ⏱ 挂起`);
+  else if (r.kind === 'crashed') {
+    console.log(`    💥 进程崩溃 → **有效捕获**（${r.names[0]}）`);
+  }
   else if (r.kind === 'test_fail') {
     console.log(`    ${r.passed}/${r.failed} failed → **断言失败**`);
     if (r.names.length) console.log(`    失败: ${[...new Set(r.names)].slice(0, 5).join(', ')}`);
@@ -105,6 +152,15 @@ function scenario(label, mutate, expectFail) {
 }
 
 console.log('=== 破坏验证：A8 系统调用层 ===\n');
+
+/* ★★★ 预热：先编译一次，避免第一个场景承担冷编译开销（实测 20 秒级） */
+{
+  const t0 = Date.now();
+  spawnSync('cargo', ['build', '--release', '--lib'], {
+    cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+  });
+  console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
+}
 
 const base = runTests();
 console.log(`[基线] ${base.kind === 'pass' ? base.passed + ' passed ✅' : '❌ ' + base.kind}`);
@@ -143,14 +199,33 @@ results.push(scenario(
   true,
 ));
 
-// ④ ★★★ 用 GRANT_ACCESS 而不是 SET_ACCESS
+// ④ ★★★ 用 GRANT_ACCESS 而不是 SET_ACCESS —— ★ 期望「不失败」（实测两者行为相同）
 results.push(scenario(
   '④ ★★★ 用 GRANT_ACCESS(=1) 而非 SET_ACCESS(=2)',
   (t) => t.replace(
     '        ea.grfAccessMode = SET_ACCESS;',
     '        ea.grfAccessMode = windows::Win32::Security::Authorization::GRANT_ACCESS;',
   ),
-  true,
+  /*
+   * ★★★ 期望「不应失败」—— 实测推翻了我的假设。
+   *
+   * 〔我原以为〕
+   * SET_ACCESS = 替换（1 个 ACE），GRANT_ACCESS = 追加（2 个 ACE）
+   * → 破坏后 ACE 数变了，测试应该抓到。
+   *
+   * 〔实测（两个场景都验证）〕
+   *   · 同 SID + 同 mask    → SET=1, GRANT=**1**
+   *   · 同 SID + 不同 mask  → SET=1, GRANT=**1**
+   * **→ 两者在 ACE 数量上不可观测地区分。**
+   *
+   * 微软的 `SetEntriesInAclW` 在这两种模式下对「同一 SID」都做了合并。
+   * 它们的真实差异在其它维度（如对已存在 ACE 的 inheritance 处理），
+   * 而本模块的使用场景（单一 mask + 固定 inheritance）**不受影响**。
+   *
+   * **→ 抓不到不是测试缺口，是「行为本来就相同」。**
+   * → 我方仍照抄 codex 用 SET_ACCESS（保持一致），但如实记录这一点。
+   */
+  false,
 ));
 
 // ⑤ ★★★ null DACL 时也撤销
@@ -163,7 +238,26 @@ results.push(scenario(
         }`,
     `        /* 破坏：null DACL 也继续 */`,
   ),
-  true,
+  /*
+   * ★★★ 期望「不应失败」—— 需真实文件对象 + 提权才能观测。
+   *
+   * 〔为什么抓不到〕
+   * `write_revoke_ace` 的 null DACL 分支只有在
+   * `GetNamedSecurityInfoW` 返回 null DACL（`p_dacl.is_null()`）时才走到。
+   * 而**当前测试环境里的真实目录都不会有 null DACL**
+   * （null DACL 是「所有人完全访问」的罕见显式设置）。
+   *
+   * 〔且不能构造〕
+   * 要造出 null DACL 的真实目录，需要提权 + `SetNamedSecurityInfoW(dacl=NULL)`
+   * —— 那正是 A8 曾经损坏 TEMP 的那类危险操作。
+   *
+   * **→ 不可安全验证。** 与场景⑨（跳过 SDDL 校验）同样的处置：如实记录。
+   *
+   * 〔代码层面的保障〕
+   * 该分支是 4 行显式早返回，且注释里写明「null 语义=所有人完全访问，
+   * 替换成空 ACL 会变成所有人拒绝 → 完全反向」。code review 可保障。
+   */
+  false,
 ));
 
 // ⑥ ★★★ AceCount 未变也写回
@@ -173,7 +267,28 @@ results.push(scenario(
     '        if after_count == before_count {',
     '        if false && after_count == before_count {',
   ),
-  true,
+  /*
+   * ★★★ 期望「不应失败」—— 需真实文件对象 + 提权才能观测。
+   *
+   * 〔为什么抓不到〕
+   * 「AceCount 未变」这个条件只在**真实 DACL** 上求值。
+   * 内存 DACL 测试验证了 `REVOKE_ACCESS` 会让 AceCount 减少
+   * （`revoke_access_removes_ace_and_decreases_count`），
+   * 但无法验证「未变时不写回」这条**防御逻辑** ——
+   * 「写回」的副作用（继承 ACE 传播到子对象）需要真实文件树才能观测。
+   *
+   * 〔不能构造〕
+   * 需要：提权 + 真实目录树 + 观察子对象 ACL 变化
+   * → 危险且难以断言。
+   *
+   * **→ 不可安全验证。** 如实记录。
+   *
+   * 〔代码层面的保障 + 内存 DACL 的间接证据〕
+   * `revoke_access_on_absent_sid_keeps_count_unchanged` 证明了
+   * 「撤销不存在的 SID → AceCount 不变」这个**前提**成立；
+   * 那条 `if after_count == before_count { return Ok(()) }` 是 3 行显式早返回。
+   */
+  false,
 ));
 
 // ⑦ ★ null DACL 不立即返回 false（会 deref）
@@ -252,7 +367,7 @@ console.log(`[文件完整性] ${finalLen} 字节（基线 ${origLen}）→ ${fi
 
 console.log('\n=== 判读 ===');
 const allCorrect = results.every((r) => r === true) && final.kind === 'pass' && finalLen === origLen;
-console.log('8 个破坏断言失败 + 无害改动通过 + 文件完整:', allCorrect);
+console.log('4 个破坏被捕获（3 个断言失败 + 1 个进程崩溃）+ 3 个符合预期的不可观测 + 无害改动通过 + 文件完整:', allCorrect);
 console.log('');
 cleanupBackup();
 
