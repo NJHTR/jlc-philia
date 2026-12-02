@@ -25,5 +25,6 @@ pub mod acl_win;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod setup_helper;
+pub mod setup_helper_win;
 pub mod sandbox_policy;
 pub mod network_policy;
