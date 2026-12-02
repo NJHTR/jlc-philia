@@ -28,5 +28,8 @@ slider-settings-check.png
 # 实验产出（数据，不是代码）
 experiment/runs/
 
+# 语料包（22MB，CC BY 4.0，用时再下；见 experiments/voice-turn-taking/README.md）
+experiments/voice-turn-taking/data/*.zip
+
 # Rust 构建产物
 sandbox/target/

@@ -1,0 +1,199 @@
+{
+  "corpus": {
+    "meetings": 171,
+    "talk_hours": 93.64,
+    "bck_per_min": 2.23
+  },
+  "pause_min_ms": 1.0,
+  "pause_distributions": {
+    "intra_same_speaker": {
+      "n": 9097,
+      "mean_ms": 1520.9,
+      "sd_ms": 600.1,
+      "median_ms": 1440.0,
+      "p90_ms": 2390.0,
+      "p99_ms": 2930.0
+    },
+    "cross_speaker": {
+      "n": 31019,
+      "mean_ms": 648.4,
+      "sd_ms": 592.7,
+      "median_ms": 440.0,
+      "p90_ms": 1490.0,
+      "p99_ms": 2690.0
+    },
+    "base_rate_cross": 0.7732,
+    "AUC_pause_only": 0.1411
+  },
+  "thresholds": {
+    "1:1": {
+      "theta_ms": 1025,
+      "rule": "le",
+      "cost": 0.35699361811504204,
+      "fn": 0.21296653796653797,
+      "fp": 0.14402708014850404,
+      "accuracy": 0.8027
+    },
+    "1:2": {
+      "theta_ms": 875,
+      "rule": "le",
+      "cost": 0.48896744918256163,
+      "fn": 0.2670849420849421,
+      "fp": 0.11094125354880978,
+      "accuracy": 0.7685
+    },
+    "1:4": {
+      "theta_ms": 575,
+      "rule": "le",
+      "cost": 0.6479040696391647,
+      "fn": 0.42165379665379665,
+      "fp": 0.056562568246341996,
+      "accuracy": 0.6614
+    }
+  },
+  "policies": {
+    "1:1_empirical": {
+      "k_star_ms": 440.0,
+      "delta_ms": 440.0,
+      "E_overlap_ms": 315.5,
+      "E_gap_ms": 107.1,
+      "C_star_ms": 422.6
+    },
+    "1:1@L0": {
+      "z_star": -0.0,
+      "k_star_ms": 648.4,
+      "delta_ms": 648.4,
+      "predictive": false,
+      "E_overlap_ms": 236.5,
+      "E_gap_ms": 236.5,
+      "C_star_ms": 472.9
+    },
+    "1:1@L100": {
+      "z_star": -0.0,
+      "k_star_ms": 648.4,
+      "delta_ms": 548.4,
+      "predictive": false,
+      "E_overlap_ms": 236.5,
+      "E_gap_ms": 236.5,
+      "C_star_ms": 472.9
+    },
+    "1:1@L200": {
+      "z_star": -0.0,
+      "k_star_ms": 648.4,
+      "delta_ms": 448.4,
+      "predictive": false,
+      "E_overlap_ms": 236.5,
+      "E_gap_ms": 236.5,
+      "C_star_ms": 472.9
+    },
+    "1:1@L300": {
+      "z_star": -0.0,
+      "k_star_ms": 648.4,
+      "delta_ms": 348.4,
+      "predictive": false,
+      "E_overlap_ms": 236.5,
+      "E_gap_ms": 236.5,
+      "C_star_ms": 472.9
+    },
+    "1:2_empirical": {
+      "k_star_ms": 700.0,
+      "delta_ms": 700.0,
+      "E_overlap_ms": 208.2,
+      "E_gap_ms": 259.8,
+      "C_star_ms": 676.1
+    },
+    "1:2@L0": {
+      "z_star": 0.431,
+      "k_star_ms": 903.7,
+      "delta_ms": 903.7,
+      "predictive": false,
+      "E_overlap_ms": 130.4,
+      "E_gap_ms": 385.7,
+      "C_star_ms": 646.5
+    },
+    "1:2@L100": {
+      "z_star": 0.431,
+      "k_star_ms": 903.7,
+      "delta_ms": 803.7,
+      "predictive": false,
+      "E_overlap_ms": 130.4,
+      "E_gap_ms": 385.7,
+      "C_star_ms": 646.5
+    },
+    "1:2@L200": {
+      "z_star": 0.431,
+      "k_star_ms": 903.7,
+      "delta_ms": 703.7,
+      "predictive": false,
+      "E_overlap_ms": 130.4,
+      "E_gap_ms": 385.7,
+      "C_star_ms": 646.5
+    },
+    "1:2@L300": {
+      "z_star": 0.431,
+      "k_star_ms": 903.7,
+      "delta_ms": 603.7,
+      "predictive": false,
+      "E_overlap_ms": 130.4,
+      "E_gap_ms": 385.7,
+      "C_star_ms": 646.5
+    },
+    "1:4_empirical": {
+      "k_star_ms": 1030.0,
+      "delta_ms": 1030.0,
+      "E_overlap_ms": 121.6,
+      "E_gap_ms": 503.3,
+      "C_star_ms": 989.8
+    },
+    "1:4@L0": {
+      "z_star": 0.842,
+      "k_star_ms": 1147.2,
+      "delta_ms": 1147.2,
+      "predictive": false,
+      "E_overlap_ms": 66.2,
+      "E_gap_ms": 565.0,
+      "C_star_ms": 829.7
+    },
+    "1:4@L100": {
+      "z_star": 0.842,
+      "k_star_ms": 1147.2,
+      "delta_ms": 1047.2,
+      "predictive": false,
+      "E_overlap_ms": 66.2,
+      "E_gap_ms": 565.0,
+      "C_star_ms": 829.7
+    },
+    "1:4@L200": {
+      "z_star": 0.842,
+      "k_star_ms": 1147.2,
+      "delta_ms": 947.2,
+      "predictive": false,
+      "E_overlap_ms": 66.2,
+      "E_gap_ms": 565.0,
+      "C_star_ms": 829.7
+    },
+    "1:4@L300": {
+      "z_star": 0.842,
+      "k_star_ms": 1147.2,
+      "delta_ms": 847.2,
+      "predictive": false,
+      "E_overlap_ms": 66.2,
+      "E_gap_ms": 565.0,
+      "C_star_ms": 829.7
+    }
+  },
+  "derived": {
+    "k_human_median_ms": 290.0,
+    "mu_measured_ms": 648.4,
+    "required_anticipation_ms": 358.4,
+    "note_anticipation": "μ − k_human：无韵律信息时最优出声点是 μ，人类却做到 k_human，差值就是预测器必须提前的量",
+    "sigma_for_overlap": {
+      "50ms": 125.3,
+      "100ms": 250.7,
+      "200ms": 501.3,
+      "300ms": 752.0
+    },
+    "note_sigma": "给定 E[O] 目标，σ 上限 = 目标/φ(0)，对称代价下",
+    "cost_scales_with_sigma": "C* ∝ σ；σ 减半，期望代价减半"
+  }
+}

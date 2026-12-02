@@ -1,0 +1,1622 @@
+{
+  "corpus": "AMI (CC BY 4.0), annotations only",
+  "intra_gap_s": 0.5,
+  "meetings": 171,
+  "total_hours": 96.71,
+  "total_turns": 94435,
+  "total_words": 978214,
+  "fto": {
+    "n": 48664,
+    "mean_ms": 835.6,
+    "median_ms": 280.0,
+    "mode_ms": 250,
+    "p10_ms": -1010.0,
+    "p25_ms": -360.0,
+    "p75_ms": 1166.0,
+    "p90_ms": 3600.0,
+    "overlap_pct": 36.83,
+    "gap_0_200_pct": 9.29,
+    "gap_200_500_pct": 12.86,
+    "gap_500_700_pct": 6.16,
+    "gap_ge_700_pct": 34.86
+  },
+  "interruption_proxy": {
+    "n": 13305,
+    "pct_of_offsets": 27.34,
+    "definition": "fto < -200ms AND new turn >= 1.0s"
+  },
+  "backchannel": {
+    "count": 12536,
+    "per_min": 2.16,
+    "in_overlap_pct": 99.8,
+    "note": "复合格 AMI 对话行为 ami_da_1 (Backchannel)；百分比=发生在他人 turn 内部的比例"
+  },
+  "speakers": {
+    "A": {
+      "turns": 25795,
+      "talk_s": 104069.9,
+      "talk_share_pct": 29.9,
+      "mean_turn_s": 4.03,
+      "bck": 3685,
+      "bck_per_min": 2.12,
+      "median_fto_ms": 330.0
+    },
+    "E": {
+      "turns": 588,
+      "talk_s": 3078.2,
+      "talk_share_pct": 0.9,
+      "mean_turn_s": 5.24,
+      "bck": 0,
+      "bck_per_min": 0.0,
+      "median_fto_ms": 505.0
+    },
+    "D": {
+      "turns": 22068,
+      "talk_s": 75255.5,
+      "talk_share_pct": 21.6,
+      "mean_turn_s": 3.41,
+      "bck": 2850,
+      "bck_per_min": 2.27,
+      "median_fto_ms": 260.0
+    },
+    "B": {
+      "turns": 23799,
+      "talk_s": 91149.1,
+      "talk_share_pct": 26.2,
+      "mean_turn_s": 3.83,
+      "bck": 3068,
+      "bck_per_min": 2.02,
+      "median_fto_ms": 270.0
+    },
+    "C": {
+      "turns": 22185,
+      "talk_s": 77368.2,
+      "talk_share_pct": 22.2,
+      "mean_turn_s": 3.49,
+      "bck": 2933,
+      "bck_per_min": 2.27,
+      "median_fto_ms": 250.0
+    }
+  },
+  "per_meeting": [
+    {
+      "meeting": "EN2001a",
+      "span_s": 5129.2,
+      "turns": 1016,
+      "words": 16093,
+      "bck": 0,
+      "median_ms": 410.0,
+      "overlap_pct": 32.69
+    },
+    {
+      "meeting": "EN2001b",
+      "span_s": 3438.9,
+      "turns": 668,
+      "words": 9940,
+      "bck": 0,
+      "median_ms": 565.0,
+      "overlap_pct": 29.81
+    },
+    {
+      "meeting": "EN2001d",
+      "span_s": 3348.8,
+      "turns": 689,
+      "words": 10201,
+      "bck": 0,
+      "median_ms": 530.0,
+      "overlap_pct": 31.84
+    },
+    {
+      "meeting": "EN2001e",
+      "span_s": 3963.6,
+      "turns": 812,
+      "words": 12778,
+      "bck": 0,
+      "median_ms": 265.0,
+      "overlap_pct": 38.13
+    },
+    {
+      "meeting": "EN2002a",
+      "span_s": 2142.0,
+      "turns": 848,
+      "words": 7516,
+      "bck": 0,
+      "median_ms": 190.0,
+      "overlap_pct": 41.94
+    },
+    {
+      "meeting": "EN2002b",
+      "span_s": 1782.1,
+      "turns": 554,
+      "words": 6002,
+      "bck": 0,
+      "median_ms": 203.0,
+      "overlap_pct": 39.84
+    },
+    {
+      "meeting": "EN2002c",
+      "span_s": 2869.0,
+      "turns": 678,
+      "words": 10595,
+      "bck": 0,
+      "median_ms": 220.0,
+      "overlap_pct": 41.26
+    },
+    {
+      "meeting": "EN2002d",
+      "span_s": 2187.2,
+      "turns": 816,
+      "words": 7739,
+      "bck": 0,
+      "median_ms": 80.0,
+      "overlap_pct": 45.43
+    },
+    {
+      "meeting": "EN2003a",
+      "span_s": 2226.1,
+      "turns": 499,
+      "words": 6342,
+      "bck": 0,
+      "median_ms": 785.0,
+      "overlap_pct": 21.48
+    },
+    {
+      "meeting": "EN2004a",
+      "span_s": 3445.6,
+      "turns": 1015,
+      "words": 9951,
+      "bck": 0,
+      "median_ms": -65.0,
+      "overlap_pct": 52.4
+    },
+    {
+      "meeting": "EN2005a",
+      "span_s": 5297.8,
+      "turns": 755,
+      "words": 15419,
+      "bck": 0,
+      "median_ms": 100.0,
+      "overlap_pct": 45.59
+    },
+    {
+      "meeting": "EN2006a",
+      "span_s": 3513.2,
+      "turns": 1252,
+      "words": 9049,
+      "bck": 0,
+      "median_ms": 759.5,
+      "overlap_pct": 25.83
+    },
+    {
+      "meeting": "EN2006b",
+      "span_s": 2985.0,
+      "turns": 1069,
+      "words": 6878,
+      "bck": 0,
+      "median_ms": 805.0,
+      "overlap_pct": 25.91
+    },
+    {
+      "meeting": "EN2009b",
+      "span_s": 2230.6,
+      "turns": 463,
+      "words": 8188,
+      "bck": 0,
+      "median_ms": 64.0,
+      "overlap_pct": 49.19
+    },
+    {
+      "meeting": "EN2009c",
+      "span_s": 2947.2,
+      "turns": 619,
+      "words": 10470,
+      "bck": 0,
+      "median_ms": 235.0,
+      "overlap_pct": 42.5
+    },
+    {
+      "meeting": "EN2009d",
+      "span_s": 5122.0,
+      "turns": 1242,
+      "words": 18245,
+      "bck": 0,
+      "median_ms": 90.0,
+      "overlap_pct": 45.61
+    },
+    {
+      "meeting": "ES2002a",
+      "span_s": 1059.0,
+      "turns": 275,
+      "words": 2600,
+      "bck": 56,
+      "median_ms": 640.0,
+      "overlap_pct": 28.67
+    },
+    {
+      "meeting": "ES2002b",
+      "span_s": 2151.2,
+      "turns": 463,
+      "words": 6993,
+      "bck": 210,
+      "median_ms": 30.0,
+      "overlap_pct": 49.06
+    },
+    {
+      "meeting": "ES2002c",
+      "span_s": 2406.1,
+      "turns": 534,
+      "words": 7774,
+      "bck": 171,
+      "median_ms": 230.0,
+      "overlap_pct": 40.37
+    },
+    {
+      "meeting": "ES2002d",
+      "span_s": 2398.5,
+      "turns": 813,
+      "words": 7722,
+      "bck": 263,
+      "median_ms": 182.0,
+      "overlap_pct": 35.76
+    },
+    {
+      "meeting": "ES2003a",
+      "span_s": 1124.6,
+      "turns": 136,
+      "words": 2038,
+      "bck": 15,
+      "median_ms": 1040.0,
+      "overlap_pct": 18.52
+    },
+    {
+      "meeting": "ES2003b",
+      "span_s": 2096.1,
+      "turns": 306,
+      "words": 5693,
+      "bck": 66,
+      "median_ms": 360.0,
+      "overlap_pct": 26.11
+    },
+    {
+      "meeting": "ES2003c",
+      "span_s": 2241.4,
+      "turns": 378,
+      "words": 5983,
+      "bck": 53,
+      "median_ms": 460.0,
+      "overlap_pct": 26.94
+    },
+    {
+      "meeting": "ES2003d",
+      "span_s": 2344.8,
+      "turns": 531,
+      "words": 6099,
+      "bck": 52,
+      "median_ms": 435.0,
+      "overlap_pct": 29.03
+    },
+    {
+      "meeting": "ES2004a",
+      "span_s": 1049.0,
+      "turns": 290,
+      "words": 2614,
+      "bck": 94,
+      "median_ms": 460.0,
+      "overlap_pct": 35.43
+    },
+    {
+      "meeting": "ES2004b",
+      "span_s": 2341.8,
+      "turns": 481,
+      "words": 6763,
+      "bck": 172,
+      "median_ms": 250.0,
+      "overlap_pct": 38.46
+    },
+    {
+      "meeting": "ES2004c",
+      "span_s": 2331.8,
+      "turns": 516,
+      "words": 6968,
+      "bck": 159,
+      "median_ms": 310.0,
+      "overlap_pct": 36.69
+    },
+    {
+      "meeting": "ES2004d",
+      "span_s": 2218.6,
+      "turns": 659,
+      "words": 6134,
+      "bck": 96,
+      "median_ms": 435.0,
+      "overlap_pct": 30.91
+    },
+    {
+      "meeting": "ES2005a",
+      "span_s": 306.3,
+      "turns": 86,
+      "words": 747,
+      "bck": 20,
+      "median_ms": 370.0,
+      "overlap_pct": 43.59
+    },
+    {
+      "meeting": "ES2005b",
+      "span_s": 2305.3,
+      "turns": 598,
+      "words": 6190,
+      "bck": 123,
+      "median_ms": 240.0,
+      "overlap_pct": 35.93
+    },
+    {
+      "meeting": "ES2005c",
+      "span_s": 2263.0,
+      "turns": 704,
+      "words": 6694,
+      "bck": 137,
+      "median_ms": 130.0,
+      "overlap_pct": 43.7
+    },
+    {
+      "meeting": "ES2005d",
+      "span_s": 1623.5,
+      "turns": 499,
+      "words": 3797,
+      "bck": 67,
+      "median_ms": 282.0,
+      "overlap_pct": 35.02
+    },
+    {
+      "meeting": "ES2006a",
+      "span_s": 1282.2,
+      "turns": 299,
+      "words": 2777,
+      "bck": 45,
+      "median_ms": 422.0,
+      "overlap_pct": 35.56
+    },
+    {
+      "meeting": "ES2006b",
+      "span_s": 2168.0,
+      "turns": 462,
+      "words": 6201,
+      "bck": 94,
+      "median_ms": 55.0,
+      "overlap_pct": 46.97
+    },
+    {
+      "meeting": "ES2006c",
+      "span_s": 2179.3,
+      "turns": 549,
+      "words": 6337,
+      "bck": 114,
+      "median_ms": 95.0,
+      "overlap_pct": 45.69
+    },
+    {
+      "meeting": "ES2006d",
+      "span_s": 1967.3,
+      "turns": 797,
+      "words": 6024,
+      "bck": 184,
+      "median_ms": 50.0,
+      "overlap_pct": 48.11
+    },
+    {
+      "meeting": "ES2007a",
+      "span_s": 1198.7,
+      "turns": 354,
+      "words": 2565,
+      "bck": 35,
+      "median_ms": 505.0,
+      "overlap_pct": 28.07
+    },
+    {
+      "meeting": "ES2007b",
+      "span_s": 1682.7,
+      "turns": 366,
+      "words": 4134,
+      "bck": 66,
+      "median_ms": 440.0,
+      "overlap_pct": 34.05
+    },
+    {
+      "meeting": "ES2007c",
+      "span_s": 2371.9,
+      "turns": 593,
+      "words": 6079,
+      "bck": 113,
+      "median_ms": 500.0,
+      "overlap_pct": 27.58
+    },
+    {
+      "meeting": "ES2007d",
+      "span_s": 1247.8,
+      "turns": 419,
+      "words": 3188,
+      "bck": 72,
+      "median_ms": 320.0,
+      "overlap_pct": 31.87
+    },
+    {
+      "meeting": "ES2008a",
+      "span_s": 1030.7,
+      "turns": 202,
+      "words": 2508,
+      "bck": 40,
+      "median_ms": 935.0,
+      "overlap_pct": 16.04
+    },
+    {
+      "meeting": "ES2008b",
+      "span_s": 2179.5,
+      "turns": 465,
+      "words": 5956,
+      "bck": 83,
+      "median_ms": 470.0,
+      "overlap_pct": 28.27
+    },
+    {
+      "meeting": "ES2008c",
+      "span_s": 2060.2,
+      "turns": 436,
+      "words": 6028,
+      "bck": 39,
+      "median_ms": 410.0,
+      "overlap_pct": 32.29
+    },
+    {
+      "meeting": "ES2008d",
+      "span_s": 2586.3,
+      "turns": 861,
+      "words": 7861,
+      "bck": 90,
+      "median_ms": 440.0,
+      "overlap_pct": 32.41
+    },
+    {
+      "meeting": "ES2009a",
+      "span_s": 1398.7,
+      "turns": 411,
+      "words": 4281,
+      "bck": 49,
+      "median_ms": 232.5,
+      "overlap_pct": 32.65
+    },
+    {
+      "meeting": "ES2009b",
+      "span_s": 1427.1,
+      "turns": 298,
+      "words": 4178,
+      "bck": 50,
+      "median_ms": 300.0,
+      "overlap_pct": 27.14
+    },
+    {
+      "meeting": "ES2009c",
+      "span_s": 1947.7,
+      "turns": 478,
+      "words": 5868,
+      "bck": 88,
+      "median_ms": 190.0,
+      "overlap_pct": 37.3
+    },
+    {
+      "meeting": "ES2009d",
+      "span_s": 2101.4,
+      "turns": 728,
+      "words": 6469,
+      "bck": 74,
+      "median_ms": 180.0,
+      "overlap_pct": 39.12
+    },
+    {
+      "meeting": "ES2010a",
+      "span_s": 621.6,
+      "turns": 139,
+      "words": 1470,
+      "bck": 14,
+      "median_ms": 250.0,
+      "overlap_pct": 36.47
+    },
+    {
+      "meeting": "ES2010b",
+      "span_s": 1666.6,
+      "turns": 383,
+      "words": 4672,
+      "bck": 72,
+      "median_ms": 245.0,
+      "overlap_pct": 33.88
+    },
+    {
+      "meeting": "ES2010c",
+      "span_s": 1799.1,
+      "turns": 430,
+      "words": 5357,
+      "bck": 98,
+      "median_ms": 220.0,
+      "overlap_pct": 35.12
+    },
+    {
+      "meeting": "ES2010d",
+      "span_s": 961.1,
+      "turns": 383,
+      "words": 2891,
+      "bck": 51,
+      "median_ms": 110.0,
+      "overlap_pct": 41.06
+    },
+    {
+      "meeting": "ES2011a",
+      "span_s": 1079.5,
+      "turns": 266,
+      "words": 2461,
+      "bck": 31,
+      "median_ms": 170.0,
+      "overlap_pct": 42.75
+    },
+    {
+      "meeting": "ES2011b",
+      "span_s": 1547.2,
+      "turns": 359,
+      "words": 4531,
+      "bck": 99,
+      "median_ms": 50.0,
+      "overlap_pct": 48.52
+    },
+    {
+      "meeting": "ES2011c",
+      "span_s": 1537.3,
+      "turns": 453,
+      "words": 4729,
+      "bck": 120,
+      "median_ms": 20.0,
+      "overlap_pct": 48.31
+    },
+    {
+      "meeting": "ES2011d",
+      "span_s": 1912.0,
+      "turns": 580,
+      "words": 4516,
+      "bck": 67,
+      "median_ms": 254.5,
+      "overlap_pct": 37.07
+    },
+    {
+      "meeting": "ES2012a",
+      "span_s": 1082.4,
+      "turns": 162,
+      "words": 2781,
+      "bck": 37,
+      "median_ms": 510.0,
+      "overlap_pct": 28.36
+    },
+    {
+      "meeting": "ES2012b",
+      "span_s": 2199.8,
+      "turns": 408,
+      "words": 5601,
+      "bck": 64,
+      "median_ms": 490.0,
+      "overlap_pct": 29.71
+    },
+    {
+      "meeting": "ES2012c",
+      "span_s": 2189.6,
+      "turns": 486,
+      "words": 6505,
+      "bck": 97,
+      "median_ms": 70.0,
+      "overlap_pct": 45.71
+    },
+    {
+      "meeting": "ES2012d",
+      "span_s": 943.3,
+      "turns": 272,
+      "words": 2596,
+      "bck": 51,
+      "median_ms": 180.0,
+      "overlap_pct": 37.72
+    },
+    {
+      "meeting": "ES2013a",
+      "span_s": 799.5,
+      "turns": 159,
+      "words": 1542,
+      "bck": 19,
+      "median_ms": 620.0,
+      "overlap_pct": 24.72
+    },
+    {
+      "meeting": "ES2013b",
+      "span_s": 2121.1,
+      "turns": 411,
+      "words": 5014,
+      "bck": 69,
+      "median_ms": 490.0,
+      "overlap_pct": 25.12
+    },
+    {
+      "meeting": "ES2013c",
+      "span_s": 2303.6,
+      "turns": 454,
+      "words": 5685,
+      "bck": 74,
+      "median_ms": 422.0,
+      "overlap_pct": 28.12
+    },
+    {
+      "meeting": "ES2013d",
+      "span_s": 1890.2,
+      "turns": 421,
+      "words": 4295,
+      "bck": 44,
+      "median_ms": 560.0,
+      "overlap_pct": 25.62
+    },
+    {
+      "meeting": "ES2014a",
+      "span_s": 1077.5,
+      "turns": 224,
+      "words": 2216,
+      "bck": 34,
+      "median_ms": 615.0,
+      "overlap_pct": 33.96
+    },
+    {
+      "meeting": "ES2014b",
+      "span_s": 2260.1,
+      "turns": 498,
+      "words": 6081,
+      "bck": 132,
+      "median_ms": 397.0,
+      "overlap_pct": 27.05
+    },
+    {
+      "meeting": "ES2014c",
+      "span_s": 2182.2,
+      "turns": 527,
+      "words": 6442,
+      "bck": 154,
+      "median_ms": 260.0,
+      "overlap_pct": 38.08
+    },
+    {
+      "meeting": "ES2014d",
+      "span_s": 2911.3,
+      "turns": 794,
+      "words": 7689,
+      "bck": 185,
+      "median_ms": 330.0,
+      "overlap_pct": 32.69
+    },
+    {
+      "meeting": "ES2015a",
+      "span_s": 1077.5,
+      "turns": 261,
+      "words": 2383,
+      "bck": 25,
+      "median_ms": 460.0,
+      "overlap_pct": 31.53
+    },
+    {
+      "meeting": "ES2015b",
+      "span_s": 2266.7,
+      "turns": 525,
+      "words": 6685,
+      "bck": 159,
+      "median_ms": 90.0,
+      "overlap_pct": 46.19
+    },
+    {
+      "meeting": "ES2015c",
+      "span_s": 2096.7,
+      "turns": 581,
+      "words": 5888,
+      "bck": 158,
+      "median_ms": 265.0,
+      "overlap_pct": 38.99
+    },
+    {
+      "meeting": "ES2015d",
+      "span_s": 1872.2,
+      "turns": 804,
+      "words": 5650,
+      "bck": 191,
+      "median_ms": 25.0,
+      "overlap_pct": 47.99
+    },
+    {
+      "meeting": "ES2016a",
+      "span_s": 1370.8,
+      "turns": 278,
+      "words": 2967,
+      "bck": 35,
+      "median_ms": 700.0,
+      "overlap_pct": 20.63
+    },
+    {
+      "meeting": "ES2016b",
+      "span_s": 2390.7,
+      "turns": 396,
+      "words": 4979,
+      "bck": 37,
+      "median_ms": 1030.0,
+      "overlap_pct": 23.86
+    },
+    {
+      "meeting": "ES2016c",
+      "span_s": 2289.7,
+      "turns": 359,
+      "words": 4753,
+      "bck": 42,
+      "median_ms": 455.0,
+      "overlap_pct": 33.58
+    },
+    {
+      "meeting": "ES2016d",
+      "span_s": 1508.8,
+      "turns": 508,
+      "words": 3524,
+      "bck": 41,
+      "median_ms": 260.0,
+      "overlap_pct": 36.68
+    },
+    {
+      "meeting": "IB4001",
+      "span_s": 1758.3,
+      "turns": 576,
+      "words": 4658,
+      "bck": 0,
+      "median_ms": 410.0,
+      "overlap_pct": 32.05
+    },
+    {
+      "meeting": "IB4002",
+      "span_s": 1861.5,
+      "turns": 646,
+      "words": 4237,
+      "bck": 0,
+      "median_ms": 980.0,
+      "overlap_pct": 20.0
+    },
+    {
+      "meeting": "IB4003",
+      "span_s": 1938.8,
+      "turns": 420,
+      "words": 6614,
+      "bck": 147,
+      "median_ms": 80.0,
+      "overlap_pct": 45.56
+    },
+    {
+      "meeting": "IB4004",
+      "span_s": 2376.1,
+      "turns": 619,
+      "words": 7893,
+      "bck": 0,
+      "median_ms": 166.0,
+      "overlap_pct": 45.6
+    },
+    {
+      "meeting": "IB4005",
+      "span_s": 2013.0,
+      "turns": 562,
+      "words": 6330,
+      "bck": 0,
+      "median_ms": 275.0,
+      "overlap_pct": 33.21
+    },
+    {
+      "meeting": "IB4010",
+      "span_s": 2891.1,
+      "turns": 1017,
+      "words": 9625,
+      "bck": 0,
+      "median_ms": 100.0,
+      "overlap_pct": 44.19
+    },
+    {
+      "meeting": "IB4011",
+      "span_s": 2356.1,
+      "turns": 799,
+      "words": 7532,
+      "bck": 0,
+      "median_ms": 180.0,
+      "overlap_pct": 40.78
+    },
+    {
+      "meeting": "IN1001",
+      "span_s": 3409.9,
+      "turns": 777,
+      "words": 9434,
+      "bck": 0,
+      "median_ms": 340.0,
+      "overlap_pct": 36.86
+    },
+    {
+      "meeting": "IN1002",
+      "span_s": 2418.2,
+      "turns": 655,
+      "words": 7541,
+      "bck": 0,
+      "median_ms": 60.0,
+      "overlap_pct": 45.51
+    },
+    {
+      "meeting": "IN1005",
+      "span_s": 2736.5,
+      "turns": 461,
+      "words": 8867,
+      "bck": 0,
+      "median_ms": 190.0,
+      "overlap_pct": 44.06
+    },
+    {
+      "meeting": "IN1007",
+      "span_s": 2370.3,
+      "turns": 660,
+      "words": 8118,
+      "bck": 0,
+      "median_ms": -130.0,
+      "overlap_pct": 54.86
+    },
+    {
+      "meeting": "IN1008",
+      "span_s": 3345.1,
+      "turns": 779,
+      "words": 8552,
+      "bck": 0,
+      "median_ms": 390.0,
+      "overlap_pct": 28.57
+    },
+    {
+      "meeting": "IN1009",
+      "span_s": 1168.0,
+      "turns": 294,
+      "words": 2879,
+      "bck": 0,
+      "median_ms": 400.0,
+      "overlap_pct": 33.1
+    },
+    {
+      "meeting": "IN1012",
+      "span_s": 3051.2,
+      "turns": 831,
+      "words": 10349,
+      "bck": 0,
+      "median_ms": -208.0,
+      "overlap_pct": 57.94
+    },
+    {
+      "meeting": "IN1013",
+      "span_s": 3035.5,
+      "turns": 836,
+      "words": 11023,
+      "bck": 0,
+      "median_ms": -190.0,
+      "overlap_pct": 60.09
+    },
+    {
+      "meeting": "IN1014",
+      "span_s": 3660.1,
+      "turns": 634,
+      "words": 10896,
+      "bck": 0,
+      "median_ms": 270.0,
+      "overlap_pct": 40.57
+    },
+    {
+      "meeting": "IN1016",
+      "span_s": 3515.3,
+      "turns": 826,
+      "words": 11799,
+      "bck": 0,
+      "median_ms": -260.0,
+      "overlap_pct": 57.14
+    },
+    {
+      "meeting": "IS1000a",
+      "span_s": 1477.4,
+      "turns": 439,
+      "words": 2893,
+      "bck": 47,
+      "median_ms": 510.0,
+      "overlap_pct": 29.26
+    },
+    {
+      "meeting": "IS1000b",
+      "span_s": 2107.0,
+      "turns": 534,
+      "words": 5778,
+      "bck": 152,
+      "median_ms": 250.0,
+      "overlap_pct": 35.84
+    },
+    {
+      "meeting": "IS1000c",
+      "span_s": 2070.3,
+      "turns": 474,
+      "words": 5500,
+      "bck": 129,
+      "median_ms": 195.0,
+      "overlap_pct": 38.38
+    },
+    {
+      "meeting": "IS1000d",
+      "span_s": 2564.2,
+      "turns": 945,
+      "words": 7250,
+      "bck": 157,
+      "median_ms": 245.0,
+      "overlap_pct": 36.61
+    },
+    {
+      "meeting": "IS1001a",
+      "span_s": 896.5,
+      "turns": 253,
+      "words": 1790,
+      "bck": 34,
+      "median_ms": 311.0,
+      "overlap_pct": 33.33
+    },
+    {
+      "meeting": "IS1001b",
+      "span_s": 2090.2,
+      "turns": 563,
+      "words": 4868,
+      "bck": 131,
+      "median_ms": 465.0,
+      "overlap_pct": 29.76
+    },
+    {
+      "meeting": "IS1001c",
+      "span_s": 1394.9,
+      "turns": 392,
+      "words": 3454,
+      "bck": 83,
+      "median_ms": 539.0,
+      "overlap_pct": 25.82
+    },
+    {
+      "meeting": "IS1001d",
+      "span_s": 746.2,
+      "turns": 281,
+      "words": 1614,
+      "bck": 29,
+      "median_ms": 280.0,
+      "overlap_pct": 34.91
+    },
+    {
+      "meeting": "IS1002b",
+      "span_s": 2247.5,
+      "turns": 407,
+      "words": 7607,
+      "bck": 128,
+      "median_ms": 240.0,
+      "overlap_pct": 39.11
+    },
+    {
+      "meeting": "IS1002c",
+      "span_s": 2049.5,
+      "turns": 516,
+      "words": 6576,
+      "bck": 96,
+      "median_ms": 270.0,
+      "overlap_pct": 35.53
+    },
+    {
+      "meeting": "IS1002d",
+      "span_s": 1246.6,
+      "turns": 373,
+      "words": 3474,
+      "bck": 36,
+      "median_ms": 414.0,
+      "overlap_pct": 28.89
+    },
+    {
+      "meeting": "IS1003a",
+      "span_s": 744.9,
+      "turns": 310,
+      "words": 1489,
+      "bck": 23,
+      "median_ms": 426.0,
+      "overlap_pct": 30.24
+    },
+    {
+      "meeting": "IS1003b",
+      "span_s": 1539.9,
+      "turns": 454,
+      "words": 3760,
+      "bck": 70,
+      "median_ms": 699.0,
+      "overlap_pct": 20.68
+    },
+    {
+      "meeting": "IS1003c",
+      "span_s": 1793.3,
+      "turns": 559,
+      "words": 5014,
+      "bck": 98,
+      "median_ms": 330.0,
+      "overlap_pct": 34.82
+    },
+    {
+      "meeting": "IS1003d",
+      "span_s": 2065.5,
+      "turns": 932,
+      "words": 6019,
+      "bck": 203,
+      "median_ms": 180.0,
+      "overlap_pct": 42.64
+    },
+    {
+      "meeting": "IS1004a",
+      "span_s": 730.9,
+      "turns": 108,
+      "words": 1537,
+      "bck": 5,
+      "median_ms": 375.0,
+      "overlap_pct": 40.0
+    },
+    {
+      "meeting": "IS1004b",
+      "span_s": 2101.5,
+      "turns": 374,
+      "words": 6300,
+      "bck": 71,
+      "median_ms": 400.0,
+      "overlap_pct": 33.17
+    },
+    {
+      "meeting": "IS1004c",
+      "span_s": 2219.2,
+      "turns": 618,
+      "words": 6548,
+      "bck": 110,
+      "median_ms": 351.0,
+      "overlap_pct": 35.53
+    },
+    {
+      "meeting": "IS1004d",
+      "span_s": 1933.2,
+      "turns": 729,
+      "words": 5141,
+      "bck": 101,
+      "median_ms": 350.0,
+      "overlap_pct": 32.3
+    },
+    {
+      "meeting": "IS1005a",
+      "span_s": 955.8,
+      "turns": 208,
+      "words": 1661,
+      "bck": 33,
+      "median_ms": 490.0,
+      "overlap_pct": 32.08
+    },
+    {
+      "meeting": "IS1005b",
+      "span_s": 2135.3,
+      "turns": 414,
+      "words": 5188,
+      "bck": 125,
+      "median_ms": 268.0,
+      "overlap_pct": 37.84
+    },
+    {
+      "meeting": "IS1005c",
+      "span_s": 1967.6,
+      "turns": 414,
+      "words": 4673,
+      "bck": 88,
+      "median_ms": 322.0,
+      "overlap_pct": 34.95
+    },
+    {
+      "meeting": "IS1006a",
+      "span_s": 800.9,
+      "turns": 351,
+      "words": 1865,
+      "bck": 89,
+      "median_ms": 166.0,
+      "overlap_pct": 45.0
+    },
+    {
+      "meeting": "IS1006b",
+      "span_s": 2110.0,
+      "turns": 553,
+      "words": 5231,
+      "bck": 99,
+      "median_ms": 360.0,
+      "overlap_pct": 37.85
+    },
+    {
+      "meeting": "IS1006c",
+      "span_s": 1897.0,
+      "turns": 584,
+      "words": 4670,
+      "bck": 124,
+      "median_ms": 260.0,
+      "overlap_pct": 36.27
+    },
+    {
+      "meeting": "IS1006d",
+      "span_s": 1779.3,
+      "turns": 928,
+      "words": 4799,
+      "bck": 215,
+      "median_ms": 90.0,
+      "overlap_pct": 43.73
+    },
+    {
+      "meeting": "IS1007a",
+      "span_s": 879.3,
+      "turns": 282,
+      "words": 2028,
+      "bck": 45,
+      "median_ms": 270.0,
+      "overlap_pct": 38.65
+    },
+    {
+      "meeting": "IS1007b",
+      "span_s": 1224.7,
+      "turns": 380,
+      "words": 3068,
+      "bck": 86,
+      "median_ms": 230.0,
+      "overlap_pct": 42.11
+    },
+    {
+      "meeting": "IS1007c",
+      "span_s": 2014.6,
+      "turns": 471,
+      "words": 5318,
+      "bck": 178,
+      "median_ms": 185.0,
+      "overlap_pct": 41.76
+    },
+    {
+      "meeting": "IS1007d",
+      "span_s": 1949.8,
+      "turns": 600,
+      "words": 5118,
+      "bck": 138,
+      "median_ms": 230.0,
+      "overlap_pct": 40.94
+    },
+    {
+      "meeting": "IS1008a",
+      "span_s": 869.2,
+      "turns": 172,
+      "words": 2504,
+      "bck": 41,
+      "median_ms": 540.0,
+      "overlap_pct": 17.31
+    },
+    {
+      "meeting": "IS1008b",
+      "span_s": 1701.6,
+      "turns": 298,
+      "words": 4314,
+      "bck": 33,
+      "median_ms": 700.0,
+      "overlap_pct": 22.7
+    },
+    {
+      "meeting": "IS1008c",
+      "span_s": 1489.8,
+      "turns": 380,
+      "words": 4048,
+      "bck": 52,
+      "median_ms": 605.0,
+      "overlap_pct": 22.16
+    },
+    {
+      "meeting": "IS1008d",
+      "span_s": 1409.8,
+      "turns": 382,
+      "words": 4123,
+      "bck": 94,
+      "median_ms": 340.0,
+      "overlap_pct": 32.99
+    },
+    {
+      "meeting": "IS1009a",
+      "span_s": 750.8,
+      "turns": 231,
+      "words": 1986,
+      "bck": 49,
+      "median_ms": 232.0,
+      "overlap_pct": 36.13
+    },
+    {
+      "meeting": "IS1009b",
+      "span_s": 1989.6,
+      "turns": 410,
+      "words": 6091,
+      "bck": 167,
+      "median_ms": 230.0,
+      "overlap_pct": 40.91
+    },
+    {
+      "meeting": "IS1009c",
+      "span_s": 1749.0,
+      "turns": 325,
+      "words": 4461,
+      "bck": 94,
+      "median_ms": 656.5,
+      "overlap_pct": 24.07
+    },
+    {
+      "meeting": "IS1009d",
+      "span_s": 1886.4,
+      "turns": 542,
+      "words": 4712,
+      "bck": 173,
+      "median_ms": 370.0,
+      "overlap_pct": 26.94
+    },
+    {
+      "meeting": "TS3003a",
+      "span_s": 1462.9,
+      "turns": 312,
+      "words": 2518,
+      "bck": 24,
+      "median_ms": 700.0,
+      "overlap_pct": 18.3
+    },
+    {
+      "meeting": "TS3003b",
+      "span_s": 2109.7,
+      "turns": 430,
+      "words": 4836,
+      "bck": 54,
+      "median_ms": 810.0,
+      "overlap_pct": 22.27
+    },
+    {
+      "meeting": "TS3003c",
+      "span_s": 2259.1,
+      "turns": 405,
+      "words": 4588,
+      "bck": 55,
+      "median_ms": 571.5,
+      "overlap_pct": 26.34
+    },
+    {
+      "meeting": "TS3003d",
+      "span_s": 2591.6,
+      "turns": 772,
+      "words": 5305,
+      "bck": 105,
+      "median_ms": 635.0,
+      "overlap_pct": 25.45
+    },
+    {
+      "meeting": "TS3004a",
+      "span_s": 1323.0,
+      "turns": 413,
+      "words": 3045,
+      "bck": 27,
+      "median_ms": 372.0,
+      "overlap_pct": 32.55
+    },
+    {
+      "meeting": "TS3004b",
+      "span_s": 2204.3,
+      "turns": 589,
+      "words": 6462,
+      "bck": 60,
+      "median_ms": 125.0,
+      "overlap_pct": 45.79
+    },
+    {
+      "meeting": "TS3004c",
+      "span_s": 2406.6,
+      "turns": 756,
+      "words": 6890,
+      "bck": 71,
+      "median_ms": 280.0,
+      "overlap_pct": 38.76
+    },
+    {
+      "meeting": "TS3004d",
+      "span_s": 2733.5,
+      "turns": 932,
+      "words": 6248,
+      "bck": 96,
+      "median_ms": 416.0,
+      "overlap_pct": 31.09
+    },
+    {
+      "meeting": "TS3005a",
+      "span_s": 1259.2,
+      "turns": 353,
+      "words": 3007,
+      "bck": 50,
+      "median_ms": 275.0,
+      "overlap_pct": 33.87
+    },
+    {
+      "meeting": "TS3005b",
+      "span_s": 2391.5,
+      "turns": 757,
+      "words": 7518,
+      "bck": 122,
+      "median_ms": 120.0,
+      "overlap_pct": 43.08
+    },
+    {
+      "meeting": "TS3005c",
+      "span_s": 2158.5,
+      "turns": 681,
+      "words": 6566,
+      "bck": 81,
+      "median_ms": 230.0,
+      "overlap_pct": 39.63
+    },
+    {
+      "meeting": "TS3005d",
+      "span_s": 2654.5,
+      "turns": 1322,
+      "words": 9112,
+      "bck": 125,
+      "median_ms": 30.0,
+      "overlap_pct": 48.81
+    },
+    {
+      "meeting": "TS3006a",
+      "span_s": 1206.4,
+      "turns": 463,
+      "words": 2725,
+      "bck": 74,
+      "median_ms": 326.0,
+      "overlap_pct": 29.92
+    },
+    {
+      "meeting": "TS3006b",
+      "span_s": 2323.3,
+      "turns": 885,
+      "words": 6987,
+      "bck": 184,
+      "median_ms": 55.0,
+      "overlap_pct": 48.78
+    },
+    {
+      "meeting": "TS3006c",
+      "span_s": 2509.1,
+      "turns": 935,
+      "words": 7403,
+      "bck": 168,
+      "median_ms": 77.0,
+      "overlap_pct": 45.84
+    },
+    {
+      "meeting": "TS3006d",
+      "span_s": 2947.1,
+      "turns": 1313,
+      "words": 8361,
+      "bck": 161,
+      "median_ms": 165.0,
+      "overlap_pct": 42.21
+    },
+    {
+      "meeting": "TS3007a",
+      "span_s": 1556.3,
+      "turns": 496,
+      "words": 3366,
+      "bck": 33,
+      "median_ms": 410.0,
+      "overlap_pct": 29.39
+    },
+    {
+      "meeting": "TS3007b",
+      "span_s": 2568.1,
+      "turns": 512,
+      "words": 6643,
+      "bck": 99,
+      "median_ms": 200.0,
+      "overlap_pct": 35.43
+    },
+    {
+      "meeting": "TS3007c",
+      "span_s": 2426.8,
+      "turns": 714,
+      "words": 7040,
+      "bck": 125,
+      "median_ms": 100.0,
+      "overlap_pct": 47.71
+    },
+    {
+      "meeting": "TS3007d",
+      "span_s": 2659.1,
+      "turns": 1099,
+      "words": 7774,
+      "bck": 115,
+      "median_ms": 10.0,
+      "overlap_pct": 49.0
+    },
+    {
+      "meeting": "TS3008a",
+      "span_s": 1319.0,
+      "turns": 424,
+      "words": 2726,
+      "bck": 43,
+      "median_ms": 655.0,
+      "overlap_pct": 29.26
+    },
+    {
+      "meeting": "TS3008b",
+      "span_s": 2295.1,
+      "turns": 610,
+      "words": 7147,
+      "bck": 87,
+      "median_ms": 145.0,
+      "overlap_pct": 44.3
+    },
+    {
+      "meeting": "TS3008c",
+      "span_s": 2234.8,
+      "turns": 766,
+      "words": 7183,
+      "bck": 88,
+      "median_ms": 30.0,
+      "overlap_pct": 48.66
+    },
+    {
+      "meeting": "TS3008d",
+      "span_s": 2691.3,
+      "turns": 972,
+      "words": 8579,
+      "bck": 81,
+      "median_ms": 110.0,
+      "overlap_pct": 44.26
+    },
+    {
+      "meeting": "TS3009a",
+      "span_s": 1491.0,
+      "turns": 590,
+      "words": 4247,
+      "bck": 98,
+      "median_ms": 190.0,
+      "overlap_pct": 40.07
+    },
+    {
+      "meeting": "TS3009b",
+      "span_s": 2388.9,
+      "turns": 826,
+      "words": 7779,
+      "bck": 152,
+      "median_ms": 170.0,
+      "overlap_pct": 46.21
+    },
+    {
+      "meeting": "TS3009c",
+      "span_s": 2422.6,
+      "turns": 947,
+      "words": 7188,
+      "bck": 167,
+      "median_ms": 100.0,
+      "overlap_pct": 47.7
+    },
+    {
+      "meeting": "TS3009d",
+      "span_s": 2022.6,
+      "turns": 935,
+      "words": 6739,
+      "bck": 141,
+      "median_ms": 70.0,
+      "overlap_pct": 44.29
+    },
+    {
+      "meeting": "TS3010a",
+      "span_s": 904.0,
+      "turns": 192,
+      "words": 1111,
+      "bck": 29,
+      "median_ms": 1042.0,
+      "overlap_pct": 14.04
+    },
+    {
+      "meeting": "TS3010b",
+      "span_s": 1850.7,
+      "turns": 343,
+      "words": 3557,
+      "bck": 54,
+      "median_ms": 1190.0,
+      "overlap_pct": 16.75
+    },
+    {
+      "meeting": "TS3010c",
+      "span_s": 2004.0,
+      "turns": 524,
+      "words": 3967,
+      "bck": 38,
+      "median_ms": 760.0,
+      "overlap_pct": 22.67
+    },
+    {
+      "meeting": "TS3010d",
+      "span_s": 1769.1,
+      "turns": 477,
+      "words": 2968,
+      "bck": 25,
+      "median_ms": 885.0,
+      "overlap_pct": 21.99
+    },
+    {
+      "meeting": "TS3011a",
+      "span_s": 1477.7,
+      "turns": 281,
+      "words": 3251,
+      "bck": 38,
+      "median_ms": 250.0,
+      "overlap_pct": 37.8
+    },
+    {
+      "meeting": "TS3011b",
+      "span_s": 2173.9,
+      "turns": 553,
+      "words": 5928,
+      "bck": 87,
+      "median_ms": 210.0,
+      "overlap_pct": 36.96
+    },
+    {
+      "meeting": "TS3011c",
+      "span_s": 2314.1,
+      "turns": 566,
+      "words": 5967,
+      "bck": 87,
+      "median_ms": 328.0,
+      "overlap_pct": 34.69
+    },
+    {
+      "meeting": "TS3011d",
+      "span_s": 1920.6,
+      "turns": 640,
+      "words": 4643,
+      "bck": 68,
+      "median_ms": 440.0,
+      "overlap_pct": 28.91
+    },
+    {
+      "meeting": "TS3012a",
+      "span_s": 849.7,
+      "turns": 206,
+      "words": 1965,
+      "bck": 22,
+      "median_ms": 314.0,
+      "overlap_pct": 35.9
+    },
+    {
+      "meeting": "TS3012b",
+      "span_s": 2439.1,
+      "turns": 739,
+      "words": 8477,
+      "bck": 152,
+      "median_ms": 136.0,
+      "overlap_pct": 45.94
+    },
+    {
+      "meeting": "TS3012c",
+      "span_s": 2371.9,
+      "turns": 862,
+      "words": 8277,
+      "bck": 142,
+      "median_ms": 130.0,
+      "overlap_pct": 42.73
+    },
+    {
+      "meeting": "TS3012d",
+      "span_s": 2311.9,
+      "turns": 762,
+      "words": 6732,
+      "bck": 145,
+      "median_ms": 319.0,
+      "overlap_pct": 34.77
+    }
+  ]
+}
