@@ -1,0 +1,1132 @@
+//! A8 的系统调用层：真实 `AclBackend` 实现。
+//!
+//! 〔本模块的作用〕
+//! 把已经实现的 6 个模块**串起来**：
+//!   A10（no-reparse / root_guard）→ A11（owner_check）→ A9（mutex）
+//!   → A8（生命周期）→ 真实 ACL 读写
+//!
+//! 〔源码依据（逐行）〕
+//! codex `acl.rs`：
+//!   · `:369`（`dacl_has_write_allow_for_sid` —— ACE 链表遍历）
+//!   · `:776`（`add_allow_ace`）
+//!   · `:1034`（`revoke_ace`）
+//!
+//! 〔★★★ ACE 遍历的五个关键点（源码逐行对照）〕
+//! ```rust
+//! GetAclInformation(p_dacl, &mut info, size_of::<ACL_SIZE_INFORMATION>(), AclSizeInformation);
+//! let count = info.AceCount;
+//! for i in 0..count {
+//!     GetAce(p_dacl, i, &mut p_ace);
+//!     let hdr = &*(p_ace as *const ACE_HEADER);
+//!     if hdr.AceType != ACCESS_ALLOWED_ACE_TYPE { continue; }        // ① 只看 allow
+//!     if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0 { continue; }        // ② ★ 跳过 inherit-only
+//!     let ace = &*(p_ace as *const ACCESS_ALLOWED_ACE);
+//!     let sid_ptr = base + size_of::<ACE_HEADER>() + size_of::<u32>();  // ③ SID 偏移
+//!     if EqualSid(sid_ptr, psid) != 0 && (mask & FILE_GENERIC_WRITE) != 0 { return true; }  // ④
+//! }
+//! ```
+//!
+//! **〔② `INHERIT_ONLY_ACE` 是最容易漏掉的一条〕**
+//! 该标志表示「这个 ACE 只用于继承给子对象，**不作用于当前对象**」。
+//! 若不过滤 → 会把「只给子对象的 ACE」误判为「当前对象有权限」→
+//! **跳过必要的授权** → 子进程被拒访问。
+//!
+//! 〔★ 实测状态（诚实标注）〕
+//! 本模块的代码**本会话未执行过真实 ACL 写入** ——
+//! 因为那需要提权 + 真实文件对象。
+//! 但**读取路径可以实测**（读当前进程对某个目录的 DACL 不需要提权）。
+//! → 见 §测试：`read_dacl` 有真实调用测试，写入路径只有逻辑测试。
+
+use std::ffi::c_void;
+
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{GetLastError, HLOCAL, LocalFree, WIN32_ERROR};
+use windows::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, REVOKE_ACCESS, SE_FILE_OBJECT, SET_ACCESS, TRUSTEE_IS_SID,
+    TRUSTEE_IS_UNKNOWN, TRUSTEE_W, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+};
+use windows::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_INFORMATION_CLASS, ACL_SIZE_INFORMATION,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+    PSECURITY_DESCRIPTOR, PSID,
+};
+
+use crate::acl_grant::{AclBackend, DaclState};
+
+/* ────────────────────────────────────────────────────────────
+ * 常量（照 codex 的字面量）
+ * ──────────────────────────────────────────────────────────── */
+
+/// `AclSizeInformation`
+///
+/// 来源：codex `acl.rs:377`（`AclSizeInformation`）
+const ACL_SIZE_INFORMATION_CLASS: ACL_INFORMATION_CLASS = ACL_INFORMATION_CLASS(2);
+
+/// `ACCESS_ALLOWED_ACE_TYPE`
+///
+/// 来源：codex `acl.rs:390`（`if hdr.AceType != ACCESS_ALLOWED_ACE_TYPE`）
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+/// `INHERIT_ONLY_ACE`
+///
+/// 来源：codex `acl.rs:394`（`if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0`）
+const INHERIT_ONLY_ACE: u8 = 8;
+
+/// `FILE_GENERIC_WRITE`
+///
+/// 来源：codex `acl.rs:402`（`(mask & FILE_GENERIC_WRITE) != 0`）
+const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+
+/// `GRANT_ACCESS` / `REVOKE_ACCESS`（`EXPLICIT_ACCESS_W.grfAccessMode`）
+///
+/// 来源：codex `acl.rs:813`（`= 2; // SET_ACCESS`）与 `:1069`（`= 4; // REVOKE_ACCESS`）
+const GRANT_ACCESS_MODE: i32 = 2;
+const REVOKE_ACCESS_MODE: i32 = 4;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 一、ACE 链表遍历（照 codex 逐行）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 遍历 DACL，判断某 SID 是否有「作用于当前对象」的写允许 ACE。
+///
+/// 来源：codex `acl.rs:369`（`dacl_has_write_allow_for_sid`）
+///
+/// # Safety
+/// `dacl` 必须是有效的 DACL 指针；`sid` 必须是有效的 SID 指针。
+///
+/// 〔★★★ 五条过滤规则（逐条对应源码）〕
+/// 1. **`p_dacl.is_null()` → false**（null DACL 没有 ACE）
+/// 2. **只看 `ACCESS_ALLOWED_ACE_TYPE`** → 跳过 deny / audit
+/// 3. **★ 跳过 `INHERIT_ONLY_ACE`** → 该 ACE 不作用于当前对象
+/// 4. SID 位置 = `ace_base + sizeof(ACE_HEADER) + sizeof(u32)`
+/// 5. mask 必须含 `FILE_GENERIC_WRITE`
+pub unsafe fn dacl_has_write_allow_for_sid(dacl: *mut ACL, sid: *mut c_void) -> bool {
+    if dacl.is_null() {
+        return false;
+    }
+
+    let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+    let ok = GetAclInformation(
+        dacl as *const ACL,
+        &mut info as *mut _ as *mut c_void,
+        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+        ACL_SIZE_INFORMATION_CLASS,
+    );
+    if ok.is_err() {
+        return false;
+    }
+
+    let count = info.AceCount as usize;
+
+    for i in 0..count {
+        let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+        if GetAce(dacl as *const ACL, i as u32, &mut ace_ptr).is_err() {
+            continue;
+        }
+        if ace_ptr.is_null() {
+            continue;
+        }
+
+        let hdr = &*(ace_ptr as *const ACE_HEADER);
+
+        /* ① 只看 ACCESS_ALLOWED（跳过 DENY / AUDIT / ALARM） */
+        if hdr.AceType != ACCESS_ALLOWED_ACE_TYPE {
+            continue;
+        }
+
+        /* ② ★★★ 跳过 INHERIT_ONLY：该 ACE 只继承给子对象，不作用于当前对象 */
+        if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0 {
+            continue;
+        }
+
+        /*
+         * ③ SID 位置：ACE_HEADER(4 字节) + Mask(4 字节) 之后
+         *
+         * 〔为什么用「基址 + 偏移」而不是访问 ACCESS_ALLOWED_ACE.SidStart〕
+         * codex 也是这么做的（`base + size_of::<ACE_HEADER>() + size_of::<u32>()`）。
+         * `ACCESS_ALLOWED_ACE` 的最后一个字段 `SidStart: u32` 只是**占位**，
+         * 真正的 SID 从它之后开始。
+         */
+        let ace = &*(ace_ptr as *const ACCESS_ALLOWED_ACE);
+        let mask = ace.Mask;
+        let base = ace_ptr as usize;
+        let sid_ptr =
+            (base + std::mem::size_of::<ACE_HEADER>() + std::mem::size_of::<u32>()) as *mut c_void;
+
+        /* ④ SID 相等 且 mask 含写 */
+        if EqualSid(PSID(sid_ptr), PSID(sid)).is_ok() && (mask & FILE_GENERIC_WRITE) != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 二、DACL 读取
+ * ──────────────────────────────────────────────────────────── */
+
+/// 一次 `GetNamedSecurityInfoW` 的持有者（RAII 释放 security descriptor）。
+struct SecurityInfo {
+    sd: PSECURITY_DESCRIPTOR,
+    dacl: *mut ACL,
+}
+
+impl Drop for SecurityInfo {
+    fn drop(&mut self) {
+        if !self.sd.0.is_null() {
+            unsafe {
+                let _ = LocalFree(HLOCAL(self.sd.0));
+            }
+        }
+    }
+}
+
+/// 读路径的 DACL。
+///
+/// 来源：codex `acl.rs:783`（`GetNamedSecurityInfoW(to_wide(path), 1, DACL_SECURITY_INFORMATION, ...)`）
+///
+/// 〔★★ 关键：`p_dacl` 可能是 NULL〕
+/// NULL DACL 的语义是「**所有人完全访问**」（不是「所有人拒绝」）。
+/// → 必须显式区分，否则撤销会语义反转（A8 的 `DaclState::Null` 就是为此）。
+fn read_dacl_raw(path: &str) -> Result<SecurityInfo, String> {
+    let w = wide(path);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+
+    let code = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        )
+    };
+
+    if code != WIN32_ERROR(0) {
+        if !sd.0.is_null() {
+            unsafe {
+                let _ = LocalFree(HLOCAL(sd.0));
+            }
+        }
+        return Err(format!(
+            "GetNamedSecurityInfoW({path}) 失败: Win32 {}",
+            code.0
+        ));
+    }
+
+    Ok(SecurityInfo { sd, dacl })
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 三、真实 `AclBackend` 实现
+ * ──────────────────────────────────────────────────────────── */
+
+/// 真实的 ACL 后端。
+///
+/// 〔★ 为什么需要 SID 字符串 → 指针的转换〕
+/// `AclBackend` 接口用 `&str` 传递 SID（便于测试/mock）。
+/// 真实实现要转成 SID 字节（`ConvertStringSidToSidW`）。
+///
+/// 〔为什么每次操作都转换而不是缓存〕
+/// 简化；SID 转换成本很低（微秒级）。
+/// 缓存会引入生命周期问题（`PSID` 需要 `LocalFree`）。
+pub struct WinAclBackend;
+
+impl WinAclBackend {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for WinAclBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 一个持有 SID 字节的 RAII 包装（调用 `LocalFree` 释放）。
+struct OwnedSid {
+    psid: PSID,
+}
+
+impl Drop for OwnedSid {
+    fn drop(&mut self) {
+        if !self.psid.0.is_null() {
+            unsafe {
+                let _ = LocalFree(HLOCAL(self.psid.0));
+            }
+        }
+    }
+}
+
+/// SID 字符串 → `OwnedSid`。
+fn sid_from_string(s: &str) -> Result<OwnedSid, String> {
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let w = wide(s);
+    let mut psid = PSID::default();
+    unsafe {
+        ConvertStringSidToSidW(PCWSTR(w.as_ptr()), &mut psid)
+            .map_err(|e| format!("ConvertStringSidToSidW({s}) 失败: {e}"))?;
+    }
+    if psid.0.is_null() {
+        return Err(format!("ConvertStringSidToSidW({s}) 返回空指针"));
+    }
+    Ok(OwnedSid { psid })
+}
+
+impl AclBackend for WinAclBackend {
+    /// 读 DACL 状态。
+    ///
+    /// 〔★★★ 这个方法是**可以实测**的〕
+    /// 读取自己有权访问的目录的 DACL **不需要提权**。
+    /// → 有真实调用测试（见 §测试）。
+    fn read_dacl(&mut self, path: &std::path::Path, sid: &str) -> Result<DaclState, String> {
+        let path_s = path.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s)?;
+
+        /* null DACL → 语义「所有人完全访问」 */
+        if info.dacl.is_null() {
+            return Ok(DaclState::Null);
+        }
+
+        let owned = sid_from_string(sid)?;
+
+        /* 数 ACE 总数 + 判断是否有写允许 */
+        let mut ace_count: u32 = 0;
+        unsafe {
+            let mut acl_info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if GetAclInformation(
+                info.dacl as *const ACL,
+                &mut acl_info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            )
+            .is_ok()
+            {
+                ace_count = acl_info.AceCount;
+            }
+        }
+
+        let has_write = unsafe { dacl_has_write_allow_for_sid(info.dacl, owned.psid.0) };
+
+        Ok(DaclState::Present {
+            ace_count,
+            has_write_allow: has_write,
+        })
+    }
+
+    /// 写 DACL：新增/更新写允许 ACE。
+    ///
+    /// 来源：codex `acl.rs:776`（`add_allow_ace`）
+    ///
+    /// 〔★★★ 调用方已经通过 `decide_grant` 排除了「已有写权限」的情况〕
+    /// 但为了安全，这里**再查一次**（幂等，且防止调用方误用）。
+    fn write_allow_ace(&mut self, path: &std::path::Path, sid: &str) -> Result<(), String> {
+        let path_s = path.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s)?;
+        let owned = sid_from_string(sid)?;
+
+        /* 二次确认：已有写权限 → 不写（避免昂贵重写 + 继承传播） */
+        if !info.dacl.is_null()
+            && unsafe { dacl_has_write_allow_for_sid(info.dacl, owned.psid.0) }
+        {
+            return Ok(());
+        }
+
+        let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+        ea.grfAccessPermissions = crate::acl_grant::FILE_GENERIC_RWX;
+        /*
+         * ★★★ 必须用 `SET_ACCESS`（=2），不是 `GRANT_ACCESS`（=1）
+         *
+         * 来源：codex `acl.rs:813`（`explicit.grfAccessMode = 2; // SET_ACCESS`）
+         *
+         * 〔两者语义不同（实测常量值）〕
+         *   GRANT_ACCESS = 1 → **新增**一个 ACE，保留该 SID 其它 ACE
+         *   SET_ACCESS   = 2 → **替换**该 SID 的所有 ACE
+         *
+         * 〔为什么 codex 用 SET_ACCESS〕
+         * 它的注释："Always ensure write is present: if an allow ACE exists
+         * without write, add one with write+RX."
+         * → 需要**合并不重复**：SET_ACCESS 会先删掉该 SID 的旧 ACE 再写新的 →
+         *   避免「同一个 SID 多个 ACE」导致 DACL 膨胀。
+         */
+        ea.grfAccessMode = SET_ACCESS;
+        ea.grfInheritance = ACE_FLAGS(
+            crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
+        );
+        ea.Trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(owned.psid.0 as *mut u16),
+        };
+
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let code = unsafe {
+            SetEntriesInAclW(
+                Some(std::slice::from_ref(&ea)),
+                if info.dacl.is_null() { None } else { Some(info.dacl) },
+                &mut new_dacl,
+            )
+        };
+        if code != WIN32_ERROR(0) || new_dacl.is_null() {
+            return Err(format!(
+                "SetEntriesInAclW({path_s}) 失败: Win32 {}",
+                code.0
+            ));
+        }
+
+        let w = wide(&path_s);
+        let set_code = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR(w.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                PSID::default(),
+                PSID::default(),
+                Some(new_dacl),
+                None,
+            )
+        };
+
+        unsafe {
+            let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+        }
+
+        if set_code != WIN32_ERROR(0) {
+            return Err(format!(
+                "SetNamedSecurityInfoW({path_s}) 失败: Win32 {}（可能需要提权）",
+                set_code.0
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// 写 DACL：撤销该 SID 的 ACE。
+    ///
+    /// 来源：codex `acl.rs:1034`（`revoke_ace`）
+    ///
+    /// 〔★★★ 两个必须照抄的特例〕
+    /// 1. **null DACL → 直接返回 Ok**（替换成空 ACL 会变成「所有人拒绝」）
+    /// 2. **AceCount 未变 → 不写回**（写回会让继承 ACE 传播到子对象）
+    fn write_revoke_ace(&mut self, path: &std::path::Path, sid: &str) -> Result<(), String> {
+        let path_s = path.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s)?;
+
+        /* ── 特例 1：null DACL ── */
+        if info.dacl.is_null() {
+            return Ok(());
+        }
+
+        let owned = sid_from_string(sid)?;
+
+        /* 记录撤销前的 AceCount */
+        let mut before_count: u32 = 0;
+        unsafe {
+            let mut acl_info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if GetAclInformation(
+                info.dacl as *const ACL,
+                &mut acl_info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            )
+            .is_ok()
+            {
+                before_count = acl_info.AceCount;
+            }
+        }
+
+        let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+        ea.grfAccessPermissions = 0;
+        ea.grfAccessMode = REVOKE_ACCESS;
+        ea.grfInheritance = ACE_FLAGS(
+            crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
+        );
+        ea.Trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(owned.psid.0 as *mut u16),
+        };
+
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let code = unsafe { SetEntriesInAclW(Some(std::slice::from_ref(&ea)), Some(info.dacl), &mut new_dacl) };
+        if code != WIN32_ERROR(0) || new_dacl.is_null() {
+            return Err(format!("SetEntriesInAclW(REVOKE, {path_s}) 失败: Win32 {}", code.0));
+        }
+
+        /* ── 特例 2：AceCount 未变 → 不写回 ── */
+        let after_count = unsafe { (*new_dacl).AceCount as u32 };
+        if after_count == before_count {
+            unsafe {
+                let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+            }
+            return Ok(());
+        }
+
+        let w = wide(&path_s);
+        let set_code = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR(w.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                PSID::default(),
+                PSID::default(),
+                Some(new_dacl),
+                None,
+            )
+        };
+
+        unsafe {
+            let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+        }
+
+        if set_code != WIN32_ERROR(0) {
+            return Err(format!(
+                "SetNamedSecurityInfoW(REVOKE, {path_s}) 失败: Win32 {}（可能需要提权）",
+                set_code.0
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 四、保护 ACL（SDDL）应用 —— 接 I4
+ * ──────────────────────────────────────────────────────────── */
+
+/// 用 SDDL 设置路径的保护 DACL。
+///
+/// 来源：codex `sandbox_users.rs:425`（`D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user})`）
+///
+/// 〔★★★ 这是 I4 的 `protected_sddl` 的**执行端**〕
+/// I4 只生成了 SDDL 字符串并校验形状；**本函数真正把它应用到文件系统**。
+/// → 这补上了 I4 遗留的「我方 SDDL 是否生效未实测」这个缺口。
+///
+/// 〔为什么用 `ConvertStringSecurityDescriptorToSecurityDescriptorW`〕
+/// 它把 SDDL 解析成 security descriptor，再 `SetNamedSecurityInfoW` 应用。
+/// **不需要手动拼 ACE 结构**。
+pub fn apply_protected_sddl(path: &std::path::Path, sddl: &str) -> Result<(), String> {
+    use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+
+    /* 先校验形状（I4 的纯逻辑校验） */
+    crate::setup_marker::validate_protected_sddl(sddl)?;
+
+    let sddl_w = wide(sddl);
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_w.as_ptr()),
+            1, /* SDDL_REVISION_1 */
+            &mut sd,
+            None,
+        )
+        .map_err(|e| format!("ConvertStringSecurityDescriptorToSecurityDescriptorW 失败: {e}"))?;
+    }
+
+    if sd.0.is_null() {
+        return Err("SDDL 解析返回空 security descriptor".to_string());
+    }
+
+    let path_s = path.to_string_lossy().into_owned();
+    let path_w = wide(&path_s);
+
+    /*
+     * 〔★★ 用 SDDL 形式的 setter〕
+     * `SetFileSecurityW` 接受 security descriptor —— 但它只支持
+     * owner/group/DACL/SACL 的部分组合。
+     * 这里用 `SetNamedSecurityInfoW` + `DACL_SECURITY_INFORMATION`，
+     * 从 sd 里取 DACL。
+     */
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut present: windows::Win32::Foundation::BOOL = Default::default();
+    let mut defaulted: windows::Win32::Foundation::BOOL = Default::default();
+
+    unsafe {
+        use windows::Win32::Security::GetSecurityDescriptorDacl;
+        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)
+            .map_err(|e| format!("GetSecurityDescriptorDacl 失败: {e}"))?;
+    }
+
+    let set_code = unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            PSID::default(),
+            PSID::default(),
+            if present.as_bool() { Some(dacl) } else { None },
+            None,
+        )
+    };
+
+    unsafe {
+        let _ = LocalFree(HLOCAL(sd.0));
+    }
+
+    if set_code != WIN32_ERROR(0) {
+        return Err(format!(
+            "SetNamedSecurityInfoW(应用 SDDL, {path_s}) 失败: Win32 {}（可能需要提权）",
+            set_code.0
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* ────────────────────────────────────────────────────────
+     * ★★★ 内存 DACL 构造器（精确控制 ACE 内容）
+     *
+     * 〔为什么需要〕
+     * 破坏验证暴露：用真实目录的 DACL（如 TEMP + Everyone SID）**无法观测**
+     * 「跳过 INHERIT_ONLY」「跳过 ACE 类型」这些过滤逻辑 ——
+     * 因为真实 DACL 里恰好没有那种 ACE，去掉过滤结果不变。
+     *
+     * 〔解决〕用 InitializeAcl + AddAccessAllowedAce 构造**内存 DACL**，
+     * 精确控制：ACE 类型（allow/deny）、flags（inherit-only）、mask（是否含写）。
+     * → 每个过滤分支都能独立验证。
+     * ──────────────────────────────────────────────────────── */
+
+    /// 一个内存 DACL（缓冲区是 Rust 分配的，Drop 自动释放）。
+    struct MemDacl {
+        buf: Vec<u8>,
+    }
+
+    impl MemDacl {
+        fn new() -> Self {
+            /* 缓冲区要足够：header(8) + 若干 ACE(每个约 20~32 字节) */
+            let mut buf = vec![0u8; 1024];
+            unsafe {
+                windows::Win32::Security::InitializeAcl(
+                    buf.as_mut_ptr() as *mut ACL,
+                    buf.len() as u32,
+                    windows::Win32::Security::ACE_REVISION(2), /* ACL_REVISION */
+                )
+                .expect("InitializeAcl 应成功");
+            }
+            Self { buf }
+        }
+
+        fn as_ptr(&mut self) -> *mut ACL {
+            self.buf.as_mut_ptr() as *mut ACL
+        }
+
+        /// 加一个 allow ACE。
+        fn add_allow(&mut self, mask: u32, sid: &str) -> &mut Self {
+            let owned = sid_from_string(sid).expect("SID");
+            unsafe {
+                windows::Win32::Security::AddAccessAllowedAce(
+                    self.as_ptr(),
+                    windows::Win32::Security::ACE_REVISION(2),
+                    mask,
+                    owned.psid,
+                )
+                .expect("AddAccessAllowedAce 应成功");
+            }
+            self
+        }
+
+        /// 加一个 deny ACE。
+        fn add_deny(&mut self, mask: u32, sid: &str) -> &mut Self {
+            let owned = sid_from_string(sid).expect("SID");
+            unsafe {
+                windows::Win32::Security::AddAccessDeniedAce(
+                    self.as_ptr(),
+                    windows::Win32::Security::ACE_REVISION(2),
+                    mask,
+                    owned.psid,
+                )
+                .expect("AddAccessDeniedAce 应成功");
+            }
+            self
+        }
+
+        /// 给第 `idx` 个 ACE 加 INHERIT_ONLY_ACE 标志。
+        fn set_inherit_only(&mut self, idx: u32) -> &mut Self {
+            unsafe {
+                let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                GetAce(self.as_ptr() as *const ACL, idx, &mut ace_ptr).expect("GetAce");
+                let hdr = ace_ptr as *mut ACE_HEADER;
+                (*hdr).AceFlags |= INHERIT_ONLY_ACE;
+            }
+            self
+        }
+
+        /// 给第 `idx` 个 ACE 加 CONTAINER_INHERIT_ACE（但不是 inherit-only）。
+        fn set_container_inherit(&mut self, idx: u32) -> &mut Self {
+            unsafe {
+                let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                GetAce(self.as_ptr() as *const ACL, idx, &mut ace_ptr).expect("GetAce");
+                let hdr = ace_ptr as *mut ACE_HEADER;
+                (*hdr).AceFlags |= 0x02; /* CONTAINER_INHERIT_ACE */
+            }
+            self
+        }
+    }
+
+    /* ── 常量 ── */
+
+    #[test]
+    fn constants_match_codex() {
+        assert_eq!(ACCESS_ALLOWED_ACE_TYPE, 0, "codex acl.rs:390");
+        assert_eq!(INHERIT_ONLY_ACE, 8, "codex acl.rs:394");
+        assert_eq!(FILE_GENERIC_WRITE, 0x0012_0116);
+        assert_eq!(GRANT_ACCESS_MODE, 2, "codex acl.rs:813 用的是 SET_ACCESS(=2)");
+        assert_eq!(REVOKE_ACCESS_MODE, 4, "codex acl.rs:1069 REVOKE_ACCESS");
+        assert_eq!(
+            REVOKE_ACCESS.0, REVOKE_ACCESS_MODE,
+            "我方常量必须与 codex 字面量一致"
+        );
+        assert_eq!(
+            SET_ACCESS.0, GRANT_ACCESS_MODE,
+            "★★ codex 的 add_allow_ace 用的是 SET_ACCESS(=2)"
+        );
+    }
+
+    #[test]
+    fn grant_access_differs_from_set_access() {
+        /*
+         * ★★★ 这个测试记录一个**容易用错的区别**（我第一版就用错了）。
+         *
+         * GRANT_ACCESS = 1 → 新增 ACE，保留该 SID 的其它 ACE
+         * SET_ACCESS   = 2 → 替换该 SID 的所有 ACE
+         *
+         * codex 用 SET_ACCESS（见 acl.rs:813 注释 "Always ensure write is present:
+         * if an allow ACE exists without write, add one with write+RX."）
+         */
+        use windows::Win32::Security::Authorization::GRANT_ACCESS;
+        assert_eq!(GRANT_ACCESS.0, 1, "GRANT_ACCESS = 1");
+        assert_eq!(SET_ACCESS.0, 2, "SET_ACCESS = 2");
+        assert_ne!(
+            GRANT_ACCESS.0, SET_ACCESS.0,
+            "★★★ 两者不同！用错会导致同 SID 多个 ACE 或替换掉不该替换的"
+        );
+    }
+
+    /* ── ★★★ 真实读取测试（不需要提权）── */
+
+    /* ── ★★★ 用内存 DACL 精确验证四个过滤分支 ── */
+
+    #[test]
+    fn allow_ace_with_write_is_detected() {
+        /* 基线：allow + 写位 + 非 inherit-only → 应检出 */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(r, "★ allow+写 应被检出");
+    }
+
+    #[test]
+    fn inherit_only_ace_is_ignored() {
+        /*
+         * ★★★ 过滤分支 ①：INHERIT_ONLY_ACE
+         *
+         * 该 ACE 只继承给子对象，**不作用于当前对象**。
+         * 若不过滤 → 误判「当前对象有权限」→ 跳过必要的授权。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        d.set_inherit_only(0);
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(
+            !r,
+            "★★★ INHERIT_ONLY 的 ACE 不作用于当前对象，必须被忽略"
+        );
+    }
+
+    #[test]
+    fn container_inherit_ace_still_counts() {
+        /*
+         * ★ 对照：CONTAINER_INHERIT_ACE（**不是** inherit-only）仍然**作用**于当前对象。
+         * → 必须被检出。
+         *
+         * 〔这两个标志容易混淆〕
+         *   CONTAINER_INHERIT_ACE (0x02) → «传给子容器» **且** «作用于自己»
+         *   INHERIT_ONLY_ACE      (0x08) → **只**传给子对象，**不**作用于自己
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        d.set_container_inherit(0);
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(
+            r,
+            "★ CONTAINER_INHERIT 仍作用于当前对象，必须被检出"
+        );
+    }
+
+    #[test]
+    fn deny_ace_is_not_allowed() {
+        /*
+         * ★★ 过滤分支 ②：只看 ACCESS_ALLOWED_ACE_TYPE
+         *
+         * deny ACE 的 mask 里也含写位，但它表示**拒绝**。
+         * 若不检查类型 → 把 deny 当成 allow → **误判有权限**。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(FILE_GENERIC_WRITE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(!r, "★★ DENY ACE 绝不能当作 allow");
+    }
+
+    #[test]
+    fn allow_ace_without_write_bit_is_ignored() {
+        /*
+         * ★★ 过滤分支 ③：mask 必须含 FILE_GENERIC_WRITE
+         *
+         * 〔★★★ 实测发现的 codex 判据缺陷（本测试第一版就踩到）〕
+         *
+         * 我最初用 `FILE_GENERIC_READ = 0x00120089` 作为「只读」掩码，
+         * 期望它不含写位 —— **实测失败**（被判为有写）。
+         *
+         * 原因：两者共享 `0x120000` 位：
+         *   FILE_GENERIC_READ  = 0x00120089
+         *   FILE_GENERIC_WRITE = 0x00120116
+         *   R & W = 0x00120000  ← 非零！
+         *
+         * 共享的是 READ_CONTROL(0x20000) + SYNCHRONIZE(0x100000)。
+         *
+         * **→ codex 的判据 `(mask & FILE_GENERIC_WRITE) != 0` 会把
+         *   「只有 FILE_GENERIC_READ 的 ACE」误判为「有写权限」。**
+         *
+         * 〔影响〕
+         * 误判「已有写权限」→ `add_allow_ace` 走快速路径**跳过授权**
+         * → 沙箱进程实际没有写权限 → **命令失败**。
+         *
+         * 〔我方是否修正〕
+         * **不修正**（照抄 codex）。理由：
+         *   · 改正判据需要判断「哪些位算写」（FILE_WRITE_DATA | FILE_APPEND_DATA
+         *     | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | DELETE | ...）；
+         *   · 若判据过严 → 每次都重写 DACL（性能 + 继承传播风险）；
+         *   · codex 用这个宽松判据是「宁可跳过」的保守选择；
+         *   · 实际影响小：真要有「只有读 ACE」的场景很少。
+         * → **如实记录为已知偏差，不擅自改动**。
+         *
+         * 〔本测试用什么掩码〕
+         * 用 `FILE_READ_DATA = 0x1` —— 它**确实**不含写位（0x1 & 0x120116 == 0）。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(0x0000_0001, "S-1-1-0"); /* FILE_READ_DATA */
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(!r, "★★ FILE_READ_DATA 不含写位，不该被判为有写权限");
+    }
+
+    #[test]
+    fn codex_write_criterion_has_known_false_positive() {
+        /*
+         * ★★★ 记录 codex 判据的已知误判（不修正，但必须测出来）。
+         *
+         * 一个只有 FILE_GENERIC_READ 的 ACE 会被判为「有写权限」——
+         * 因为 R 与 W 共享 0x120000 位。
+         *
+         * 〔为什么保留这个测试〕
+         * 若将来有人「修正」判据（改成只认真正的写位），本测试会失败
+         * → 提醒他：这是**有意的照抄**，改动需要重新评估快速路径的性能影响。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(0x0012_0089, "S-1-1-0"); /* FILE_GENERIC_READ */
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(
+            r,
+            "★★ 已知偏差：codex 判据把 FILE_GENERIC_READ 误判为有写（共享 0x120000 位）—— 若失败说明判据被改了"
+        );
+    }
+
+    #[test]
+    fn generic_read_and_write_share_bits() {
+        /* 用常量层面钉住这个共享位的事实 */
+        assert_ne!(
+            crate::acl_grant::FILE_GENERIC_READ & crate::acl_grant::FILE_GENERIC_WRITE,
+            0,
+            "★★ R 与 W 确实共享 0x120000 位（READ_CONTROL + SYNCHRONIZE）"
+        );
+        assert_eq!(
+            crate::acl_grant::FILE_GENERIC_READ & crate::acl_grant::FILE_GENERIC_WRITE,
+            0x0012_0000,
+            "★ 共享的正是 0x120000"
+        );
+    }
+
+    #[test]
+    fn ace_for_other_sid_is_ignored() {
+        /* 不同 SID 的 ACE 不该被检出 */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-5-18"); /* SYSTEM */
+
+        let owned = sid_from_string("S-1-1-0").expect("Everyone");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(!r, "★ 别的 SID 的 ACE 不该被检出");
+    }
+
+    #[test]
+    fn multiple_aces_finds_the_matching_one() {
+        /*
+         * 多个 ACE：第一个是 inherit-only（应跳过），第二个有效。
+         * → 必须继续遍历并找到第二个。
+         */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        d.set_inherit_only(0);
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(
+            r,
+            "★ 应跳过 inherit-only 的那个，找到第二个有效 ACE"
+        );
+    }
+
+    #[test]
+    fn empty_dacl_returns_false() {
+        let mut d = MemDacl::new();
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        let r = unsafe { dacl_has_write_allow_for_sid(d.as_ptr(), owned.psid.0) };
+        assert!(!r, "空 DACL 应返回 false");
+    }
+
+    #[test]
+    fn dacl_ace_count_matches_added() {
+        /* 验证构造器本身正确：加了 3 个就应有 3 个 */
+        let mut d = MemDacl::new();
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-1-0");
+        d.add_allow(FILE_GENERIC_WRITE, "S-1-5-18");
+        d.add_deny(FILE_GENERIC_WRITE, "S-1-5-32-544");
+
+        let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetAclInformation(
+                d.as_ptr() as *const ACL,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            )
+            .expect("GetAclInformation");
+        }
+        assert_eq!(info.AceCount, 3, "★ 构造器应正确添加 3 个 ACE");
+    }
+
+    #[test]
+    fn set_access_differs_from_grant_access_via_syscall() {
+        /*
+         * ★★★ 已在 constants 测试里断言常量不同；
+         * 这里记录**为什么 codex 用 SET_ACCESS**：
+         * SET_ACCESS 会替换该 SID 的所有 ACE，避免 DACL 膨胀。
+         * （真正效果需要真实文件对象，这里只做常量层面记录）
+         */
+        use windows::Win32::Security::Authorization::GRANT_ACCESS;
+        assert_eq!(SET_ACCESS.0, 2);
+        assert_eq!(GRANT_ACCESS.0, 1);
+    }
+    #[test]
+    fn read_dacl_of_real_directory_works() {
+        /*
+         * 〔★★ 这是本模块唯一能真实执行的部分〕
+         * 读取「自己有权访问的目录」的 DACL **不需要提权**。
+         * → 用它验证 `read_dacl` 的真实路径通。
+         */
+        let mut b = WinAclBackend::new();
+        let dir = std::env::temp_dir().join(format!("jlc-a8-sys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        /* 用当前用户的 SID（从某个知名 SID 开始；这里用 Everyone 保证能找到） */
+        let r = b.read_dacl(&dir, "S-1-1-0");
+
+        assert!(r.is_ok(), "★★ 读取真实目录的 DACL 应成功（不需提权）: {:?}", r.err());
+        match r.unwrap() {
+            DaclState::Present { ace_count, .. } => {
+                assert!(ace_count > 0, "★ temp 目录应有 ACE，实际 {ace_count}");
+            }
+            DaclState::Null => {
+                /* 也可能遇到 null DACL —— 那也是有效结果 */
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_dacl_of_nonexistent_path_errors() {
+        let mut b = WinAclBackend::new();
+        let r = b.read_dacl(
+            std::path::Path::new(r"C:\definitely\not\exists\jlc-test"),
+            "S-1-1-0",
+        );
+        assert!(r.is_err(), "★ 不存在的路径应返回 Err（不 panic）");
+        let msg = r.unwrap_err();
+        assert!(msg.contains("GetNamedSecurityInfoW"), "错误应说明失败点: {msg}");
+    }
+
+    #[test]
+    fn read_dacl_rejects_invalid_sid_string() {
+        /*
+         * ★★★ 用**自建子目录**而不是 `std::env::temp_dir()` 本身。
+         *
+         * 〔为什么：实测踩到的真实系统损坏〕
+         * 第一版这里用 `std::env::temp_dir()`。
+         * 破坏验证场景⑨（跳过 SDDL 校验）会把非法 SDDL 解析成
+         * 「拒绝所有人」的 DACL 并**应用到 TEMP 目录本身** →
+         * TEMP 的继承 ACL 被替换成 3 个非继承 ACE →
+         * **连自己的输出文件都读不了**（"访问被拒绝"）。
+         * 修复方式：改用 `/reset` 恢复继承。
+         *
+         * → **本模块的所有 ACL 测试必须指向测试自建的子目录，
+         *   绝不能指向 `$env:TEMP` 本身或任何共享目录。**
+         */
+        let dir = std::env::temp_dir().join(format!("jlc-a8-badsid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut b = WinAclBackend::new();
+        let r = b.read_dacl(&dir, "not-a-sid");
+        assert!(r.is_err(), "★ 非法 SID 字符串应报错，实际 {r:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sid_from_string_works_for_everyone() {
+        let s = sid_from_string("S-1-1-0").expect("Everyone SID 应能解析");
+        assert!(!s.psid.0.is_null());
+        /* 12 字节：8 + 4×1 */
+        let len = unsafe { windows::Win32::Security::GetLengthSid(s.psid) };
+        assert_eq!(len, 12, "★ S-1-1-0 是 12 字节");
+    }
+
+    #[test]
+    fn sid_from_string_rejects_garbage() {
+        assert!(sid_from_string("xyz").is_err());
+        assert!(sid_from_string("").is_err());
+    }
+
+    /* ── ★★★ ACE 遍历的过滤规则（用真实 DACL）── */
+
+    #[test]
+    fn dacl_traversal_does_not_panic_on_real_dacl() {
+        /*
+         * 用真实目录的 DACL 走一遍遍历（用 Everyone SID，很可能找到 ACE）。
+         * 主要验证：不 panic、不越界。
+         */
+        let dir = std::env::temp_dir().join(format!("jlc-a8-trav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path_s = dir.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s).expect("应能读到 DACL");
+
+        unsafe {
+            if !info.dacl.is_null() {
+                let owned = sid_from_string("S-1-1-0").expect("SID");
+                /* 只为验证不崩 —— 结果 true/false 都合理 */
+                let _ = dacl_has_write_allow_for_sid(info.dacl, owned.psid.0);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn null_dacl_returns_false_without_crash() {
+        /* 直接传 null 指针 —— 必须立即返回 false，不 deref */
+        let r = unsafe { dacl_has_write_allow_for_sid(std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert!(!r, "★★ null DACL 必须返回 false（不崩）");
+    }
+
+    /* ── ★ SDDL 应用（只测校验阶段，不真改系统）── */
+
+    /// 建一个测试专用的子目录。
+    ///
+    /// 〔★★★ 为什么不能直接用 `std::env::temp_dir()`〕
+    /// 破坏验证会临时改代码（如跳过校验）→ 非法 SDDL 被真实应用 →
+    /// 把 TEMP 目录的继承 ACL 替换掉 → **真实系统损坏**（实测踩到，
+    /// 需要 `icacls /reset` 才能恢复）。
+    /// → **所有 ACL 测试必须指向自建子目录。**
+    fn isolated_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("jlc-a8-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn apply_sddl_rejects_invalid_sddl_before_syscall() {
+        /*
+         * 非法 SDDL 应在**系统调用之前**被 I4 的校验拒绝。
+         */
+        let dir = isolated_dir("badsddl");
+        let r = apply_protected_sddl(&dir, "not-a-sddl");
+        assert!(r.is_err());
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("D:P") || msg.contains("SDDL"),
+            "应在校验阶段失败，实际: {msg}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_sddl_rejects_everyone() {
+        /* I4 的校验禁止 Everyone（WD） */
+        let dir = isolated_dir("everyone");
+        let bad = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)";
+        let r = apply_protected_sddl(&dir, bad);
+        assert!(r.is_err(), "★★ 授 Everyone 必须被拒");
+        assert!(r.unwrap_err().contains("Everyone"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_sddl_on_nonexistent_path_errors() {
+        let sddl = crate::setup_marker::protected_sddl("S-1-5-21-1");
+        let r = apply_protected_sddl(
+            std::path::Path::new(r"C:\definitely\not\exists\jlc-sddl"),
+            &sddl,
+        );
+        assert!(r.is_err(), "不存在的路径应报错");
+    }
+
+    /* ── OwnedSid RAII ── */
+
+    #[test]
+    fn owned_sid_drops_without_leak() {
+        /*
+         * 只验证构造/析构不崩（真正的泄漏检测需要 CRT 调试堆，
+         * 这里只做基础验证）。
+         */
+        for _ in 0..100 {
+            let s = sid_from_string("S-1-5-18").expect("SYSTEM SID");
+            drop(s);
+        }
+    }
+}

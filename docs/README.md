@@ -28,6 +28,7 @@
 | [`agent-memory-design.md`](./agent-memory-design.md) | Agent | **memory（记忆）** | Agent 记住什么、怎么忘、第二天为什么更聪明：账本、巩固、consolidationLevel、睡眠算法 |
 | [`agent-a2a-design.md`](./agent-a2a-design.md) | Agent | **a2a（跨机）** | 两台机器上的 Agent 怎么对话：发现、授权握手、传输、消息格式、上下文边界、审计 |
 | [`agent-page-paradigm.md`](./agent-page-paradigm.md) | Agent | **paradigm（横向）** | 一个页面怎么把 Agent 接进来：六层结构、PageAdapter、反模式清单 |
+| [`agent-voice-duplex-design.md`](./agent-voice-duplex-design.md) | Agent | **duplex（双工）** | 机器什么时候该接话、该附和、该闭嘴、该抢话：人类轮次研究的 14 条数据、四元组打分、延迟作为语法、8 个个性化参数 |
 | [`tech-stack.md`](./tech-stack.md) | — | **tech（决策记录）** | 实现前的技术选择：语言、依赖策略、测试、构建、桌面壳、存储介质，每条带证据与代价 |
 | [`sandbox-feasibility.md`](./sandbox-feasibility.md) | — | **security（可行性）** | 真沙箱能不能做、每个平台怎么做、代价是什么、哪一层先做 |
 | [`sandbox-language-choice.md`](./sandbox-language-choice.md) | — | **security（选型）** | 沙箱用什么语言写：Rust vs C++ vs C#，三条路实测对比 |

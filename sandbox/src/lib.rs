@@ -21,6 +21,7 @@ pub mod dpapi_store;
 pub mod setup_marker;
 pub mod deny_read_state;
 pub mod acl_grant;
+pub mod acl_win;
 pub mod hide_users;
 pub mod setup_helper;
 pub mod sandbox_policy;
