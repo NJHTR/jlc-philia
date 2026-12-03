@@ -404,6 +404,97 @@ pub fn sandbox_bin_dir(jlc_home: &Path) -> PathBuf {
     jlc_home.join(SANDBOX_BIN_DIRNAME)
 }
 
+/* ────────────────────────────────────────────────────────────
+ * 六、★★★★★ ACL 保护（本项的核心安全意义）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 给物化目录设保护 ACL。
+///
+/// ## ★★★★★ 为什么这是 H1 的核心安全意义
+///
+/// 〔没有这一步的 H1 是无意义的〕
+/// `copy_from_source_if_needed` 只把 helper **复制**到 `.sandbox-bin/`。
+/// 若该目录仍继承 `%LOCALAPPDATA%` 的 ACL →
+/// **普通用户仍可写** → 攻击者仍能替换 helper →
+/// **复制完全失去意义**。
+///
+/// 〔所以必须〕
+/// 1. 把 `.sandbox-bin/` 的 ACL 设为 `D:P`（不继承 + 只有 SYSTEM/BA/我们）
+/// 2. **目录上的保护 ACL 会被新文件继承**（因为 ACE 带 OI/CI 继承标志）
+///    → 复制进去的 helper 自动得到保护 → **不需要单独设文件 ACL**
+///
+/// ## ★★★ 实测依据（`probe_self_acl` + `probe_acl_protected`）
+///
+/// | 实测 | 结果 |
+/// |---|---|
+/// | 能否对**自己的**目录设保护 ACL | ✅ **不需要提权** |
+/// | 只传 `DACL_SECURITY_INFORMATION` | ❌ 继承 ACE **保留 3 个** |
+/// | 传 `DACL \| PROTECTED_DACL` | ✅ 继承 ACE **降到 0** |
+///
+/// 〔★ 后两行是 A8 实现的一个真实缺陷，已在 `apply_protected_sddl` 里修正〕
+///
+/// ## 参数
+/// - `jlc_home`：JLC 主目录
+/// - `real_user_sid`：真实用户 SID（`S-1-5-21-...`）
+///
+/// ## 返回
+/// - `Ok(true)`：ACL 已设置
+/// - `Ok(false)`：目录不存在（无需设置）
+/// - `Err`：设置失败（**调用方应如实上报，不能静默忽略**）
+pub fn protect_bin_dir(jlc_home: &Path, real_user_sid: &str) -> Result<bool, String> {
+    let bin = sandbox_bin_dir(jlc_home);
+
+    if !bin.is_dir() {
+        /* 目录还没建 → 无需设置（下次复制时会建，建完再调本函数） */
+        return Ok(false);
+    }
+
+    let sddl = crate::setup_marker::protected_sddl(real_user_sid);
+
+    crate::acl_win::apply_protected_sddl(&bin, &sddl)?;
+
+    Ok(true)
+}
+
+/// 解析 helper **并**保护物化目录（推荐入口）。
+///
+/// 〔为什么合并成一个入口〕
+/// 若调用方只用 `resolve_helper` 而忘了 `protect_bin_dir` →
+/// **物化的安全意义丢失**（目录仍可被普通用户写）。
+/// → 提供这个合并入口，让「物化 + 保护」成为**原子动作**。
+///
+/// 〔★ 顺序很关键〕
+/// 1. 先复制（建目录 + 写文件）
+/// 2. **再设目录 ACL** —— 因为目录必须在设 ACL 前存在
+/// 3. 设 ACL 后，目录上带 OI/CI 的 ACE 会**继承给已存在的文件**
+///    （实测：`icacls` 显示文件也变成不继承的 3 个 ACE）
+pub fn resolve_helper_protected(
+    runtime: SetupRuntime,
+    source: &Path,
+    jlc_home: &Path,
+    real_user_sid: &str,
+) -> Result<HelperResolution, String> {
+    let resolution = resolve_helper(runtime, source, jlc_home)?;
+
+    match &resolution {
+        HelperResolution::DirectSource { .. } => {
+            /*
+             * 〔Registered 运行时：不物化 → 不需要设 ACL〕
+             * 它直接使用包内的文件（包本身由系统保护）。
+             */
+        }
+        HelperResolution::Materialized { .. } => {
+            /*
+             * 〔★ 设目录 ACL〕
+             * 失败必须上报（不能静默忽略）—— 否则用户以为安全了。
+             */
+            protect_bin_dir(jlc_home, real_user_sid)?;
+        }
+    }
+
+    Ok(resolution)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,6 +1052,210 @@ mod tests {
             sandbox_bin_dir(Path::new(r"C:\home")),
             PathBuf::from(r"C:\home\.sandbox-bin")
         );
+    }
+
+    /* ── ★★★★★ ACL 保护（本项的核心安全意义）── */
+
+    /// 用 `icacls` 数继承 ACE 个数（`(I)` 标记）。
+    ///
+    /// 〔为什么用 icacls 而不是 GetNamedSecurityInfoW〕
+    /// icacls 的输出直接体现「该 ACE 是继承的还是显式的」；
+    /// 自己解析 DACL 还要判断 `INHERITED_ACE` 标志 —— icacls 更直观。
+    fn count_inherit_aces(path: &Path) -> Option<usize> {
+        let out = std::process::Command::new("icacls").arg(path).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout);
+        Some(s.matches("(I)").count())
+    }
+
+    fn whoami_sid() -> String {
+        let out = std::process::Command::new("whoami")
+            .arg("/user").arg("/fo").arg("csv").arg("/nh")
+            .output().ok();
+        if let Some(o) = out {
+            let s = String::from_utf8_lossy(&o.stdout).into_owned();
+            for line in s.lines() {
+                for part in line.split(',') {
+                    let p = part.trim().trim_matches('"');
+                    if p.starts_with("S-1-") {
+                        return p.to_string();
+                    }
+                }
+            }
+        }
+        /* 回退到 Everyone（测试仍能跑，只是断言的 SID 不同） */
+        "S-1-1-0".to_string()
+    }
+
+    #[test]
+    fn protect_bin_dir_removes_inherited_aces() {
+        /*
+         * ★★★★★ 这是本项**最重要的测试**。
+         *
+         * 〔验证什么〕
+         * 给 `.sandbox-bin/` 设保护 ACL 后，**继承 ACE 必须消失**。
+         *
+         * 〔为什么重要〕
+         * 若继承 ACE 还在 → 目录仍继承 `%LOCALAPPDATA%` 的宽松 ACL →
+         * 普通用户仍可写 → **物化的安全意义完全丢失**。
+         *
+         * 〔实测背景（probe_acl_protected）〕
+         * A8 的 `apply_protected_sddl` 原本只传 `DACL_SECURITY_INFORMATION`
+         * → 继承 ACE **保留 3 个** → `D:P` 形同虚设。
+         * 修正为传 `DACL | PROTECTED_DACL` 后 → **降到 0**。
+         *
+         * 〔本测试就是对这个修正的回归保护〕
+         */
+        let home = tmp_home("acl-protect");
+        let bin = home.join(SANDBOX_BIN_DIRNAME);
+        fs::create_dir_all(&bin).unwrap();
+
+        /* ① 设置前：应有继承 ACE（因为父目录是 TEMP） */
+        let before = count_inherit_aces(&bin);
+        if before.is_none() {
+            eprintln!("[skip] icacls 不可用，跳过");
+            let _ = fs::remove_dir_all(&home);
+            return;
+        }
+        let before = before.unwrap();
+        assert!(before > 0, "★★ 前置条件：新建目录应有继承 ACE，实际 {before}");
+
+        /* ② 设保护 ACL */
+        let sid = whoami_sid();
+        protect_bin_dir(&home, &sid).expect("设保护 ACL 应成功（实测无需提权）");
+
+        /* ③ 设置后：继承 ACE 必须为 0 */
+        let after = count_inherit_aces(&bin).expect("icacls");
+        assert_eq!(
+            after, 0,
+            "★★★★★ 设保护 ACL 后继承 ACE 必须为 0（否则 D:P 没生效，物化无意义）"
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn protect_bin_dir_returns_false_when_dir_absent() {
+        let home = tmp_home("acl-absent");
+        /* 不建 .sandbox-bin */
+        let r = protect_bin_dir(&home, &whoami_sid()).expect("不该报错");
+        assert!(!r, "★ 目录不存在时应返回 false（不是 Err）");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn protect_bin_dir_rejects_invalid_sid() {
+        /*
+         * 〔为什么需要〕
+         * 若 SID 是垃圾字符串 → SDDL 解析失败 → 必须报错（不能静默成功）。
+         */
+        let home = tmp_home("acl-badsid");
+        fs::create_dir_all(home.join(SANDBOX_BIN_DIRNAME)).unwrap();
+
+        let r = protect_bin_dir(&home, "not-a-sid");
+        assert!(r.is_err(), "★★ 非法 SID 必须报错，实际 {r:?}");
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_helper_protected_sets_acl_after_copy() {
+        /*
+         * ★★★ 验证「物化 + 保护」的原子动作。
+         *
+         * 〔关键点〕
+         * 复制完成后目录必须已被保护（继承 ACE = 0）。
+         */
+        let home = tmp_home("acl-combined");
+        let src = write_source(&home, "helper.exe", b"HELPER");
+
+        let sid = whoami_sid();
+        let r = resolve_helper_protected(SetupRuntime::Legacy, &src, &home, &sid)
+            .expect("应成功");
+
+        match r {
+            HelperResolution::Materialized { path, outcome } => {
+                assert_eq!(outcome, CopyOutcome::ReCopied);
+                assert!(path.exists(), "★ helper 应已物化");
+
+                let inherit = count_inherit_aces(&home.join(SANDBOX_BIN_DIRNAME));
+                if let Some(n) = inherit {
+                    assert_eq!(n, 0, "★★★ 物化后目录必须已受保护（继承 ACE=0），实际 {n}");
+                }
+            }
+            other => panic!("应 Materialized，实际 {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_helper_protected_does_not_set_acl_for_registered() {
+        /*
+         * 〔Registered 运行时：不物化 → 不该设 ACL、不该建 .sandbox-bin〕
+         */
+        let home = tmp_home("acl-registered");
+        let src = write_source(&home, "helper.exe", b"X");
+
+        let r = resolve_helper_protected(SetupRuntime::Registered, &src, &home, &whoami_sid())
+            .expect("应成功");
+
+        assert!(matches!(r, HelperResolution::DirectSource { .. }));
+        assert!(
+            !home.join(SANDBOX_BIN_DIRNAME).exists(),
+            "★★ Registered 不该建物化目录"
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn registered_does_not_touch_existing_bin_dir() {
+        /*
+         * ★★★ 补的是破坏验证场景⑤ 暴露的缺口。
+         *
+         * 〔缺口本质〕
+         * 场景⑤ 让 Registered 分支也调 `protect_bin_dir` → 测试仍通过。
+         * 因为 `.sandbox-bin/` **不存在** → `protect_bin_dir` 返回 `Ok(false)` → 无副作用。
+         *
+         * 〔怎么区分〕
+         * **预建 `.sandbox-bin/` 并让它保持「有继承 ACE」状态**。
+         *   · 正确实现：Registered 分支不碰它 → 继承 ACE 仍 > 0
+         *   · 破坏后：Registered 分支设了 ACL → 继承 ACE 变成 0
+         * → 断言「继承 ACE 仍 > 0」。
+         *
+         * 〔为什么这个场景重要〕
+         * Registered 运行时用的是**包内文件**（系统保护），
+         * 若它去改 `.sandbox-bin/` 的 ACL → **多余且可能破坏其它运行时留下的状态**。
+         */
+        let home = tmp_home("acl-registered-existing");
+        let bin = home.join(SANDBOX_BIN_DIRNAME);
+        fs::create_dir_all(&bin).unwrap();
+
+        let src = write_source(&home, "helper.exe", b"X");
+
+        /* 前置条件：目录有继承 ACE */
+        let before = match count_inherit_aces(&bin) {
+            Some(n) => n,
+            None => {
+                eprintln!("[skip] icacls 不可用");
+                let _ = fs::remove_dir_all(&home);
+                return;
+            }
+        };
+        assert!(before > 0, "★ 前置条件：目录应有继承 ACE，实际 {before}");
+
+        let r = resolve_helper_protected(SetupRuntime::Registered, &src, &home, &whoami_sid())
+            .expect("应成功");
+        assert!(matches!(r, HelperResolution::DirectSource { .. }));
+
+        /* ★★★ 核心断言：Registered **不该**碰已有目录的 ACL */
+        let after = count_inherit_aces(&bin).expect("icacls");
+        assert_eq!(
+            after, before,
+            "★★★ Registered 运行时不该修改 .sandbox-bin 的 ACL（继承 ACE 应保持 {before}，实际 {after}）"
+        );
+
+        let _ = fs::remove_dir_all(&home);
     }
 
     /* ── ★★★ 实测印证：流式复制 vs fs::copy 的 ACL 差异 ── */

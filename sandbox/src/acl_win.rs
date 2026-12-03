@@ -51,6 +51,31 @@ use windows::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID,
 };
 
+/// ★★★★★ 让 DACL 不再继承父目录的 ACE（`SE_DACL_PROTECTED`）。
+///
+/// 〔值〕`0x8000_0000`
+///
+/// 〔★★★★★ 为什么必须有这个常量 —— 本项最重要的实测发现〕
+/// `SetNamedSecurityInfoW` 的 `securityinfo` 参数决定**要改哪些字段**。
+///
+/// · **只传 `DACL_SECURITY_INFORMATION`** → 只替换 DACL 内容，
+///   **不改 `SE_DACL_PROTECTED` 标志** → 系统仍认为该 DACL 可继承 →
+///   **继承 ACE 会被重新合并进来** → `D:P` 形同虚设。
+///
+/// · **传 `DACL | PROTECTED_DACL`** → 同时设 protected 标志 →
+///   **继承 ACE 被移除** → `D:P` 生效。
+///
+/// 〔实测证据（probe_acl_protected）〕
+/// ```text
+/// 方案 A（只传 DACL）：继承 ACE 数 3  ← D:P 没生效
+/// 方案 B（DACL|PROTECTED）：继承 ACE 数 0  ← ✅
+/// ```
+///
+/// 〔★ 这个缺陷影响所有调用方〕
+/// I4 的 `protected_sddl`（marker 文件）+ H1 的 `.sandbox-bin/` 目录
+/// **都依赖本函数** → 修正前它们设的「保护 ACL」实际上**没有保护**。
+pub const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+
 use crate::acl_grant::{AclBackend, DaclState};
 
 /* ────────────────────────────────────────────────────────────
@@ -551,8 +576,43 @@ pub fn apply_protected_sddl(path: &std::path::Path, sddl: &str) -> Result<(), St
      * 〔★★ 用 SDDL 形式的 setter〕
      * `SetFileSecurityW` 接受 security descriptor —— 但它只支持
      * owner/group/DACL/SACL 的部分组合。
-     * 这里用 `SetNamedSecurityInfoW` + `DACL_SECURITY_INFORMATION`，
-     * 从 sd 里取 DACL。
+     * 这里用 `SetNamedSecurityInfoW`，从 sd 里取 DACL。
+     *
+     * ★★★★★ 实测修正（probe_acl_protected，本项最重要的发现）
+     *
+     * 〔原实现（错的）〕只传 `DACL_SECURITY_INFORMATION`。
+     *
+     * 〔实测结果〕
+     * ```text
+     * 方案 A（只传 DACL）：设置后 ACL 变成 6 个 ACE
+     *   NT AUTHORITY\SYSTEM:(F)              ← 新的显式 ACE
+     *   BUILTIN\Administrators:(F)
+     *   NJHTR\NJHTR:(F)
+     *   NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)   ← ★ 旧的继承 ACE 仍在！
+     *   BUILTIN\Administrators:(I)(OI)(CI)(F)
+     *   NJHTR\NJHTR:(I)(OI)(CI)(F)
+     * 继承 ACE 数: 3
+     * ```
+     * **→ `D:P` 没能移除继承 ACE。**
+     *
+     * 〔根因〕
+     * `D:P` 在 SDDL 里只是把 `SE_DACL_PROTECTED` 标志设在**解析出的 SD 上**，
+     * 而 `SetNamedSecurityInfoW` 的 `securityinfo` 参数才决定**要改哪些字段**。
+     * 只传 `DACL_SECURITY_INFORMATION` → **只替换 DACL 内容，不改 protected 标志** →
+     * 系统仍认为该 DACL 可继承 → 继承 ACE 被重新合并进来。
+     *
+     * 〔修正〕
+     * 必须同时传 `PROTECTED_DACL_SECURITY_INFORMATION`（0x80000000）。
+     *
+     * 〔实测验证〕
+     * ```text
+     * 方案 B（DACL | PROTECTED_DACL）：设置后 ACL 只剩 3 个 ACE，继承 ACE 数: 0 ✅
+     * ```
+     *
+     * 〔★ 这个缺陷影响所有调用方〕
+     * I4 的 `protected_sddl`（marker 文件）+ H1 的 `.sandbox-bin/` 目录
+     * **都依赖本函数** → 之前它们设的「保护 ACL」实际上**没有保护**
+     * （继承 ACE 仍给 Users/Everyone 权限）。
      */
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut present: windows::Win32::Foundation::BOOL = Default::default();
@@ -564,11 +624,16 @@ pub fn apply_protected_sddl(path: &std::path::Path, sddl: &str) -> Result<(), St
             .map_err(|e| format!("GetSecurityDescriptorDacl 失败: {e}"))?;
     }
 
+    /* ★★★ 关键：同时设「保护」标志，否则继承 ACE 会保留 */
+    let security_info = windows::Win32::Security::OBJECT_SECURITY_INFORMATION(
+        DACL_SECURITY_INFORMATION.0 | PROTECTED_DACL_SECURITY_INFORMATION,
+    );
+
     let set_code = unsafe {
         SetNamedSecurityInfoW(
             PCWSTR(path_w.as_ptr()),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
+            security_info,
             PSID::default(),
             PSID::default(),
             if present.as_bool() { Some(dacl) } else { None },
