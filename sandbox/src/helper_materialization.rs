@@ -499,8 +499,55 @@ pub fn resolve_helper_protected(
 mod tests {
     use super::*;
 
+
+    /// ★★★★★ 清理**陈旧**的测试目录（兼容 panic="abort"）。
+    ///
+    /// 〔为什么需要〕
+    /// Cargo.toml 里 `panic = "abort"` → 测试 panic 时**不会 unwind** →
+    /// `Drop` 不执行 → RAII 守卫无效 → 目录残留。
+    ///
+    /// 〔方案〕
+    /// 每次 `tmp_home()` 时先扫一遍同前缀目录，删掉**mtime 超过 1 小时**的。
+    /// · 陈旧目录 = 上次 panic 留下的残留 → 该删
+    /// · 正在使用的目录 → mtime 很新 → 不会被误删
+    ///
+    /// 〔为什么阈值是 1 小时〕
+    /// 一次 `cargo test` 最长几分钟；1 小时前的目录不可能是当前运行用的。
+    fn sweep_stale_dirs() {
+        const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+        let tmp = std::env::temp_dir();
+        let entries = match std::fs::read_dir(&tmp) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let now = std::time::SystemTime::now();
+
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("jlc-h1-") {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|age| age > MAX_AGE)
+                .unwrap_or(false);
+            if stale {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
+
     /// 建一个唯一的测试目录（★ 带纳秒时间戳，避免复用 + 残留冲突）。
     fn tmp_home(tag: &str) -> PathBuf {
+        /* ★★★ 先清理陈旧残留（兼容 panic="abort"） */
+        sweep_stale_dirs();
+
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
