@@ -29,6 +29,7 @@ pub mod setup_helper;
 pub mod setup_helper_win;
 pub mod setup_error;
 pub mod helper_materialization;
+pub mod command_runner;
 pub mod sandbox_policy;
 pub mod network_policy;
 pub mod wfp;

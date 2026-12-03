@@ -499,8 +499,18 @@ pub fn resolve_helper_protected(
 mod tests {
     use super::*;
 
+    /// 建一个唯一的测试目录（★ 带纳秒时间戳，避免复用 + 残留冲突）。
     fn tmp_home(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("jlc-h1-{}-{}", tag, std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "jlc-h1-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

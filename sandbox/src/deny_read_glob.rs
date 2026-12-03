@@ -344,6 +344,17 @@ fn push_dedup(paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathB
 /// 〔为什么不用 canonicalize〕
 /// canonicalize 要求路径存在；且会解析 junction/symlink。
 /// 我们需要的是**词法**规范化（A10 已负责 reparse 检查）。
+///
+/// ★ 公开版本（供 H2 的 junction 重试用）。
+///
+/// 〔为什么要公开〕
+/// H2 的 `bundled_executable_path_for_exe` 需要：
+/// `std::fs::canonicalize(exe)` 得到真实路径 → **去掉 `\\?\` 前缀** → 再找文件。
+/// 去前缀的逻辑就是本函数 → 必须能从 `command_runner` 调用。
+pub fn dunce_simplify_pub(path: &Path) -> PathBuf {
+    dunce_simplify(path)
+}
+
 fn dunce_simplify(path: &Path) -> PathBuf {
     use std::path::Component;
 

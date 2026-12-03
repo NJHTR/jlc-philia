@@ -659,8 +659,18 @@ mod tests {
 
     /* ── ★★★ 写入时脱敏（我方改进）── */
 
+    /// 建一个唯一的测试目录（★ 带纳秒时间戳，避免复用 + 残留冲突）。
     fn tmp_home(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("jlc-s4-{}-{}", tag, std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "jlc-s4-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(crate::setup_marker::SANDBOX_DIRNAME)).unwrap();
         d
