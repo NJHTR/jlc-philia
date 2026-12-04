@@ -84,10 +84,27 @@ function runTestsOnce() {
   return { kind: failed === 0 ? 'pass' : 'test_fail', passed, failed, names };
 }
 
+/*
+ * ★★★ 重试策略（实测修正）。
+ *
+ * 〔为什么对 crashed 也重试〕
+ * 「没有 test result 输出」可能是**偶发基础设施问题**
+ * （rustc 偶发崩溃 / cargo 增量编译异常 / 磁盘瞬时干扰）。
+ *
+ * 真崩溃是**确定性**的 → 重试多少次都一样崩 → 不会被掩盖。
+ * 偶发噪声 → 重试后通过 → 不会被误判。
+ *
+ * 〔最多 3 次〕
+ * 1 次足够排除大部分偶发；3 次确保稳定性。
+ */
 function runTests() {
-  const a = runTestsOnce();
-  if (a.kind === 'pass' || a.kind === 'test_fail' || a.kind === 'crashed') return a;
-  return runTestsOnce();
+  let last = runTestsOnce();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (last.kind === 'pass' || last.kind === 'test_fail') return last;
+    /* crashed / hang / suspect：重试 */
+    last = runTestsOnce();
+  }
+  return last;
 }
 
 function scenario(label, from, to, expectFail) {

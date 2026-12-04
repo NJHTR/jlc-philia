@@ -25,6 +25,7 @@ pub mod acl_win;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;
+pub mod retained_logons;
 pub mod setup_helper;
 pub mod setup_helper_win;
 pub mod setup_error;
