@@ -1,0 +1,139 @@
+const fs = require('fs');
+const path = require('path');
+
+/*
+ * ★★★ 破坏验证的**中断状态检查器**。
+ *
+ * 〔为什么需要〕
+ * 破坏脚本会临时改源文件。若脚本被强制中断（超时/被杀/任务丢失），
+ * 源文件会停在**某次破坏的中间态**，而 backup 还在。
+ *
+ * 〔本轮的实测教训〕
+ * break-test-g1p.cjs 后台运行时被中断 →
+ * sandbox/src/deny_ace.rs 残留了场景⑨ 的 `| DELETE` 改动 →
+ * 必须手动从 backup 恢复。
+ *
+ * 〔本脚本做什么〕
+ * 扫描 .loop/fusion 下所有 `.bt-backup-*` 文件与 `.active` 标记：
+ *   · backup 存在 → **源文件可能不干净** → 自动恢复
+ *   · marker 存在 → 说明中断发生在「破坏写入后、恢复前」
+ *
+ * 〔怎么用〕
+ * 任何构建/测试前跑一次：
+ *   node .loop/fusion/check-breaktest-state.cjs
+ * 退出码 0 = 干净；1 = 发现并已恢复（提醒你重跑验证）。
+ */
+
+const FUSION = '.loop/fusion';
+
+/* backup 文件名 → 源文件路径的映射（按约定推断不出来，需要显式表） */
+const MAPPING = {
+  '.bt-backup-a10': 'sandbox/src/no_reparse.rs',
+  '.bt-backup-a11': 'sandbox/src/owner_check.rs',
+  '.bt-backup-a12': 'sandbox/src/root_guard.rs',
+  '.bt-backup-a6': 'sandbox/src/deny_read_glob.rs',
+  '.bt-backup-a9': 'sandbox/src/acl_mutex.rs',
+  '.bt-backup-i1': 'sandbox/src/accounts.rs',
+  '.bt-backup-p3': 'sandbox/src/desktop.rs',
+  '.bt-backup-p4': 'sandbox/src/console.rs',
+  '.bt-backup-i2': 'sandbox/src/dpapi_store.rs',
+  '.bt-backup-i4': 'sandbox/src/setup_marker.rs',
+  '.bt-backup-a7': 'sandbox/src/deny_read_state.rs',
+  '.bt-backup-a8': 'sandbox/src/acl_grant.rs',
+  '.bt-backup-i5': 'sandbox/src/hide_users.rs',
+  '.bt-backup-s1': 'sandbox/src/setup_helper.rs',
+  '.bt-backup-y2': 'sandbox/src/sandbox_policy.rs',
+  '.bt-backup-y3': 'sandbox/src/network_policy.rs',
+  '.bt-backup-a8sys': 'sandbox/src/acl_win.rs',
+  '.bt-backup-i5sys': 'sandbox/src/hide_users_win.rs',
+  '.bt-backup-setup_helper_win': 'sandbox/src/setup_helper_win.rs',
+  '.bt-backup-i3': 'sandbox/src/logon.rs',
+  '.bt-backup-w1': 'sandbox/src/wfp.rs',
+  '.bt-backup-s4': 'sandbox/src/setup_error.rs',
+  '.bt-backup-h1': 'sandbox/src/helper_materialization.rs',
+  '.bt-backup-h1acl': 'sandbox/src/helper_materialization.rs',
+  '.bt-backup-cmdrunner': 'sandbox/src/command_runner.rs',
+  '.bt-backup-ipc': 'sandbox/src/ipc_framed.rs',
+  '.bt-backup-retained': 'sandbox/src/retained_logons.rs',
+  '.bt-backup-uninstall': 'sandbox/src/uninstall.rs',
+  '.bt-backup-wfp-persist': 'sandbox/src/wfp_persistent.rs',
+  '.bt-backup-wfp-fixedkey': 'sandbox/src/wfp.rs',
+  '.bt-backup-g1': 'sandbox/src/uninstall.rs',
+  '.bt-backup-g1b': 'sandbox/src/acl_grant.rs',
+  '.bt-backup-denyace': 'sandbox/src/deny_ace.rs',
+};
+
+function main() {
+  console.log('=== 破坏验证中断状态检查 ===\n');
+
+  if (!fs.existsSync(FUSION)) {
+    console.log('✗ .loop/fusion 不存在');
+    return 2;
+  }
+
+  const entries = fs.readdirSync(FUSION);
+  const backups = entries.filter((n) => n.startsWith('.bt-backup') && !n.endsWith('.active'));
+  const markers = entries.filter((n) => n.endsWith('.active'));
+
+  console.log(`发现 ${backups.length} 个 backup，${markers.length} 个中断标记\n`);
+
+  if (backups.length === 0 && markers.length === 0) {
+    console.log('✅ 干净：没有残留的破坏验证状态');
+    return 0;
+  }
+
+  let recovered = 0;
+  let unknown = 0;
+
+  for (const b of backups) {
+    const src = MAPPING[b];
+    const bakPath = path.join(FUSION, b);
+
+    if (!src) {
+      console.log(`⚠ ${b}: 未在映射表里 → 需人工确认对应源文件`);
+      unknown++;
+      continue;
+    }
+
+    if (!fs.existsSync(src)) {
+      console.log(`⚠ ${b}: 源文件 ${src} 不存在 → 跳过（可能已删除）`);
+      unknown++;
+      continue;
+    }
+
+    const bak = fs.readFileSync(bakPath, 'utf8');
+    const cur = fs.readFileSync(src, 'utf8');
+
+    if (cur === bak) {
+      console.log(`✅ ${b}: 源文件 ${src} 与 backup 一致 → 删除残留 backup`);
+      fs.unlinkSync(bakPath);
+      try { fs.unlinkSync(bakPath + '.active'); } catch (e) {}
+    } else {
+      console.log(`⚠⚠ ${b}: 源文件 ${src} **与 backup 不一致** → 从 backup 恢复`);
+      fs.writeFileSync(src, bak, 'utf8');
+      fs.unlinkSync(bakPath);
+      try { fs.unlinkSync(bakPath + '.active'); } catch (e) {}
+      recovered++;
+    }
+  }
+
+  for (const m of markers) {
+    console.log(`⚠ ${m}: 中断标记残留 → 清理`);
+    try { fs.unlinkSync(path.join(FUSION, m)); } catch (e) {}
+  }
+
+  /* 最终校验：源文件是否还有编译错误（不做完整构建，太慢） */
+  console.log('\n=== 结论 ===');
+  if (recovered > 0) {
+    console.log(`⚠ 恢复了 ${recovered} 个源文件 —— **请重跑对应的破坏验证**`);
+    return 1;
+  }
+  if (unknown > 0) {
+    console.log(`⚠ ${unknown} 个 backup 无法自动处理，需人工确认`);
+    return 1;
+  }
+  console.log('✅ 已清理残留状态，源文件与备份一致');
+  return 0;
+}
+
+process.exit(main());
