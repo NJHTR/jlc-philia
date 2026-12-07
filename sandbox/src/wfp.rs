@@ -162,7 +162,42 @@ pub struct FilterSpec {
     pub layer: FilterLayer,
     /// 条件。
     pub conditions: Vec<ConditionSpec>,
+    /// ★★★★★ **固定 filter key**（不是零 GUID）。
+    ///
+    /// # 为什么必须固定（本项修正的一个真实缺陷）
+    ///
+    /// 〔原实现（错的）〕
+    /// ```text
+    /// filterKey: zero_guid   ← 让 WFP 自动生成 key
+    /// ```
+    /// **后果**：
+    /// - 卸载时**无法按 key 删** → 只能用 `FwpmFilterDeleteById0`
+    /// - 但 **filter ID 只在安装时返回，没有持久化**
+    /// - → **进程重启后无法清理** → filter 变孤儿 → **用户的网络被永久限制**
+    ///
+    /// 〔codex 的做法（`wfp.rs:99-125`）〕
+    /// `FILTER_SPECS` 每项有固定 `spec.key` → 卸载时
+    /// `delete_filter_if_present(engine, &spec.key)` —— **按固定 key 删**。
+    ///
+    /// 〔固定 key 的三个好处〕
+    /// 1. **卸载幂等**：按 key 删，不存在就跳过（`FWP_E_FILTER_NOT_FOUND`）
+    /// 2. **不需要枚举**（枚举需要额外 API + 按 provider 过滤）
+    /// 3. **跨重启稳定**：key 是编译期常量
+    ///
+    /// 〔★★★ 此值不可随意改〕
+    /// 改了 → 旧的 filter 变孤儿（无法通过新代码找到）。
+    /// **→ 若必须改，先写迁移代码按旧 key 删除。**
+    pub key: FilterKey,
 }
+
+/// 一个稳定的 filter key（16 字节 GUID）。
+///
+/// 〔为什么不在 `wfp.rs` 里用 `windows::core::GUID`〕
+/// 1. `FilterSpec` 是**纯数据**（`specs_for` 要能在无 Windows API 的测试里构造）
+/// 2. 需要 `Display` / `Ord` 便于日志与去重
+/// 3. **复用 W3 的 `ObjectKey`**，保证字节布局与 `windows::GUID` 一致
+///    （W3 已用探针实测确认该布局）
+pub type FilterKey = crate::wfp_persistent::ObjectKey;
 
 /// filter 所在的层。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +236,34 @@ pub enum ConditionSpec {
 /// | `DenyAll` | **1** | 一条 block-all（★codex 没有，我方设计） |
 /// | `AllowAll` | **0** | 不装任何 filter |
 /// | `AllowHosts` | **0** | 设计例外（需 DNS，未解） |
+/// ★★★★★ 我方 filter 的固定 key（v4 block-all）。
+///
+/// 〔为什么是两个独立的常量而不是运行时生成〕
+/// 固定 key 是**持久对象的身份** —— 必须编译期常量，才能：
+/// 1. 跨进程跨重启稳定找到
+/// 2. 卸载时按 key 精确删除（幂等）
+///
+/// 〔★ 值与 W3 的 provider/sublayer 一样采用一次性生成的 UUID v4〕
+/// **不可随意改**（改了会留下孤儿 filter）。
+pub const BLOCK_ALL_V4_KEY: FilterKey =
+    FilterKey::from_u128(0x4d2a_8f17_c635_4b90_8e27_1a63_d85f_2c74);
+
+/// 我方 filter 的固定 key（v6 block-all）。
+pub const BLOCK_ALL_V6_KEY: FilterKey =
+    FilterKey::from_u128(0x9b53_e0c1_7a48_42d6_b3f9_5c82_0e71_a4d6);
+
+/// 按策略生成 filter 规格。
+///
+/// 〔★★★ 三种策略的映射（本模块的核心设计）〕
+/// | 策略 | filter 数 | 依据 |
+/// |---|---|---|
+/// | `DenyAll` | **2** | 一条 block-all（★codex 没有，我方设计） |
+/// | `AllowAll` | **0** | 不装任何 filter |
+/// | `AllowHosts` | **0** | 设计例外（需 DNS，未解） |
+///
+/// 〔★★★ 为什么 DenyAll 是 2 条而不是 1 条〕
+/// IPv4 与 IPv6 是**不同的层** —— 一条 filter 只作用于一个层。
+/// **只封 v4 会留下 IPv6 逃逸！**
 pub fn specs_for(policy: &WfpPolicy) -> Vec<FilterSpec> {
     match policy {
         WfpPolicy::DenyAll => vec![
@@ -210,6 +273,8 @@ pub fn specs_for(policy: &WfpPolicy) -> Vec<FilterSpec> {
                     .to_string(),
                 layer: FilterLayer::AleAuthConnectV4,
                 conditions: vec![ConditionSpec::User],
+                /* ★★★★★ 固定 key（不是零 GUID） */
+                key: BLOCK_ALL_V4_KEY,
             },
             FilterSpec {
                 name: "jlc_wfp_block_all_v6".to_string(),
@@ -217,6 +282,7 @@ pub fn specs_for(policy: &WfpPolicy) -> Vec<FilterSpec> {
                     .to_string(),
                 layer: FilterLayer::AleAuthConnectV6,
                 conditions: vec![ConditionSpec::User],
+                key: BLOCK_ALL_V6_KEY,
             },
         ],
         WfpPolicy::AllowAll => Vec::new(),
@@ -514,20 +580,46 @@ pub unsafe fn add_filter(
         },
     }];
 
+    /*
+     * ★★★★★ 三个 key 全部改为**固定值**（原来是 zero_guid）。
+     *
+     * 〔原实现（错的）〕
+     * ```text
+     * filterKey: zero_guid     ← 自动生成，卸载无法按 key 删
+     * providerKey: zero_guid   ← 没有 provider → filter 不属于任何 provider
+     * subLayerKey: zero_guid   ← 没有 sublayer → 权重/优先级不受控
+     * ```
+     *
+     * 〔修正后〕
+     * - `filterKey` = `spec.key`（固定）→ **卸载可按 key 精确删**
+     * - `providerKey` = W3 的 `PROVIDER_KEY`（固定）→ filter 归属我们的 provider
+     * - `subLayerKey` = W3 的 `SUBLAYER_KEY`（固定）→ filter 挂在我们自己的 sublayer 下
+     *
+     * 〔★ 为什么 provider/sublayer 也要固定〕
+     * W1 原来全用零 GUID → filter 不属于任何 provider →
+     * 卸载时**无法按 provider 定位** → 也无法用 `FwpmProviderDeleteByKey0` 清理。
+     * → 与 W3 的持久 provider/sublayer 对接后，卸载可以「先删 filter（按 key）、
+     *   再删 sublayer、最后删 provider」—— 完整的依赖顺序。
+     */
+    let filter_key = guid_from_object_key(&spec.key);
+    let provider_key = guid_from_object_key(&crate::wfp_persistent::PROVIDER_KEY);
+    let sublayer_key = guid_from_object_key(&crate::wfp_persistent::SUBLAYER_KEY);
     let zero_guid = windows::core::GUID::zeroed();
-    let provider_key = zero_guid;
 
     let filter = FWPM_FILTER0 {
-        filterKey: zero_guid,
+        /* ★★★ 固定 filter key */
+        filterKey: filter_key,
         displayData: FWPM_DISPLAY_DATA0 {
             name: windows::core::PWSTR(name_w.as_ptr() as *mut u16),
             description: windows::core::PWSTR(desc_w.as_ptr() as *mut u16),
         },
         flags: FWPM_FILTER_FLAG_PERSISTENT,
+        /* ★★★ 归属我们的 provider */
         providerKey: &provider_key as *const _ as *mut _,
         providerData: empty_blob(),
         layerKey: layer_to_guid(spec.layer),
-        subLayerKey: zero_guid,
+        /* ★★★ 挂在我们的 sublayer 下 */
+        subLayerKey: sublayer_key,
         weight: empty_value(),
         numFilterConditions: conditions.len() as u32,
         filterCondition: conditions.as_mut_ptr(),
@@ -573,6 +665,30 @@ fn layer_to_guid(layer: FilterLayer) -> windows::core::GUID {
     }
 }
 
+/// ★★★ 把 `ObjectKey` 转成 `windows::core::GUID`（**字节布局必须一致**）。
+///
+/// 〔为什么必须逐个字段构造〕
+/// `windows::core::GUID` 是 `{ data1: u32, data2: u16, data3: u16, data4: [u8;8] }`，
+/// 其内存布局是「前三个字段小端 + data4 原样」。
+///
+/// `ObjectKey::from_u128` 已在 W3 里用探针 `probe_guid_layout` **实测确认**了
+/// 与此完全一致的布局 → 所以这里按字段精确还原即可。
+///
+/// 〔★ 若布局不一致会怎样〕
+/// 传给 WFP 的是**另一个 GUID** → 安装时用 A、卸载时用 B →
+/// **filter 永远删不掉 → 用户网络被永久限制**。
+fn guid_from_object_key(key: &crate::wfp_persistent::ObjectKey) -> windows::core::GUID {
+    let b = key.as_bytes();
+    windows::core::GUID {
+        /* data1/data2/data3 在 ObjectKey 里是**小端**存储 → 按小端读回 */
+        data1: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        data2: u16::from_le_bytes([b[4], b[5]]),
+        data3: u16::from_le_bytes([b[6], b[7]]),
+        /* data4 原样 */
+        data4: [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]],
+    }
+}
+
 /// 空 blob（`FWP_BYTE_BLOB { size: 0, data: null }`）。
 fn empty_blob() -> FWP_BYTE_BLOB {
     FWP_BYTE_BLOB {
@@ -592,12 +708,68 @@ fn empty_value() -> FWP_VALUE0 {
 }
 
 /* ────────────────────────────────────────────────────────────
- * 六、★ 删除 filter（需提权）
+ * 六、★★★ 删除 filter（需提权）
  * ──────────────────────────────────────────────────────────── */
+
+/// ★★★★★ **按固定 key 删除一个 filter（幂等）** —— 这是卸载唯一正确的删除方式。
+///
+/// 来源：codex `wfp.rs:375`（`delete_filter_if_present`）
+///
+/// # ★★★ 为什么提供这个函数（而不是只按 ID 删）
+///
+/// 〔原实现只有 `delete_filter_by_id`〕
+/// `filter_id` 是 `FwpmFilterAdd0` 的**返回值** —— 只在安装时存在。
+/// 它**没有被持久化** → **进程重启后无法知道 ID** → **filter 永远删不掉**。
+///
+/// **→ 这是 W1 的一个真实缺陷，本函数是修正。**
+///
+/// 〔codex 的做法〕
+/// ```rust
+/// fn delete_filter_if_present(engine: HANDLE, key: &GUID) -> Result<()> {
+///     let result = unsafe { FwpmFilterDeleteByKey0(engine, key) };
+///     ensure_success_or(result, "FwpmFilterDeleteByKey0",
+///         &[FWP_E_FILTER_NOT_FOUND as u32, FWP_E_NOT_FOUND as u32])
+/// }
+/// ```
+///
+/// 〔★★★ 幂等：两个 NOT_FOUND 码都视为成功〕
+/// - `FWP_E_FILTER_NOT_FOUND`（`0x8032_0006`）—— 该 key 没有 filter
+/// - `FWP_E_NOT_FOUND`（`0x8032_0001`）—— 更一般的「找不到」
+///
+/// **→ 第二次卸载不该报错。**
+///
+/// # Safety
+/// 需提权；调用方必须持有有效引擎句柄。
+pub unsafe fn delete_filter_by_key(engine: HANDLE, key: &FilterKey) -> Result<(), String> {
+    let guid = guid_from_object_key(key);
+    let code = windows::Win32::NetworkManagement::WindowsFilteringPlatform::FwpmFilterDeleteByKey0(
+        engine,
+        &guid,
+    );
+
+    /*
+     * ★ 幂等：两个 NOT_FOUND 都算成功。
+     *
+     * FWP_E_FILTER_NOT_FOUND = 0x8032_0006
+     * FWP_E_NOT_FOUND        = 0x8032_0001
+     */
+    const FWP_E_FILTER_NOT_FOUND: u32 = 0x8032_0006;
+    const FWP_E_NOT_FOUND: u32 = 0x8032_0001;
+
+    if code == 0 || code == FWP_E_FILTER_NOT_FOUND || code == FWP_E_NOT_FOUND {
+        return Ok(());
+    }
+
+    Err(format!(
+        "FwpmFilterDeleteByKey0({key}) 失败: Win32 {code}"
+    ))
+}
 
 /// 按 ID 删除一个 filter（**需提权**）。
 ///
-/// 来源：codex `wfp.rs:375`（`delete_filter_if_present`）
+/// 〔★ 保留但降级为「辅助」〕
+/// 按 ID 删除只在**同一次进程**里有效（ID 是 `FwpmFilterAdd0` 的返回值）。
+/// **卸载必须用 [`delete_filter_by_key`]**（跨重启稳定）。
 pub unsafe fn delete_filter_by_id(engine: HANDLE, filter_id: u64) -> Result<(), String> {
     let code = FwpmFilterDeleteById0(engine, filter_id);
     if code != 0 {
@@ -852,6 +1024,135 @@ mod tests {
     #[test]
     fn specs_for_is_deterministic() {
         assert_eq!(specs_for(&WfpPolicy::DenyAll), specs_for(&WfpPolicy::DenyAll));
+    }
+
+    /* ── ★★★★★ 固定 filter key（G2 修正）── */
+
+    #[test]
+    fn every_filter_has_a_fixed_nonzero_key() {
+        /*
+         * ★★★★★ 这是 G2 修正的核心。
+         *
+         * 〔原实现（错的）〕`filterKey: zero_guid` → 让 WFP 自动生成 →
+         * 卸载**无法按 key 删**，而 ID 未持久化 → **重启后无法清理**。
+         */
+        let specs = specs_for(&WfpPolicy::DenyAll);
+        for spec in &specs {
+            assert!(
+                !spec.key.is_zero(),
+                "★★★★★ filter {} 必须有固定非零 key（否则卸载无法按 key 删）",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn filter_keys_are_distinct() {
+        let specs = specs_for(&WfpPolicy::DenyAll);
+        let keys: Vec<_> = specs.iter().map(|s| s.key).collect();
+        let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(
+            keys.len(),
+            unique.len(),
+            "★★ 两个 filter 的 key 必须不同（否则删一个会删两个）"
+        );
+    }
+
+    #[test]
+    fn filter_keys_are_stable_constants() {
+        /*
+         * ★★★ 固定 key 必须是**编译期常量** —— 跨进程跨重启稳定。
+         * 若每次调用 `specs_for` 都生成新 key → 卸载找不到。
+         */
+        let a = specs_for(&WfpPolicy::DenyAll);
+        let b = specs_for(&WfpPolicy::DenyAll);
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!(x.key, y.key, "★★★ filter key 必须稳定（不能每次生成新的）");
+        }
+        /* 且与常量一致 */
+        assert_eq!(a[0].key, BLOCK_ALL_V4_KEY);
+        assert_eq!(a[1].key, BLOCK_ALL_V6_KEY);
+    }
+
+    #[test]
+    fn filter_keys_differ_from_provider_and_sublayer() {
+        /*
+         * ★★ filter 的 key 不能与 provider/sublayer 的 key 相同 ——
+         * WFP 的对象身份空间是共享的，冲突会导致删除错对象。
+         */
+        use crate::wfp_persistent::{PROVIDER_KEY, SUBLAYER_KEY};
+        assert_ne!(BLOCK_ALL_V4_KEY, PROVIDER_KEY);
+        assert_ne!(BLOCK_ALL_V4_KEY, SUBLAYER_KEY);
+        assert_ne!(BLOCK_ALL_V6_KEY, PROVIDER_KEY);
+        assert_ne!(BLOCK_ALL_V6_KEY, SUBLAYER_KEY);
+    }
+
+    #[test]
+    fn filter_keys_differ_from_codex() {
+        /*
+         * ★★ 与 codex 的 GUID 隔离（同 W3 的原则）。
+         */
+        use crate::wfp_persistent::{CODEX_PROVIDER_KEY, CODEX_SUBLAYER_KEY};
+        assert_ne!(BLOCK_ALL_V4_KEY, CODEX_PROVIDER_KEY);
+        assert_ne!(BLOCK_ALL_V4_KEY, CODEX_SUBLAYER_KEY);
+        assert_ne!(BLOCK_ALL_V6_KEY, CODEX_PROVIDER_KEY);
+        assert_ne!(BLOCK_ALL_V6_KEY, CODEX_SUBLAYER_KEY);
+    }
+
+    #[test]
+    fn guid_from_object_key_preserves_bytes() {
+        /*
+         * ★★★★★ 字节布局必须**完全一致** —— 否则传给 WFP 的是另一个 GUID
+         * → 安装用 A、卸载用 B → filter 永远删不掉 → 用户网络永久受限。
+         *
+         * 〔基准（W3 的 probe_guid_layout 实测）〕
+         * `GUID { data1: u32, data2: u16, data3: u16, data4: [u8;8] }`
+         * 内存布局 = data1/data2/data3 小端 + data4 原样。
+         */
+        let key = FilterKey::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        let g = guid_from_object_key(&key);
+
+        /* data1 = 高 32 位 */
+        assert_eq!(g.data1, 0x0102_0304);
+        assert_eq!(g.data2, 0x0506);
+        assert_eq!(g.data3, 0x0708);
+        assert_eq!(g.data4, [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10]);
+    }
+
+    #[test]
+    fn guid_roundtrip_through_object_key() {
+        /*
+         * ★★ 往返：u128 → ObjectKey → GUID →（按内存字节）→ ObjectKey
+         */
+        let v: u128 = 0x7c4a_9e21_b583_4f6d_a8e2_3b91_5d47_c60f;
+        let key = FilterKey::from_u128(v);
+        let g = guid_from_object_key(&key);
+
+        /* GUID → 内存字节 → ObjectKey */
+        let mut bytes = [0u8; 16];
+        bytes[0..4].copy_from_slice(&g.data1.to_le_bytes());
+        bytes[4..6].copy_from_slice(&g.data2.to_le_bytes());
+        bytes[6..8].copy_from_slice(&g.data3.to_le_bytes());
+        bytes[8..16].copy_from_slice(&g.data4);
+
+        assert_eq!(&bytes, key.as_bytes(), "★★ GUID 与 ObjectKey 的字节必须一致");
+        assert_eq!(FilterKey::from_u128(v).to_u128(), v);
+    }
+
+    #[test]
+    fn filter_name_and_key_are_consistent() {
+        /*
+         * ★ 名字里的 v4/v6 与 key 的对应关系必须稳定 ——
+         * 便于卸载时按名字报告「删了哪一条」。
+         */
+        let specs = specs_for(&WfpPolicy::DenyAll);
+        let v4 = specs.iter().find(|s| s.name.contains("v4")).expect("应有 v4");
+        let v6 = specs.iter().find(|s| s.name.contains("v6")).expect("应有 v6");
+
+        assert_eq!(v4.key, BLOCK_ALL_V4_KEY, "★ v4 用 V4 的 key");
+        assert_eq!(v6.key, BLOCK_ALL_V6_KEY, "★ v6 用 V6 的 key");
+        assert_eq!(v4.layer, FilterLayer::AleAuthConnectV4);
+        assert_eq!(v6.layer, FilterLayer::AleAuthConnectV6);
     }
 
     /* ── SandboxPolicy → WfpPolicy 映射 ── */
