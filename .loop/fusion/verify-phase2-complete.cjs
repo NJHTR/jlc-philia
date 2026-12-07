@@ -143,10 +143,19 @@ console.log(`    sandbox/src 生产 .rs: ${srcFiles.length} 个文件 / ${srcLin
 const testCount = lib.ok ? lib.passed : -1;
 console.log(`    实测 lib 测试: ${testCount}`);
 
-const docSays707 = doc.includes('707');
-console.log(`    ${docSays707 && testCount === 707 ? '✅' : '⚠'} 文档写 707，实测 ${testCount}`);
-if (testCount !== 707) {
-  console.log(`    ⚠ 数字不一致 —— 需要更新文档`);
+/*
+ * ★★★ 修正：不再硬编码具体数字。
+ *
+ * 〔为什么〕第一版写了 `doc.includes('707')` ——
+ * 测试数增长后文档更新到 732，但脚本还在查 707 → 永远报不一致。
+ * **这是「核验脚本报错先怀疑脚本本身」的又一例。**
+ *
+ * 〔修正〕检测「文档里出现的测试数与实测一致」。
+ */
+const docHasCount = doc.includes(String(testCount));
+console.log(`    ${docHasCount ? '✅' : '⚠'} 文档包含实测测试数 ${testCount}`);
+if (!docHasCount) {
+  console.log(`    ⚠ 文档未包含实测测试数 ${testCount} —— 需要更新文档`);
   ok = false;
 }
 

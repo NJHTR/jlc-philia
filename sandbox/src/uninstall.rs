@@ -695,6 +695,71 @@ impl GrantedPaths {
         self.records.is_empty()
     }
 
+    /// ★ 移除某条记录（撤销成功后调用）。
+    ///
+    /// 〔为什么需要〕
+    /// G1 接线：A8 授权时写入 → 撤销成功后必须**删除记录** →
+    /// 否则下次卸载会尝试撤销已经不存在的 ACE（无害但脏）。
+    pub fn remove(&mut self, path: &str, capability_sid: &str, kind: GrantKind) -> bool {
+        let before = self.records.len();
+        self.records.retain(|r| {
+            !(r.path == path && r.capability_sid == capability_sid && r.kind == kind)
+        });
+        self.records.len() != before
+    }
+
+    /// ★ 移除某个路径的**全部**记录（任何 sid / 任何 kind）。
+    ///
+    /// 〔用于卸载〕
+    /// 卸载时一个路径上可能同时有 allow + deny 两条记录 →
+    /// 撤销完该路径后应把两条都删掉。
+    pub fn remove_all_for_path(&mut self, path: &str) -> usize {
+        let before = self.records.len();
+        self.records.retain(|r| r.path != path);
+        before - self.records.len()
+    }
+
+    /// ★★★★★ 记录一次授权（读-改-写，原子）。
+    ///
+    /// 〔为什么是静态方法而不是要求调用方持有实例〕
+    /// A8 的 `add` 里没有 `GrantedPaths` 实例（它只关心内存态）→
+    /// 让本方法内部「读 → 加 → 写」一次完成，调用方只需传路径。
+    ///
+    /// 〔★ 为什么每次都要读文件〕
+    /// 因为可能有多条授权、多次调用 → 不能只在内存里累积（进程可能中途崩溃）。
+    /// **→ 每次读最新、追加、写回 = 崩溃安全（已授权的都已落盘）。**
+    ///
+    /// 〔★ 幂等〕
+    /// `GrantedPaths::add` 本身幂等 → 重复记录不会膨胀。
+    pub fn record_grant(
+        jlc_home: &Path,
+        path: &Path,
+        capability_sid: &str,
+        kind: GrantKind,
+    ) -> Result<(), String> {
+        let mut g = Self::load(jlc_home)?;
+        g.add(GrantRecord {
+            path: path.to_string_lossy().into_owned(),
+            capability_sid: capability_sid.to_string(),
+            kind,
+        });
+        g.save(jlc_home)
+    }
+
+    /// ★★★★★ 撤销成功后删除该路径的记录。
+    ///
+    /// 〔为什么必须删〕
+    /// 若撤销成功但记录还在 → 下次卸载会再撤一次 → 无害但脏；
+    /// 更糟：若该路径后来被别人授权 → **我们会误撤别人的 ACE**。
+    pub fn forget_path(jlc_home: &Path, path: &Path) -> Result<usize, String> {
+        let mut g = Self::load(jlc_home)?;
+        let removed = g.remove_all_for_path(&path.to_string_lossy());
+        if removed > 0 {
+            g.save(jlc_home)?;
+        }
+        Ok(removed)
+    }
+
     /// 所有涉及的不同路径（**去重**）。
     ///
     /// 〔★ 为什么去重〕
@@ -756,6 +821,183 @@ impl GrantedPaths {
             Err(e) => Err(format!("删除 {} 失败: {e}", path.display())),
         }
     }
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 七、★★★★★ G1：按持久日志撤销 ACL 授权（U1 第 8 步的真实实现）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 撤销 ACL 时用的后端（可注入，便于测试）。
+///
+/// 〔为什么单独定义而不是复用 `crate::acl_grant::AclBackend`〕
+/// 那个 trait 有 `read_dacl` / `write_allow_ace` / `write_revoke_ace` 三个方法；
+/// 撤销只需要 `write_revoke_ace`。
+/// **→ 用最小接口，让 U1 的撤销逻辑不被无关方法干扰。**
+pub trait RevokeBackend {
+    /// 撤销该路径上某个 SID 的 ACE。
+    ///
+    /// 〔契约〕
+    /// · 该路径不存在 → 返回 `Err(REVOKE_PATH_MISSING)`（调用方据此跳过）
+    /// · 该 SID 本来就没有 ACE → 返回 `Ok(())`（幂等）
+    fn revoke_path(&mut self, path: &Path, capability_sid: &str) -> Result<(), String>;
+}
+
+/// 路径不存在（撤销时视为「跳过」而不是失败）。
+pub const REVOKE_PATH_MISSING: &str = "REVOKE_PATH_MISSING";
+
+/// 一条撤销结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevokeOutcome {
+    pub path: String,
+    pub result: RevokeStep,
+}
+
+/// 单条撤销的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevokeStep {
+    /// 撤销成功。
+    Revoked,
+    /// 路径不存在 → 跳过（不是错误）。
+    SkippedMissing,
+    /// 失败。
+    Failed { message: String },
+}
+
+/// ★★★★★ 撤销报告。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RevokeReport {
+    pub outcomes: Vec<RevokeOutcome>,
+}
+
+impl RevokeReport {
+    /// 成功撤销的条数。
+    pub fn revoked(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|o| o.result == RevokeStep::Revoked)
+            .count()
+    }
+
+    /// 跳过的条数。
+    pub fn skipped(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|o| o.result == RevokeStep::SkippedMissing)
+            .count()
+    }
+
+    /// 失败的条数。
+    pub fn failed(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|o| matches!(o.result, RevokeStep::Failed { .. }))
+            .count()
+    }
+
+    /// 是否全部成功（跳过不算失败）。
+    pub fn is_ok(&self) -> bool {
+        self.failed() == 0
+    }
+
+    /// 失败的详情。
+    pub fn failures(&self) -> Vec<(String, String)> {
+        self.outcomes
+            .iter()
+            .filter_map(|o| match &o.result {
+                RevokeStep::Failed { message } => Some((o.path.clone(), message.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn summary(&self) -> String {
+        if self.is_ok() {
+            format!("撤销完成：{} 条成功，{} 条跳过", self.revoked(), self.skipped())
+        } else {
+            format!(
+                "撤销有 {} 条失败（{} 成功，{} 跳过）",
+                self.failed(),
+                self.revoked(),
+                self.skipped()
+            )
+        }
+    }
+}
+
+/// ★★★★★ 按持久日志撤销**全部** ACL 授权（U1 第 8 步的真实实现）。
+///
+/// 来源：U1 发现的缺口 G1
+///
+/// # 为什么必须读持久日志
+/// A8 的 `AclWriteGrant` 只记**内存态**（`standing`/`revocable`）。
+/// 进程重启后丢了 → **卸载无法撤销** → 用户的工作区目录永久留着：
+/// ```text
+/// DENY Everyone FILE_DELETE_CHILD      ← D1
+/// GRANT S-1-4-x-y （capability SID）    ← D3
+/// ```
+///
+/// **→ 授权时写 `granted_paths.json`，卸载时读它逐个撤销。**
+///
+/// # ★★★ 三条关键语义
+///
+/// **① 路径不存在 → 跳过，不是失败**
+/// 用户可能已经删了那个目录 → 不该报错。
+///
+/// **② 撤销成功后删记录**
+/// 否则下次卸载会再撤一次（无害但脏）；
+/// 更糟：若该路径后来被别人授权 → **我们会误撤别人的 ACE**。
+///
+/// **③ 撤销失败 → 保留记录**
+/// 这样下次卸载还能再试。**不能因为失败就删记录**（那会永久泄漏）。
+///
+/// # 返回
+/// `RevokeReport` —— 始终返回（不短路），调用方看 `is_ok()`。
+pub fn revoke_persisted_grants(
+    jlc_home: &Path,
+    backend: &mut dyn RevokeBackend,
+) -> Result<RevokeReport, String> {
+    let mut journal = GrantedPaths::load(jlc_home)?;
+    let mut report = RevokeReport::default();
+
+    /*
+     * 〔★ 为什么要排序〕
+     * 确定性：同样的输入产生同样的撤销顺序 → 便于测试与排查。
+     */
+    let mut records = journal.records.clone();
+    records.sort_by(|a, b| a.path.cmp(&b.path).then(a.capability_sid.cmp(&b.capability_sid)));
+
+    for rec in &records {
+        match backend.revoke_path(Path::new(&rec.path), &rec.capability_sid) {
+            Ok(()) => {
+                report.outcomes.push(RevokeOutcome {
+                    path: rec.path.clone(),
+                    result: RevokeStep::Revoked,
+                });
+                /* ★ 撤销成功后从日志里删掉 */
+                journal.remove(&rec.path, &rec.capability_sid, rec.kind);
+            }
+            Err(e) if e == REVOKE_PATH_MISSING => {
+                report.outcomes.push(RevokeOutcome {
+                    path: rec.path.clone(),
+                    result: RevokeStep::SkippedMissing,
+                });
+                /* ★ 路径都没了 → 记录也可以删（撤销无意义） */
+                journal.remove(&rec.path, &rec.capability_sid, rec.kind);
+            }
+            Err(e) => {
+                report.outcomes.push(RevokeOutcome {
+                    path: rec.path.clone(),
+                    result: RevokeStep::Failed { message: e },
+                });
+                /* ★★★ 撤销失败 → **保留记录**（下次还能再试） */
+            }
+        }
+    }
+
+    /* 把更新后的日志写回 */
+    journal.save(jlc_home)?;
+
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -1479,6 +1721,238 @@ mod tests {
             p,
             PathBuf::from(r"C:\home\.sandbox\granted_paths.json")
         );
+    }
+
+    /* ── ★★★★★ G1：持久化授权 + 按日志撤销 ── */
+
+    /// 一个可控的撤销后端。
+    #[derive(Default)]
+    struct MockRevoke {
+        called: Vec<(String, String)>,
+        missing: Vec<String>,
+        fail_on: Vec<String>,
+    }
+
+    impl MockRevoke {
+        fn new() -> Self {
+            Self::default()
+        }
+        fn missing(mut self, p: &str) -> Self {
+            self.missing.push(p.to_string());
+            self
+        }
+        fn failing(mut self, p: &str) -> Self {
+            self.fail_on.push(p.to_string());
+            self
+        }
+    }
+
+    impl RevokeBackend for MockRevoke {
+        fn revoke_path(&mut self, path: &Path, sid: &str) -> Result<(), String> {
+            self.called.push((path.display().to_string(), sid.to_string()));
+            let ps = path.display().to_string();
+            if self.fail_on.contains(&ps) {
+                return Err(format!("撤销 {ps} 失败"));
+            }
+            if self.missing.contains(&ps) {
+                return Err(REVOKE_PATH_MISSING.to_string());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn granted_paths_record_and_forget() {
+        let home = tmp_home("g1-record");
+
+        GrantedPaths::record_grant(
+            &home,
+            Path::new(r"C:\work"),
+            "S-1-4-1",
+            GrantKind::Allow,
+        )
+        .expect("记录");
+
+        let g = GrantedPaths::load(&home).expect("读");
+        assert_eq!(g.len(), 1, "★ 应记录 1 条");
+        assert_eq!(g.records[0].path, r"C:\work");
+        assert_eq!(g.records[0].kind, GrantKind::Allow);
+
+        let removed = GrantedPaths::forget_path(&home, Path::new(r"C:\work")).expect("删除");
+        assert_eq!(removed, 1, "★ 应删 1 条");
+        assert!(GrantedPaths::load(&home).expect("读").is_empty(), "★ 删光");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn record_grant_is_idempotent() {
+        let home = tmp_home("g1-idem");
+        for _ in 0..3 {
+            GrantedPaths::record_grant(&home, Path::new(r"C:\a"), "S1", GrantKind::Allow)
+                .expect("记录");
+        }
+        assert_eq!(GrantedPaths::load(&home).expect("读").len(), 1, "★★ 幂等");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn forget_path_removes_all_kinds_for_path() {
+        /*
+         * ★★★ 一个路径上可能同时有 allow + deny 两条记录。
+         * 撤销完该路径后应把两条都删掉。
+         */
+        let home = tmp_home("g1-allkind");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\x"), "S1", GrantKind::Allow).unwrap();
+        GrantedPaths::record_grant(&home, Path::new(r"C:\x"), "S1", GrantKind::Deny).unwrap();
+        assert_eq!(GrantedPaths::load(&home).unwrap().len(), 2);
+
+        let n = GrantedPaths::forget_path(&home, Path::new(r"C:\x")).unwrap();
+        assert_eq!(n, 2, "★★ 应删两条");
+        assert!(GrantedPaths::load(&home).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_revokes_all_records() {
+        let home = tmp_home("g1-revoke-all");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\w1"), "S1", GrantKind::Allow).unwrap();
+        GrantedPaths::record_grant(&home, Path::new(r"C:\w2"), "S1", GrantKind::Allow).unwrap();
+
+        let mut be = MockRevoke::new();
+        let report = revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert!(report.is_ok(), "{}", report.summary());
+        assert_eq!(report.revoked(), 2, "★★ 应撤 2 条");
+        assert_eq!(be.called.len(), 2, "★ 后端被调 2 次");
+
+        /* ★ 撤销成功后日志应清空 */
+        assert!(GrantedPaths::load(&home).unwrap().is_empty(), "★★★ 记录应被删除");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_skips_missing_path() {
+        /*
+         * ★★★ 路径不存在 → 跳过，不是失败。
+         * 用户可能已经删了那个目录。
+         */
+        let home = tmp_home("g1-missing");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\gone"), "S1", GrantKind::Allow).unwrap();
+
+        let mut be = MockRevoke::new().missing(r"C:\gone");
+        let report = revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert!(report.is_ok(), "★★ 跳过不算失败: {}", report.summary());
+        assert_eq!(report.skipped(), 1);
+        assert_eq!(report.revoked(), 0);
+        assert_eq!(report.failed(), 0);
+
+        /* 路径没了 → 记录也可删 */
+        assert!(GrantedPaths::load(&home).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_keeps_record_on_failure() {
+        /*
+         * ★★★ 撤销失败 → **保留记录**（下次还能再试）。
+         * 若删了记录 → 永久泄漏。
+         */
+        let home = tmp_home("g1-failkeep");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\bad"), "S1", GrantKind::Allow).unwrap();
+
+        let mut be = MockRevoke::new().failing(r"C:\bad");
+        let report = revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert!(!report.is_ok(), "★★ 失败应报");
+        assert_eq!(report.failed(), 1);
+
+        let g = GrantedPaths::load(&home).unwrap();
+        assert_eq!(g.len(), 1, "★★★ 失败时必须保留记录（否则永久泄漏）");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_continues_after_failure() {
+        /*
+         * ★★ 不短路：一条失败后继续撤其它。
+         */
+        let home = tmp_home("g1-continue");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\a"), "S1", GrantKind::Allow).unwrap();
+        GrantedPaths::record_grant(&home, Path::new(r"C:\b"), "S1", GrantKind::Allow).unwrap();
+        GrantedPaths::record_grant(&home, Path::new(r"C:\c"), "S1", GrantKind::Allow).unwrap();
+
+        let mut be = MockRevoke::new().failing(r"C:\b");
+        let report = revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert_eq!(be.called.len(), 3, "★★★ 三条都要尝试（不短路）");
+        assert_eq!(report.revoked(), 2);
+        assert_eq!(report.failed(), 1);
+
+        /* 只剩失败的那条 */
+        let g = GrantedPaths::load(&home).unwrap();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g.records[0].path, r"C:\b");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_handles_empty_journal() {
+        let home = tmp_home("g1-empty");
+        let mut be = MockRevoke::new();
+        let report = revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert!(report.is_ok());
+        assert_eq!(be.called.len(), 0, "★ 空日志不该调用后端");
+        assert_eq!(report.revoked(), 0);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_is_deterministic() {
+        /*
+         * ★ 排序：同样的输入产生同样的撤销顺序。
+         */
+        let home = tmp_home("g1-determ");
+        for p in [r"C:\z", r"C:\a", r"C:\m"] {
+            GrantedPaths::record_grant(&home, Path::new(p), "S1", GrantKind::Allow).unwrap();
+        }
+
+        let mut be = MockRevoke::new();
+        revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        let order: Vec<String> = be.called.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(order, vec![r"C:\a", r"C:\m", r"C:\z"], "★★ 必须按路径排序");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_persisted_passes_capability_sid() {
+        /* ★ SID 必须传给后端（不能只传路径）。 */
+        let home = tmp_home("g1-sid");
+        GrantedPaths::record_grant(&home, Path::new(r"C:\x"), "S-1-4-999", GrantKind::Allow).unwrap();
+
+        let mut be = MockRevoke::new();
+        revoke_persisted_grants(&home, &mut be).expect("撤销");
+
+        assert_eq!(be.called[0].1, "S-1-4-999", "★★ SID 必须传递");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn revoke_report_summary() {
+        let mut r = RevokeReport::default();
+        assert!(r.is_ok());
+        assert!(r.summary().contains("撤销完成"));
+
+        r.outcomes.push(RevokeOutcome {
+            path: "x".into(),
+            result: RevokeStep::Failed { message: "boom".into() },
+        });
+        assert!(!r.is_ok());
+        assert_eq!(r.failures().len(), 1);
+        assert!(r.summary().contains("失败"));
     }
 
     /* ── ★★★ 我方新增步骤的存在性 ── */

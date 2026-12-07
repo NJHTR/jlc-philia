@@ -283,6 +283,19 @@ pub struct AclWriteGrant {
     seen: BTreeSet<String>,
     /// 是否已 dispose（防重复撤销）。
     disposed: bool,
+    /// ★★★★★ G1：持久化日志的根目录（None = 不持久化）。
+    ///
+    /// 〔为什么需要〕
+    /// 卸载时要知道「当初授过哪些路径」——
+    /// 但本结构的 standing/revocable 是**内存态** →
+    /// 进程重启后就丢了 → **卸载无法撤销 → 用户的工作区目录永久留着我们的 ACE**。
+    ///
+    /// **→ 必须在授权时把路径写进 GrantedPaths（持久文件）。**
+    ///
+    /// 〔★ 为什么是 Option〕
+    /// · Some(home) → 生产路径，写 .sandbox/granted_paths.json
+    /// · None → 测试/无需持久化的场景（保持旧行为，不引入 I/O）
+    journal_home: Option<std::path::PathBuf>,
 }
 
 impl AclWriteGrant {
@@ -293,7 +306,32 @@ impl AclWriteGrant {
             revocable: Vec::new(),
             seen: BTreeSet::new(),
             disposed: false,
+            journal_home: None,
         }
+    }
+
+    /// ★★★★★ G1：带持久化日志的构造（生产路径应使用这个）。
+    ///
+    /// 来源：U1 发现的缺口 G1（融合设计文档 §10.3.6）
+    ///
+    /// 〔为什么卸载需要它〕
+    /// 卸载时若只知道内存态 → **重启后无法撤销授权** →
+    /// 用户的工作区目录上永久留着：
+    /// ```text
+    /// DENY Everyone FILE_DELETE_CHILD      ← D1
+    /// GRANT S-1-4-x-y （capability SID）    ← D3
+    /// ```
+    ///
+    /// **→ 授权时写入持久文件，卸载时读它逐个撤销。**
+    pub fn with_journal(write_sid: &str, jlc_home: &Path) -> Self {
+        let mut g = Self::new(write_sid);
+        g.journal_home = Some(jlc_home.to_path_buf());
+        g
+    }
+
+    /// 是否启用了持久化日志。
+    pub fn has_journal(&self) -> bool {
+        self.journal_home.is_some()
     }
 
     /// 写 SID 的 SDDL 形式（诊断用）。
@@ -344,7 +382,34 @@ impl AclWriteGrant {
         let decision = decide_grant(&state);
         let outcome = grant_outcome(decision);
 
-        /* ③ ★ 先记录（在授予之前） */
+        /*
+         * ★★★★★ ③ G1 接线：**先写持久日志**，再记录内存态、再授予。
+         *
+         * 〔为什么持久日志也必须在授予之前〕
+         * 与本模块既有的「先记录再授予」原则一致：
+         * 若授予成功但日志没写 → **卸载时不知道有这个 ACE** → **永久泄漏**。
+         * 反之若日志写了但授予失败 → 卸载时尝试撤销不存在的 ACE →
+         * `decide_revoke` 会判 `SkipUnchangedAcl` → **无害**。
+         *
+         * → **写日志在前，让失败方向偏向「多记一次无害撤销」而不是「漏记导致泄漏」。**
+         *
+         * 〔★ 只在会产生新 ACE 时才记〕
+         * `SkipAlreadyGranted` → ACE 本来就有（可能是别人加的）→
+         * **不该记成我们的** → 否则卸载会撤销别人的授权。
+         */
+        if outcome == GrantOutcome::Added {
+            if let Some(home) = &self.journal_home {
+                crate::uninstall::GrantedPaths::record_grant(
+                    home,
+                    path,
+                    &self.write_sid,
+                    crate::uninstall::GrantKind::Allow,
+                )
+                .map_err(|e| format!("写授权日志失败: {e}"))?;
+            }
+        }
+
+        /* ④ 记录内存态 */
         let record = GrantedPath {
             path: path.to_path_buf(),
             standing,
@@ -357,7 +422,7 @@ impl AclWriteGrant {
             self.revocable.push(record);
         }
 
-        /* ④ 授予（已在集合里跳过） */
+        /* ⑤ 授予（已在集合里跳过） */
         if decision == GrantDecision::SkipAlreadyGranted {
             return Ok(GrantOutcome::AlreadyPresent);
         }
@@ -422,6 +487,28 @@ impl AclWriteGrant {
                         DaclState::Present { .. } => {
                             if let Err(e) = backend.write_revoke_ace(&g.path, &self.write_sid) {
                                 failures.push(format!("撤销 {} 失败: {e}", g.path.display()));
+                            } else if let Some(home) = &self.journal_home {
+                                /*
+                                 * ★★★★★ G1 接线：撤销成功后**删除持久记录**。
+                                 *
+                                 * 〔为什么必须删〕
+                                 * 若撤销成功但记录还在 →
+                                 * ① 下次卸载会再撤一次（无害但脏）
+                                 * ② 更糟：若该路径后来被别人授权 →
+                                 *    **我们会误撤别人的 ACE**
+                                 *
+                                 * 〔★ 删除失败怎么办〕
+                                 * 记为 failure —— 因为残留记录会导致下次误撤。
+                                 * **不能静默忽略。**
+                                 */
+                                if let Err(e) =
+                                    crate::uninstall::GrantedPaths::forget_path(home, &g.path)
+                                {
+                                    failures.push(format!(
+                                        "撤销 {} 成功但删除授权日志失败: {e}",
+                                        g.path.display()
+                                    ));
+                                }
                             }
                         }
                     }
@@ -546,10 +633,6 @@ pub fn combine_precheck(
     }
     PrecheckResult::Ok
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
     use std::cell::RefCell;
 
     /* ── 常量 ── */
@@ -737,6 +820,201 @@ mod tests {
             Ok(())
         }
     }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+
+    /* ── ★★★★★ G1：授权时写持久日志 ── */
+
+    /// ★ 清理**陈旧**的 G1 测试目录（兼容 panic="abort"）。
+    ///
+    /// 〔为什么需要〕
+    /// Cargo.toml 里 `panic = "abort"` → 测试 panic 时**不 unwind** →
+    /// Drop 不执行、尾部的 remove_dir_all 也不执行 → 目录残留。
+    /// → 每次建目录时删掉 mtime 超过 1 小时的。
+    fn sweep_stale_g1_dirs() {
+        const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+        let tmp = std::env::temp_dir();
+        let entries = match std::fs::read_dir(&tmp) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("jlc-g1-") {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|age| age > MAX_AGE)
+                .unwrap_or(false);
+            if stale {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
+
+    fn g1_home(tag: &str) -> PathBuf {
+        /* ★★★ 先清理陈旧残留（兼容 panic="abort"） */
+        sweep_stale_g1_dirs();
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "jlc-g1-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(crate::setup_marker::SANDBOX_DIRNAME)).unwrap();
+        d
+    }
+
+    #[test]
+    fn with_journal_enables_persistence() {
+        let g = AclWriteGrant::new("S1");
+        assert!(!g.has_journal(), "★ 默认不持久化");
+
+        let home = g1_home("enable");
+        let g2 = AclWriteGrant::with_journal("S1", &home);
+        assert!(g2.has_journal(), "★★ with_journal 应启用");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn add_persists_grant_to_journal() {
+        /*
+         * ★★★★★ G1 的核心：授权时**写入持久文件**。
+         *
+         * 〔为什么必须有这一步〕
+         * 卸载时若只知道内存态 → 重启后无法撤销 →
+         * 用户的工作区目录永久留着我们的 ACE。
+         */
+        let home = g1_home("addpersist");
+        let mut backend = MockBackend::new(vec![(
+            r"C:\work",
+            DaclState::Present { ace_count: 2, has_write_allow: false },
+        )]);
+        let mut g = AclWriteGrant::with_journal("S-1-4-1", &home);
+
+        let outcome = g.add(&mut backend, Path::new(r"C:\work"), false).expect("授权");
+        assert_eq!(outcome, GrantOutcome::Added);
+
+        let persisted = crate::uninstall::GrantedPaths::load(&home).expect("读日志");
+        assert_eq!(persisted.len(), 1, "★★★★★ 授权后必须写入持久日志");
+        assert_eq!(persisted.records[0].path, r"C:\work");
+        assert_eq!(persisted.records[0].capability_sid, "S-1-4-1");
+        assert_eq!(persisted.records[0].kind, crate::uninstall::GrantKind::Allow);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn add_does_not_persist_when_already_granted() {
+        /*
+         * ★★★ 重要：`SkipAlreadyGranted` → ACE 本来就有（**可能是别人加的**）→
+         * **不该记成我们的** → 否则卸载会撤销别人的授权。
+         */
+        let home = g1_home("already");
+        let mut backend = MockBackend::new(vec![(
+            r"C:\other",
+            DaclState::Present { ace_count: 2, has_write_allow: true },
+        )]);
+        let mut g = AclWriteGrant::with_journal("S-1-4-1", &home);
+
+        let outcome = g.add(&mut backend, Path::new(r"C:\other"), false).expect("授权");
+        assert_eq!(outcome, GrantOutcome::AlreadyPresent);
+
+        let persisted = crate::uninstall::GrantedPaths::load(&home).expect("读日志");
+        assert_eq!(
+            persisted.len(),
+            0,
+            "★★★ 已有的 ACE 不该记成我们的（否则会误撤别人的）"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn add_without_journal_does_not_touch_disk() {
+        /* ★ 默认构造（无日志）→ 不产生任何文件。 */
+        let mut backend = MockBackend::new(vec![(
+            r"C:\x",
+            DaclState::Present { ace_count: 2, has_write_allow: false },
+        )]);
+        let mut g = AclWriteGrant::new("S-1-4-1");
+        g.add(&mut backend, Path::new(r"C:\x"), false).expect("授权");
+        assert!(!g.has_journal());
+    }
+
+    #[test]
+    fn dispose_forgets_persisted_record() {
+        /*
+         * ★★★★★ G1：撤销成功后**删除持久记录**。
+         *
+         * 〔为什么必须删〕
+         * 若记录还在 → 下次卸载会再撤一次；
+         * 更糟：若该路径后来被别人授权 → 我们会误撤别人的 ACE。
+         */
+        let home = g1_home("disposeforget");
+        let mut backend = MockBackend::new(vec![(
+            r"C:\work",
+            DaclState::Present { ace_count: 2, has_write_allow: false },
+        )]);
+        let mut g = AclWriteGrant::with_journal("S-1-4-1", &home);
+
+        g.add(&mut backend, Path::new(r"C:\work"), false).expect("授权");
+        assert_eq!(crate::uninstall::GrantedPaths::load(&home).unwrap().len(), 1);
+
+        let failures = g.dispose(&mut backend);
+        assert!(failures.is_empty(), "{failures:?}");
+
+        assert_eq!(
+            crate::uninstall::GrantedPaths::load(&home).unwrap().len(),
+            0,
+            "★★★★★ 撤销成功后必须删除持久记录"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dispose_keeps_record_for_standing_paths() {
+        /*
+         * ★★ standing 路径**不在 dispose 时撤销**（设计如此）。
+         * → 记录也必须保留（下个会话还要用）。
+         */
+        let home = g1_home("standing");
+        let mut backend = MockBackend::new(vec![(
+            r"C:\standing",
+            DaclState::Present { ace_count: 2, has_write_allow: false },
+        )]);
+        let mut g = AclWriteGrant::with_journal("S-1-4-1", &home);
+
+        /* standing = true → 常驻，不在 dispose 撤销 */
+        g.add(&mut backend, Path::new(r"C:\standing"), true).expect("授权");
+        assert_eq!(crate::uninstall::GrantedPaths::load(&home).unwrap().len(), 1);
+
+        let _ = g.dispose(&mut backend);
+
+        assert_eq!(
+            crate::uninstall::GrantedPaths::load(&home).unwrap().len(),
+            1,
+            "★★ standing 路径的记录必须保留（不在 dispose 撤销）"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
 
     /* ── 生命周期：add ── */
 
