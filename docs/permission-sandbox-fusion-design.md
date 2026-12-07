@@ -445,3 +445,303 @@ A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4
 - W1：block-all filter 能否装上
 - W3：持久对象是否跨重启保留
 - H3：命名管道在提权边界的 ACL 要求
+
+---
+
+## 十、阶段二完成报告（**含全部 INCONCLUSIVE 汇总**）
+
+> 本节由阶段二第 36 项（收尾）追加。
+> **它是整个项目的诚实交付说明，不是营销材料。**
+
+### 10.1 完成度（实测数字）
+
+| 层 | 项数 | 状态 |
+|---|---|---|
+| 第 0 层（基础约束） | 8 | ✅ 全部实现 |
+| 第 1 层（权限模型） | 8 | ✅ 全部实现 |
+| 第 2 层（helper 与网络） | 5 | ✅ 全部实现（I3/W1/S4 新写 + S2/W2 由既有实现覆盖） |
+| 第 3 层（卸载与持久化） | 7 | ✅ 全部实现（H1/H1-acl/H2/H3/I6/U1/W3） |
+| 系统调用层 | 3 | ✅ 全部实现（A8-sys/I5-sys/S1-sys） |
+
+**lib 单元测试：707 个，全部通过。**
+**集成测试：`no_reparse` 6 个 + `acl_mutex` 5 个，全部通过。**
+
+**每个实现项都做过破坏验证**（故意改坏代码/期望值，证明测试能抓到）——
+每项的破坏场景数与结果记录在 `.loop/fusion/break-test-*.cjs` 与 `.loop/log/*-implementation.md`。
+
+### 10.2 ★★★★★ 最重要的结论：三层验证强度不同
+
+| 层次 | 内容 | 验证强度 |
+|---|---|---|
+| **逻辑层** | 状态机、判定、转义、差异计算、生命周期 | ✅ **充分**（707 测试 + 破坏验证） |
+| **只读系统调用** | 读 DACL、读文件属性、只读注册表、内存 DACL 构造 | ✅ **真实执行过** |
+| **写系统调用** | 改 DACL、改文件属性、写注册表、提权启动、建账号、删账号 | ⚠️ **绝大多数未真实执行** |
+
+> **已实现 35 项；已验证可用于生产 0 项。**
+>
+> 这个区别不能含糊：测试数量多 ≠ 可用。
+
+### 10.3 ★★★★★ 全部 INCONCLUSIVE（逐条汇总，无一遗漏）
+
+#### 10.3.1 写系统调用：从未真实执行
+
+| # | 未执行的调用 | 所属项 | 为什么没执行 |
+|---|---|---|---|
+| 1 | `SetNamedSecurityInfoW`（改 DACL） | A8 | 需提权 |
+| 2 | `apply_protected_sddl` 的真实写入 | A8 / I4 / H1 | 需提权（**唯一例外**：对自己创建的目录可执行，见 H1-acl） |
+| 3 | `RegCreateKeyExW` / `RegSetValueExW` | I5 | 需提权（实测未提权 → 5） |
+| 4 | `SetFileAttributesW` 对真实 profile 目录 | I5 | 只测了自建目录 |
+| 5 | `ShellExecuteExW`（提权启动 helper） | S1 | **会弹 UAC，阻塞 90+ 秒** |
+| 6 | `LogonUserW` 的**成功路径** | I3 | 需先建号，建号需提权 |
+| 7 | `FwpmFilterAdd0` 的真实安装 | W1 | 需提权（实测 → 5） |
+| 8 | `FwpmProviderAdd0` / `FwpmSubLayerAdd0` | W3 | 需提权 |
+| 9 | `FwpmProviderDeleteByKey0` / `FwpmSubLayerDeleteByKey0` | W3 | 需提权 |
+| 10 | `NetUserAdd` / `NetUserSetInfo` / `NetLocalGroupAdd` | I1 | 需提权（实测未提权 → 5） |
+| 11 | `NetUserDel` / `DeleteProfileW` | U1 | 需提权 |
+| 12 | `GetTokenInformation(TokenStatistics)` | I6 | 需真实令牌句柄 → 需提权登录 |
+| 13 | `try_clone_to_owned` 的真实句柄克隆 | I6 | 同上 |
+| 14 | `CreateNamedPipeW` 及全部管道通信 | H3 | 需提权；**本项只做帧编解码** |
+| 15 | `PeekNamedPipe` 轮询（`wait_for_complete_frame`） | H3 | 需真实管道句柄 → **故意不写**（会是不可验证的代码） |
+
+#### 10.3.2 运行时行为：需要人工配合或跨重启
+
+| # | 未验证的行为 | 所属项 | 为什么没法验证 |
+|---|---|---|---|
+| 16 | **`UserList` 隐藏后能否正常 `LogonUser`** | I5 + I3 | 需提权建号 + 注销观察。**若失败 → 整个账号隔离路径崩溃** |
+| 17 | 登录页是否真的不显示沙箱账号 | I5 | 需注销观察 |
+| 18 | profile 隐藏后沙箱进程能否正常读写自己的 profile | I5 | 需真实 login |
+| 19 | **持久 WFP 对象是否跨重启保留** | W3 | **三条路径全部受阻**（见 §10.3.3） |
+| 20 | `FWPM_SESSION_FLAG_DYNAMIC` 是否真会覆盖 `PERSISTENT` | W3 | 需提权 |
+| 21 | 「保留令牌句柄」是否真能防 LUID 回收 | I6 | 需提权 + 多次登录（**来自 codex 注释，不是我方实测**） |
+| 22 | `INTERACTIVE` vs `BATCH` 登录的真实差异 | I3 | 实测两者都返回 1326，但那是「账号不存在」→ 差异不可判定 |
+| 23 | `INTERACTIVE` 是否真的创建 profile | I3 | 成功路径未跑过 |
+| 24 | 私有桌面上实际跑 `node`/`pwsh` | P3 | 只测了 `cmd /c` |
+| 25 | 忽略 Ctrl+C 后进程是否真的不被杀 | P4 | 需真实控制台 + 人工按键 |
+| 26 | `send_ctrl_c_to_process_group` 的实际效果 | P4 | 会打断 shell |
+| 27 | DPAPI 跨完整性级别（提权 ↔ 非提权） | I2 | 需提权进程与普通进程配合 |
+| 28 | 提权创建的 `.sandbox-bin/` 目录，非提权能否改其 ACL | H1-acl | 需提权创建 |
+| 29 | `.sandbox-bin/` 在真实安装位置（非 TEMP）的行为 | H1 | 测试都在 TEMP 下 |
+| 30 | junction 重试的真实效果（`current_exe` 经 junction） | H2 | 造 junction + 改 `current_exe` 成本高 |
+| 31 | 真实 runner 的启动 | H2 | runner 可执行文件不存在（本项只做解析） |
+| 32 | 真实 helper 写报告 / 主进程读报告（端到端） | S4 | 需提权 helper |
+| 33 | filter 的实际网络拦截效果 | W1 / W3 | 需提权安装 |
+
+#### 10.3.3 ★★★ 三条实测路径全部受阻（W3 的跨重启验证）
+
+| 尝试 | 结果 |
+|---|---|
+| `netsh wfp show state` | **exit=1，需要管理员** |
+| PowerShell 枚举 `HKLM\SYSTEM\CurrentControlSet\Services\BFE\Parameters\Policy\Persistent` | **键存在，但枚举子键被拒** |
+| .NET `Registry.OpenSubKey`（绕过 PowerShell 限制） | **同样被拒**：`不允许所请求的注册表访问权` |
+
+**〔为什么 .NET 也失败〕**
+不是 PowerShell 的限制，是**内核 ACL**：该注册表键只对 SYSTEM/Administrators 可读。
+**→ 这是真实的权限边界，不是探针问题。**
+
+#### 10.3.4 容器与网络（需特殊环境）
+
+| # | 未验证 | 所属项 |
+|---|---|---|
+| 34 | 容器内 token 创建（`classify_container_signals` 的输入来源） | Y2 |
+| 35 | WFP 在容器内的行为 | W1 |
+| 36 | 跨登录会话的命名互斥量行为 | A9 |
+
+#### 10.3.5 路径与文件系统边界
+
+| # | 未验证 | 所属项 |
+|---|---|---|
+| 37 | 网络驱动器根 | A12 |
+| 38 | **符号链接（非 junction）指向根** | A12 / A10 |
+| 39 | `create_directory_guard` 的行为 | A12 |
+| 40 | 超深目录树遍历性能 | A6 |
+| 41 | 网络盘 glob 展开 | A6 |
+| 42 | `create_new` 是否真不复制源 ACL（`fs::copy` 复制源 ACL 已实测证实） | H1 |
+
+#### 10.3.6 明确的实现缺口（不是不可验证，是没做）
+
+| # | 缺口 | 来源 | 影响 |
+|---|---|---|---|
+| **G1** | **A8 授权时不写 `GrantedPaths`；U1 撤 ACL 时不读它** | U1 发现 | 卸载后工作区目录上仍留着 DENY/GRANT ACE → **真实污染** |
+| **G2** | **W1 的 filter 用 `zero_guid`（自动 key）** | W3 发现 | 卸载无法按 key 删；ID 未持久化 → **重启后无法清理** |
+| **G3** | A7 状态文件未加保护 ACL / 未用 A10 的 no-reparse 打开 / 未接 A9 的路径互斥 | A7 发现 | 状态文件可被普通用户改；硬链接别名攻击未防 |
+| **G4** | S1 的 helper 签名校验未实现（无在线证书链） | S1 | helper 未被验证来源 |
+| **G5** | H1 的 `.sandbox-bin/` 保护 ACL 未在提权场景验证 | H1-acl | 提权创建的目录可能非提权无法改 ACL |
+| **G6** | U1 的 `validate_current()` 未实现 | U1 | prepare 与 finish 之间账号可能被换掉 |
+| **G7** | U1 的提权检测 / 安装锁 / COM 初始化未实现 | U1 | 真实卸载的前置条件缺失 |
+| **G8** | S4 的 `COMPUTERNAME` 脱敏未实现 | S4 | 机器名可能泄露 |
+| **G9** | S4 的错误码数量：文档写 24，代码实现 22 | S4 | 已在测试里如实标注 |
+| **G10** | H3 的 `wait_for_complete_frame`（`PeekNamedPipe` 轮询）未实现 | H3 | 阻塞读的替代方案缺失 |
+
+### 10.4 ★★★★★ 从两家源码里发现的真实缺陷（我们没照抄）
+
+| # | 缺陷 | 出处 | 我方处置 |
+|---|---|---|---|
+| **D1** | ACL 层不检查 reparse point | codex | A10 实现了逐级父目录检查 |
+| **D2** | 父链上的 junction 未被拦截（实测证实） | codex | A10 检查每一级 |
+| **D3** | **`read_frame` 把截断帧当 EOF → 静默丢数据** | codex `framed_io.rs:30` | **H3 修正**：区分真 EOF 与截断 |
+| **D4** | `(mask & FILE_GENERIC_WRITE)` 把只读 ACE 误判为可写 | codex | A8-sys 用精确判据 |
+| **D5** | `find_setup_exe` 有 PATH 兜底（提权路径劫持风险） | codex | S1/H2 的签名**禁止** PATH 兜底 |
+| **D6** | `network_access` 类型不一致（`bool` vs `NetworkAccess`） | codex | Y3 统一为 `FlexibleNetworkAccess` |
+| **D7** | `add_allow_ace` 的 `added` 计算冗余（检查过期 DACL） | codex | A8 从路径重新计算 |
+| **D8** | single-flight 立即删除 flight → 并发发起的调用可能都执行 | codex | S1 保留 flight 直到完成 |
+| **D9** | `create_dir_all` 会静默创建缺失的父目录 | codex | A7/A12 显式校验 |
+| **D10** | 没有读隔离（read confinement） | DSH | A6 实现 deny-read glob 扫描 |
+| **D11** | `withPathLock` 只保证进程内互斥 | DSH | A9 用命名互斥量（跨进程） |
+| **D12** | 没有网络策略 | DSH | W1 + Y3 实现 |
+| **D13** | 没有账号隔离 | DSH | I1 + I3 实现 |
+
+### 10.5 ★★★ 我方对两家的改进（不是照抄）
+
+| # | 改进 | 依据 |
+|---|---|---|
+| **I1** | A10 检查**每一级**父目录（不只直接父级） | codex 只查一层 |
+| **I2** | A11 判据改为「所有者是我们 **或** 可信系统」 | codex 只判「是我们」→ 系统目录会被误拒 |
+| **I3** | A12 词法早拒（不打开句柄就能拒绝） | codex 先开句柄 |
+| **I4** | A9 每路径一把锁（不是全局一把） | DSH 全局锁 |
+| **I5** | A6 加 `max_paths` 上限 | codex 无上限 |
+| **I6** | I2 的 `SecretBytes` 在 Drop 时用 `write_volatile` 清零 + 释放前预清零 | codex 直接让内存归还堆 |
+| **I7** | I4 四状态 `MarkerLoadResult`/`ReadyVerdict`；`version` 无 serde 默认值 | codex 用两状态，缺字段静默默认 |
+| **I8** | A7 加 `recover_principals` + 原子写 + 撤销失败上报 + 不做物化 | codex 无恢复 |
+| **I9** | A8 的 `GrantOutcome` 从**路径**重新计算，不读过期 DACL | codex 读过期 DACL |
+| **I10** | I5 运行时断言**拒绝**隐藏真实用户的 profile | codex 无此保护 |
+| **I11** | I5 加 `restore_profile_attributes` | codex 只隐藏不恢复 |
+| **I12** | S1 无 PATH 兜底 + follower 超时 + 目录可信度评估 | codex 有兜底 |
+| **I13** | Y2 的 `responsibility_notice` **明说 W1 未实现** | codex 无此告知 |
+| **I14** | Y3 统一 `FlexibleNetworkAccess` + 三态 `NetworkStatus` + `AllowHosts` 保守降级 | codex 类型不一致 |
+| **I15** | I3 的错误码细分为 6 类（codex 3 类） | 1385/1331/87 的处置完全不同 |
+| **I16** | S4 **写入时脱敏**（磁盘上不含用户名） | codex 写原始 message |
+| **I17** | S4 加时间戳防残留报告 | codex 只靠 `cleared_report` 标志 |
+| **I18** | H1 复制失败**不回退**源路径 | codex 回退（用不可信文件） |
+| **I19** | H2 加 `cleanup_old_runners`（清理旧版本） | codex 无 |
+| **I20** | H3 拆分 `ParentCommand` / `RunnerEvent`（方向成为类型） | codex 单一枚举 |
+| **I21** | W1 的 `DenyAll` 用 **2 条** filter（v4 + v6） | codex 无 deny 形态 |
+| **I22** | U1 新增第 8 步**撤 ACL grants** | codex 靠删组间接失效 |
+| **I23** | W3 把「会话必须持久」变成**可测试的显式检查** | codex 靠「不写 flags」隐式保证 |
+| **I24** | W3 用**独立 GUID**（与 codex 隔离） | — |
+| **I25** | W3 加一致性检查，区分「全部缺失」与「部分缺失」 | codex 无 |
+
+### 10.6 ★★★★★ 方法论教训（本项目最有价值的部分）
+
+#### 教训 1：「没抓到」有三种完全不同的原因，必须区分
+
+| 原因 | 处置 |
+|---|---|
+| **超时误判**（编译 20 秒 > 90 秒超时） | 提高超时 + 预热编译 |
+| **行为本就相同**（`SET_ACCESS` vs `GRANT_ACCESS` 实测都合并成 1 个 ACE） | 记录实测事实，不硬造测试 |
+| **进程崩溃**（`ACCESS_VIOLATION` 0xC0000005） | 归为有效捕获（比断言失败更严重） |
+
+**→ 不区分这三种，会把「环境问题」误记为「代码问题」，或把「崩溃」当成「没发现问题」。**
+
+#### 教训 2：`panic = "abort"` 带来两个陷阱
+
+**`Cargo.toml` 里 `[profile.release] panic = "abort"`：**
+
+1. **破坏验证间歇性失败** —— 断言失败时进程直接 abort（不 unwind）→ cargo test 不产生 `test result` 行 → 被判 `suspect_empty` → 场景显示 ✅ 但判读 false。
+   **修正**：把「没有 test result 且不是编译失败」归为 `crashed`（有效捕获）。
+2. **RAII 清理失效** —— `Drop` 不执行 → 测试目录残留累积到 **134 个**。
+   **修正**：`sweep_stale_dirs()`（每次建临时目录时清理 mtime 超过 1 小时的旧目录）。
+
+#### 教训 3：验证「原子性」不能只看成功路径
+
+**第一次写 `write_leaves_no_tmp_file`（只断言成功路径不留临时文件）→ 非原子写永远通过。**
+
+**修正**：把 `.tmp` 占成目录 → 写失败 → **断言目标文件保持旧内容**。
+
+**→ 这个陷阱出现了两次（A7 与 S4），第二次才固化成本能。**
+
+#### 教训 4：「测函数」≠「测调用处」
+
+**H1 的临时文件位置**：第一版只测 `unique_temp_path` 函数本身。
+**破坏改的是调用处** → 函数没变 → 测不到。
+
+**修正**：抽出 `temp_dir_for(destination)` 作为「复制时实际用的目录」→ 断言它 == 目标目录。
+
+#### 教训 5：源码注释也是证据，但必须区分「注释说的」与「我实测的」
+
+**例**：I6 的「保留令牌句柄防 LUID 回收」—— 这是 codex 注释说的，**我方没有实测**。
+
+**处置**：标 INCONCLUSIVE，但指出「即使假设不成立，持有句柄也无害」→ 不是风险点。
+
+#### 教训 6：文档标题必须与差距表的 cap 严格一致
+
+**`H2.md` 的标题是「singleflight 的并发正确性」，但 `gaps-v2.json` 里 H2 是「command-runner 独立进程」。**
+
+**→ 我据此建立了错误的覆盖关系（S2 → H2）→ 把未实现的能力记成已覆盖。**
+
+**修正**：`coveredBy` 改为 S2 → S1-sys；H2 移出 implemented。
+
+**→ 这是对「不虚增进度」原则的一次真实违反，已修正并记录。**
+
+#### 教训 7：核验脚本报错先怀疑脚本本身
+
+**本项目共出现 20+ 次「看起来是代码问题，实际是脚本问题」：**
+
+- 锚点在文件里出现多次（文档注释 + 真实代码）→ `String.replace` 只改第一处
+- 破坏方式导致编译失败（`if false` 破坏 match 穷尽性、`impl PartialEq` 与 derive 冲突）
+- 破坏 4GB 分配导致 OOM → 被判「挂起」
+- `remove_file` 对目录本身有保护 → 不检查 `is_file()` 也无副作用
+
+#### 教训 8：★ 实测推翻了两个我的关键假设
+
+| 我原本以为 | 实测真相 | 影响 |
+|---|---|---|
+| `SET_ACCESS` 替换 / `GRANT_ACCESS` 追加（1 vs 2 个 ACE） | **两者都合并成 1 个** | 那个测试断言必须删掉（不是缺口） |
+| `GUID::from_u128(x)` = `x.to_le_bytes()` | **既不是 LE 也不是 BE**（逻辑值大端拆，内存里前 3 段小端） | **错了会让持久对象变孤儿、用户网络永久受限** |
+
+**→ 第二个假设如果没被测试抓到，会留下无法清理的持久 WFP 对象。**
+
+### 10.7 ★★★ 我方源码位置记录（实测核查）
+
+**目标文档里声明的源码路径已失效。实测结果：**
+
+| 项 | 声明路径 | 实测状态 | **实际可读位置** |
+|---|---|---|---|
+| codex | `%TEMP%\codex-src` | ❌ **不存在** | `D:\refs\codex\codex-rs\windows-sandbox-rs` |
+| DSH | `%TEMP%\dsh-git` | ⚠️ **只有 `.git`**（无工作树） | `D:\refs\dsh\packages\sandbox` |
+
+**〔实测数字〕**
+
+- codex `windows-sandbox-rs`：**121 个 `.rs` / 28,532 行** —— 与目标声明的「121 文件 / 28,532 行」**完全一致**。
+- DSH `packages/sandbox`：**97 文件 / 54 个 `.ts`**；源码 28 个 4,490 行、测试 26 个 6,273 行。
+  **→ 与目标声明的「22 源码文件 / 3,768 行 + 32 测试文件」不一致**，如实记录。
+
+**〔对行号引用的影响〕**
+
+我方所有 `file:line` 引用基于 `D:\refs\codex`。若它与原始 `%TEMP%\codex-src` 是不同版本，行号可能对不上；
+但 **121 文件 / 28,532 行完全一致** → 大概率同一份同版本。
+
+### 10.8 ★★★★★ 落地前必须做的一次端到端验证（需人工配合）
+
+**本项目 35 项都是「逻辑层已实现」，要真正可用，必须做一次完整的人工验证：**
+
+```text
+准备：构建 jlc-windows-sandbox-setup.exe 与 jlc-command-runner.exe 放在 jlc-sandbox.exe 同目录
+
+① 触发安装 → 人工点 UAC「是」
+   · 观察 helper 是否启动、是否以管理员运行、退出码是否正确
+② 再触发一次 → 人工点 UAC「否」
+   · 观察是否报「用户取消」而非「安装失败」
+③ 检查是否创建了 JlcSandboxOffline / JlcSandboxOnline 账号与 JlcSandboxUsers 组
+④ 检查 .sandbox/setup_marker.json 是否写入且 ACL 为 D:P（无继承 ACE）
+⑤ 检查登录页是否还显示沙箱账号（UserList 隐藏是否生效）
+⑥ 检查 .sandbox-bin/ 的 ACL 是否无继承 ACE（H1 + A8 的 PROTECTED_DACL 修正）
+⑦ 运行一条沙箱命令 → 观察是否以沙箱账号身份运行（whoami）且路径被限制
+⑧ 检查 WFP 是否真的拦截网络（总开关断开时）
+⑨ 重启机器 → 检查 WFP 对象是否还在（W3 的跨重启验证）
+⑩ 触发卸载 → 观察 10 步是否都执行、账号/组/目录/ACL/WFP 是否都清理干净
+⑪ 检查工作区目录上是否还留着我们的 DENY/GRANT ACE（→ 这是 G1 缺口的验证）
+⑫ 确认无残留 consent.exe
+```
+
+**这 12 步无法自动化**（UAC 是安全边界，不能脚本化点击；重启需要物理机）。
+
+### 10.9 ★★★ 收尾时仍待完成的接线（G1/G2）
+
+**这两项是「不是不可验证，是没做」，必须在落地前完成：**
+
+| 缺口 | 具体动作 |
+|---|---|
+| **G1** | A8 的 `AclWriteGrant` 在授权时调 `GrantedPaths::add` + `save`；U1 的 `revoke_acl_grants` 读 `GrantedPaths` 并逐个撤销 |
+| **G2** | W1 的 `FilterSpec` 增加固定 `key` 字段；`add_filter` 用 `filterKey: spec.key` 而非 `zero_guid`；卸载按 key 删 |
+
+**→ 这两项做完后，卸载才是完整的（否则用户的工作区目录会永久留着 ACL 污染，WFP 规则重启后无法清理）。**
