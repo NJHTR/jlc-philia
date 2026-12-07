@@ -36,3 +36,4 @@ pub mod ipc_framed;
 pub mod sandbox_policy;
 pub mod network_policy;
 pub mod wfp;
+pub mod wfp_persistent;
