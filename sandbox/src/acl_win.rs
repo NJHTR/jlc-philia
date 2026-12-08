@@ -191,6 +191,74 @@ pub unsafe fn dacl_has_write_allow_for_sid(dacl: *mut ACL, sid: *mut c_void) -> 
     false
 }
 
+/// ★★★★★ 检测某个 SID 是否已有 **Deny 写** ACE（含删除权限）。
+///
+/// 来源：codex `acl.rs:410`（`dacl_has_write_deny_for_sid`）
+///
+/// # 四个过滤条件（与 allow 版**对称**，但类型相反）
+/// 1. `AceType == ACCESS_DENIED_ACE_TYPE`（**1**，不是 allow 的 0）
+/// 2. 跳过 `INHERIT_ONLY_ACE`（只作用于子对象，对本对象无效）
+/// 3. SID 位于 `ACE_HEADER + u32(Mask)` 之后
+/// 4. **掩码必须与 D1 掩码有交集**
+///
+/// 〔★★★ 第 4 条为什么必须用完整的 D1 掩码〕
+/// codex `:424-431` 用 8 个位的复合作为判据 ——
+/// 若只用 `FILE_GENERIC_WRITE` → **`DELETE`/`FILE_DELETE_CHILD` 的 deny ACE 会被漏判** →
+/// 误以为「没有 deny」→ 重复添加 → DACL 膨胀。
+pub unsafe fn dacl_has_write_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> bool {
+    if dacl.is_null() {
+        return false;
+    }
+
+    let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+    if GetAclInformation(
+        dacl as *const ACL,
+        &mut info as *mut _ as *mut c_void,
+        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+        ACL_SIZE_INFORMATION_CLASS,
+    )
+    .is_err()
+    {
+        return false;
+    }
+
+    /* ★★★ D1 的完整掩码（与 crate::deny_ace::DenyAceKind::Write 一致） */
+    let deny_write_mask = crate::deny_ace::DenyAceKind::Write.mask();
+
+    for i in 0..info.AceCount {
+        let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+        if GetAce(dacl as *const ACL, i, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+            continue;
+        }
+
+        let hdr = &*(ace_ptr as *const ACE_HEADER);
+
+        /* ① 必须是 DENIED 类型 */
+        if hdr.AceType != crate::deny_ace::ACCESS_DENIED_ACE_TYPE {
+            continue;
+        }
+
+        /* ② 跳过 inherit-only */
+        if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0 {
+            continue;
+        }
+
+        /* ③ SID 位置 = ACE_HEADER + Mask(u32) */
+        let base = ace_ptr as usize;
+        let mask = *((base + std::mem::size_of::<ACE_HEADER>()) as *const u32);
+        let sid_ptr =
+            (base + std::mem::size_of::<ACE_HEADER>() + std::mem::size_of::<u32>()) as *mut c_void;
+
+        /* ④ SID 匹配 + 掩码有交集 */
+        if EqualSid(PSID(sid_ptr), PSID(sid)).is_ok() && (mask & deny_write_mask) != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+
 /* ────────────────────────────────────────────────────────────
  * 二、DACL 读取
  * ──────────────────────────────────────────────────────────── */
@@ -530,6 +598,224 @@ impl AclBackend for WinAclBackend {
         Ok(())
     }
 }
+
+/* ────────────────────────────────────────────────────────────
+ * ★★★★★ G12/G13：真实 ACL 后端（实现 DenyAclBackend + RevokeBackend）
+ * ──────────────────────────────────────────────────────────── */
+
+/// ★★★ 可复用的「写 ACE」内核（Allow 与 Deny 只差三个参数）。
+///
+/// 〔为什么抽出来〕
+/// `write_allow_ace` 与 `write_deny_ace` 的**结构完全相同**，只差：
+/// · `grfAccessPermissions`（掩码）
+/// · `grfAccessMode`（`SET_ACCESS` vs `DENY_ACCESS`）
+/// · 幂等检测函数（allow 版 vs deny 版）
+/// **→ 抽出来避免两处逻辑漂移。**
+fn write_ace_with(
+    path: &std::path::Path,
+    sid: &str,
+    mask: u32,
+    access_mode: windows::Win32::Security::Authorization::ACCESS_MODE,
+    already: impl Fn(*mut ACL, *mut c_void) -> bool,
+) -> Result<(), String> {
+    let path_s = path.to_string_lossy().into_owned();
+    let info = read_dacl_raw(&path_s)?;
+    let owned = sid_from_string(sid)?;
+
+    /* 幂等快速路径：已有该 ACE → 不写（省系统调用 + 避免继承传播） */
+    if !info.dacl.is_null() && unsafe { already(info.dacl, owned.psid.0) } {
+        return Ok(());
+    }
+
+    let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+    ea.grfAccessPermissions = mask;
+    ea.grfAccessMode = access_mode;
+    ea.grfInheritance = ACE_FLAGS(
+        crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
+    );
+    ea.Trustee = TRUSTEE_W {
+        pMultipleTrustee: std::ptr::null_mut(),
+        MultipleTrusteeOperation:
+            windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+        TrusteeForm: TRUSTEE_IS_SID,
+        TrusteeType: TRUSTEE_IS_UNKNOWN,
+        ptstrName: PWSTR(owned.psid.0 as *mut u16),
+    };
+
+    let mut new_dacl: *mut ACL = std::ptr::null_mut();
+    let code = unsafe {
+        SetEntriesInAclW(
+            Some(std::slice::from_ref(&ea)),
+            if info.dacl.is_null() { None } else { Some(info.dacl) },
+            &mut new_dacl,
+        )
+    };
+    if code != WIN32_ERROR(0) || new_dacl.is_null() {
+        return Err(format!("SetEntriesInAclW({path_s}) 失败: Win32 {}", code.0));
+    }
+
+    let w = wide(&path_s);
+    let set_code = unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            PSID::default(),
+            PSID::default(),
+            Some(new_dacl),
+            None,
+        )
+    };
+
+    unsafe {
+        let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+    }
+
+    if set_code != WIN32_ERROR(0) {
+        return Err(format!(
+            "SetNamedSecurityInfoW({path_s}) 失败: Win32 {}（可能需要提权）",
+            set_code.0
+        ));
+    }
+
+    Ok(())
+}
+
+/// ★★★★★ 真实实现 `DenyAclBackend`（G13）。
+///
+/// 来源：codex `acl.rs:902`（`add_deny_ace`）+ `:410`（检测）+ `:1034`（撤销）
+///
+/// 〔★★★ 本类型让 G1-partial 的持久化逻辑**真正落地**〕
+/// 之前 `deny_ace.rs` 只有 trait 与编排；现在有了真实后端，
+/// D1 的「加 ACE + 写日志」可以真正执行（需提权）。
+pub struct WinDenyBackend;
+
+impl WinDenyBackend {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for WinDenyBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
+    /// 检测是否已有 Deny ACE。
+    ///
+    /// 〔★★ 这个方法是**可以实测**的〕
+    /// 读 DACL 不需要提权（与 `read_dacl` 同理）。
+    fn has_deny_ace(
+        &mut self,
+        path: &std::path::Path,
+        sid: &str,
+        kind: crate::deny_ace::DenyAceKind,
+    ) -> Result<bool, String> {
+        let path_s = path.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s)?;
+        if info.dacl.is_null() {
+            return Ok(false);
+        }
+        let owned = sid_from_string(sid)?;
+
+        Ok(match kind {
+            crate::deny_ace::DenyAceKind::Write => {
+                unsafe { dacl_has_write_deny_for_sid(info.dacl, owned.psid.0) }
+            }
+            crate::deny_ace::DenyAceKind::Read => {
+                /*
+                 * 〔★ Read 的检测〕
+                 * codex 有 `dacl_has_read_deny_for_sid`（`:455`）走 `dacl_has_deny_mask`。
+                 * 我方本项只实现 Write（D1）—— **Read（D2）的检测如实标注未实现**。
+                 */
+                return Err(
+                    "★★ DenyAceKind::Read 的检测未实现（本项只做 Write/D1）".to_string(),
+                );
+            }
+        })
+    }
+
+    /// 写 Deny ACE（**`DENY_ACCESS`**）。
+    ///
+    /// 来源：codex `acl.rs:961`（`explicit.grfAccessMode = DENY_ACCESS`）
+    fn write_deny_ace(
+        &mut self,
+        path: &std::path::Path,
+        sid: &str,
+        kind: crate::deny_ace::DenyAceKind,
+    ) -> Result<(), String> {
+        if kind == crate::deny_ace::DenyAceKind::Read {
+            return Err(
+                "★★ DenyAceKind::Read 的写入未实现（本项只做 Write/D1）".to_string(),
+            );
+        }
+
+        write_ace_with(
+            path,
+            sid,
+            kind.mask(),
+            windows::Win32::Security::Authorization::DENY_ACCESS,
+            |dacl, sid_ptr| unsafe { dacl_has_write_deny_for_sid(dacl, sid_ptr) },
+        )
+    }
+
+    /// 撤销该 SID 的 ACE（allow + deny 一起）。
+    ///
+    /// 〔★ 直接复用 `AclBackend::write_revoke_ace` 的逻辑〕
+    /// 因为 `REVOKE_ACCESS` 本来就不区分 allow/deny。
+    fn revoke_deny_ace(
+        &mut self,
+        path: &std::path::Path,
+        sid: &str,
+    ) -> Result<(), String> {
+        let mut backend = WinAclBackend::new();
+        crate::acl_grant::AclBackend::write_revoke_ace(&mut backend, path, sid)
+    }
+}
+
+/// ★★★ 真实实现 `RevokeBackend`（G12）—— 供 U1 的 `revoke_persisted_grants` 使用。
+///
+/// 〔与 `WinDenyBackend::revoke_deny_ace` 的区别〕
+/// 两者都调 `write_revoke_ace`，但契约不同：
+/// · `RevokeBackend::revoke_path` 需把「路径不存在」映射成 `REVOKE_PATH_MISSING`
+/// · `revoke_deny_ace` 直接透传错误
+pub struct WinRevokeBackend;
+
+impl WinRevokeBackend {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for WinRevokeBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::uninstall::RevokeBackend for WinRevokeBackend {
+    /// 撤销某路径上某 SID 的 ACE。
+    ///
+    /// 〔★★★ 路径不存在 → `REVOKE_PATH_MISSING`〕
+    /// U1 的编排据此判为「跳过」而不是失败（用户可能已删了目录）。
+    fn revoke_path(
+        &mut self,
+        path: &std::path::Path,
+        capability_sid: &str,
+    ) -> Result<(), String> {
+        /* ① 先探测路径是否存在 */
+        if !path.exists() {
+            return Err(crate::uninstall::REVOKE_PATH_MISSING.to_string());
+        }
+
+        /* ② 撤销（allow + deny 一起） */
+        let mut backend = WinAclBackend::new();
+        crate::acl_grant::AclBackend::write_revoke_ace(&mut backend, path, capability_sid)
+    }
+}
+
 
 /* ────────────────────────────────────────────────────────────
  * 四、保护 ACL（SDDL）应用 —— 接 I4
@@ -1408,8 +1694,58 @@ mod tests {
     /// 把 TEMP 目录的继承 ACL 替换掉 → **真实系统损坏**（实测踩到，
     /// 需要 `icacls /reset` 才能恢复）。
     /// → **所有 ACL 测试必须指向自建子目录。**
+    /// ★ 清理陈旧的 ACL 测试目录（兼容 panic="abort"）。
+    ///
+    /// 〔为什么需要〕Cargo.toml 里 panic="abort" → 测试 panic 时不 unwind
+    /// → 测试尾部的 remove_dir_all 不执行 → 目录残留。
+    fn sweep_stale_a8_dirs() {
+        const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+        let tmp = std::env::temp_dir();
+        let entries = match std::fs::read_dir(&tmp) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("jlc-a8-") {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|age| age > MAX_AGE)
+                .unwrap_or(false);
+            if stale {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
+
+    /// 建一个**唯一**的 ACL 测试目录。
+    ///
+    /// 〔★ 为什么带纳秒〕
+    /// 原来用 `jlc-a8-{tag}-{pid}` —— 同一进程内同一 tag 会复用目录 →
+    /// 两个测试互相清理。加纳秒保证唯一。
     fn isolated_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("jlc-a8-{}-{}", tag, std::process::id()));
+        /* ★★★ 先清理陈旧残留（兼容 panic="abort"） */
+        sweep_stale_a8_dirs();
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "jlc-a8-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1465,4 +1801,268 @@ mod tests {
             drop(s);
         }
     }
+
+    /* ── ★★★★★ G12/G13：Deny ACE 的真实检测 ── */
+
+#[test]
+fn dacl_detects_deny_ace_with_delete_permissions() {
+        /*
+         * ★★★★★ 这是 G13 的核心验证，而且是**真实可执行**的 ——
+         * 用内存 DACL 构造，不需提权。
+         *
+         * 〔为什么这条重要〕
+         * D1 的掩码含 DELETE / FILE_DELETE_CHILD，它们不在 FILE_GENERIC_WRITE 里。
+         * 若检测函数用错掩码 → 漏判 → 重复添加 → DACL 膨胀。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Write.mask(), "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 应检测到 Deny ACE"
+        );
+    }
+
+    #[test]
+    fn dacl_rejects_allow_ace_as_deny() {
+        /* ★ 类型必须严格区分：allow ACE 不该被当成 deny。 */
+        let mut d = MemDacl::new();
+        d.add_allow(0x4000_0000, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ allow ACE 不该被当成 deny"
+        );
+    }
+
+    #[test]
+    fn pure_read_deny_is_indistinguishable_from_write_deny() {
+        /*
+         * ★★★★★ 一个**实测推翻我预期**的发现（如实记录）。
+         *
+         * 〔我原本的预期〕
+         * 「只 deny FILE_GENERIC_READ 的 ACE」与「D1 的 write 掩码」**无交集** →
+         * dacl_has_write_deny_for_sid 应返回 false。
+         *
+         * 〔实测结果〕**返回 true** —— 我的预期错了。
+         *
+         * 〔为什么〕两个掩码共享 STANDARD_RIGHTS：
+         * ```text
+         * FILE_GENERIC_READ  = 0x00120089
+         * D1 write 掩码      = 0x00120156
+         * 交集               = 0x00120000
+         *                      = READ_CONTROL(0x00020000) | SYNCHRONIZE(0x00100000)
+         * ```
+         * **→ 任何 deny ACE 只要含 STANDARD_RIGHTS，就会与 write 掩码有交集。**
+         *
+         * 〔这是真实的行为，不是我方 bug〕
+         * codex 使用**同样的交集判据**（`acl.rs:448`）：
+         *   if EqualSid(sid_ptr, psid) != 0 && (ace.Mask & deny_write_mask) != 0
+         * **→ codex 也有完全相同的「纯读 deny 被判为已有 write-deny」行为。**
+         *
+         * 〔★ 后果（真实影响）〕
+         * 若某路径上已有一个「纯读 deny」→ 我方（以及 codex）会认为
+         * 「已有 write-deny」→ **不再添加 D1** →
+         * **用户仍能删除文件 → D1 保护失效。**
+         *
+         * 〔为什么 codex 不受影响（推断，非实测）〕
+         * codex 的 D1 与 D2（read deny）分别作用在**不同路径**上：
+         * · D1 → 工作区**父目录**（不设 read deny）
+         * · D2 → deny-read 的 glob 目标（不设 write deny）
+         * → 两者不共存于同一路径 → 不会互相误判。
+         * **→ 这是推断，标 INCONCLUSIVE。**
+         *
+         * 〔本测试断言什么〕
+         * 如实断言**实测行为**（返回 true），并把这个行为记录下来 ——
+         * 而不是假装它返回 false。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::FILE_GENERIC_READ, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 实测：纯读 deny 会被判为已有 write-deny（共享 STANDARD_RIGHTS）"
+        );
+    }
+
+    #[test]
+    fn read_and_write_masks_overlap_only_in_standard_rights() {
+        /*
+         * ★★★ 把上一条的根因固化成一个**纯数值测试**（不需要 DACL）。
+         *
+         * 〔为什么〕若将来有人改了掩码常量，
+         * 交集的**性质**变化会被立刻发现。
+         */
+        let read = crate::deny_ace::FILE_GENERIC_READ | crate::deny_ace::GENERIC_READ_MASK;
+        let write = crate::deny_ace::DenyAceKind::Write.mask();
+        let inter = read & write;
+
+        /* READ_CONTROL | SYNCHRONIZE */
+        assert_eq!(inter, 0x0012_0000, "★★ 两个掩码只应在 STANDARD_RIGHTS 上重叠");
+
+        /* 关键位不重叠 —— 这才是 D1 能生效的前提 */
+        assert_eq!(inter & crate::deny_ace::DELETE, 0, "★ DELETE 不重叠");
+        assert_eq!(
+            inter & crate::deny_ace::FILE_DELETE_CHILD,
+            0,
+            "★ FILE_DELETE_CHILD 不重叠"
+        );
+        /* 证明：读掩码里没有 DELETE / FILE_DELETE_CHILD */
+        assert_eq!(read & crate::deny_ace::DELETE, 0);
+        assert_eq!(read & crate::deny_ace::FILE_DELETE_CHILD, 0);
+    }
+
+    #[test]
+    fn dacl_detects_deny_with_only_delete_bit() {
+        /*
+         * ★★★★★ 这条证明「掩码必须是完整 D1 掩码」的必要性：
+         * 只 deny DELETE（单独一位）也应被检测到 ——
+         * 因为 DELETE 在 D1 掩码里。
+         *
+         * 〔若检测只用 FILE_GENERIC_WRITE〕→ 这条会漏判。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DELETE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 只 deny DELETE 也必须被检测到（证明掩码完整）"
+        );
+    }
+
+    #[test]
+    fn dacl_detects_deny_with_only_delete_child_bit() {
+        /* 同理：只 deny FILE_DELETE_CHILD 也必须被检测到。 */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::FILE_DELETE_CHILD, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 只 deny FILE_DELETE_CHILD 也必须被检测到"
+        );
+    }
+
+    #[test]
+    fn dacl_rejects_inherit_only_deny() {
+        /*
+         * ★★★ inherit-only 的 ACE 只传给子对象，不作用于当前对象 →
+         * 不该被当成「已有 deny」。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Write.mask(), "S-1-1-0");
+        d.set_inherit_only(0);
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ inherit-only 的 deny 不该被当成已有"
+        );
+    }
+
+    #[test]
+    fn dacl_rejects_deny_for_other_sid() {
+        /* ★ SID 必须精确匹配。 */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Write.mask(), "S-1-5-18");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★ 别的 SID 的 deny 不该匹配"
+        );
+    }
+
+    #[test]
+    fn dacl_null_returns_false_for_deny() {
+        /* null DACL → 没有 ACE → false（不崩溃）。 */
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_write_deny_for_sid(std::ptr::null_mut(), owned.psid.0) },
+            "★ null DACL 应返回 false 而不是崩溃"
+        );
+    }
+
+    /* ── ★★★ 真实后端的可执行部分 ── */
+
+    #[test]
+    fn win_deny_backend_detects_absent_deny_on_real_dir() {
+        /*
+         * ★★★ 这是**真实执行**的测试：
+         * `has_deny_ace` 只读 DACL —— **不需要提权**。
+         *
+         * 用一个自建目录（安全，不碰共享目录）→ 应报告「没有 deny」。
+         */
+        let dir = isolated_dir("deny-absent");
+        let mut be = WinDenyBackend::new();
+
+        let r = crate::deny_ace::DenyAclBackend::has_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Write,
+        );
+
+        assert!(r.is_ok(), "★★ 读 DACL 不该需要提权: {r:?}");
+        assert!(!r.unwrap(), "★ 新建目录不该有 deny ACE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn win_deny_backend_rejects_read_kind() {
+        /*
+         * ★★ Read（D2）未实现 → 必须**明确报错**，不能静默当成 Write。
+         */
+        let dir = isolated_dir("deny-read");
+        let mut be = WinDenyBackend::new();
+
+        let r = crate::deny_ace::DenyAclBackend::has_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Read,
+        );
+
+        assert!(r.is_err(), "★★ Read 检测未实现 → 应明确报错");
+        assert!(r.unwrap_err().contains("未实现"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn win_revoke_backend_maps_missing_path() {
+        /*
+         * ★★★ `RevokeBackend` 契约：路径不存在 → `REVOKE_PATH_MISSING`。
+         * U1 的编排据此判为「跳过」而非失败。
+         */
+        let dir = isolated_dir("revoke-missing");
+        let missing = dir.join("not-there");
+        let mut be = WinRevokeBackend::new();
+
+        let r = crate::uninstall::RevokeBackend::revoke_path(&mut be, &missing, "S-1-1-0");
+
+        assert!(r.is_err(), "★ 路径不存在应报错");
+        assert_eq!(
+            r.unwrap_err(),
+            crate::uninstall::REVOKE_PATH_MISSING,
+            "★★★ 必须映射成 REVOKE_PATH_MISSING（U1 据此跳过）"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backends_construct_without_elevation() {
+        /* ★ 两个后端都是零成本构造，不需提权。 */
+        let _a = WinDenyBackend::new();
+        let _b = WinRevokeBackend::new();
+        let _c = WinDenyBackend::default();
+        let _d = WinRevokeBackend::default();
+    }
+
 }

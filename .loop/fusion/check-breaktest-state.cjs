@@ -61,6 +61,8 @@ const MAPPING = {
   '.bt-backup-g1': 'sandbox/src/uninstall.rs',
   '.bt-backup-g1b': 'sandbox/src/acl_grant.rs',
   '.bt-backup-denyace': 'sandbox/src/deny_ace.rs',
+  '.bt-backup-g12': 'sandbox/src/acl_win.rs',
+  '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
 function main() {
