@@ -413,6 +413,29 @@ pub trait PersistentBackend {
     fn commit(&mut self) -> Result<(), String>;
     /// 回滚事务。
     fn abort(&mut self);
+    /// ★★★★★ 确保 **filter** 存在（幂等：已存在则先删再装）。
+    ///
+    /// 〔★★★ G11：为什么需要这个方法〕
+    /// 原来的 `ensure_object(ObjectKind::Filter, key)` **只接受 key** →
+    /// 无法创建带**条件**的真实 filter（需要用户 SD、层、动作等）。
+    /// → 真实 filter 必须传完整 [`FilterSpec`]。
+    ///
+    /// 〔★ 为什么是「先删再装」而不是「已存在就跳过」〕
+    /// 来源：codex `wfp.rs:93`（`delete_filter_if_present` → `add_filter`）
+    /// codex 每次都先按 key 删掉旧 filter 再重建 ——
+    /// 因为 filter 的**条件可能变了**（账号变了、策略变了），
+    /// 只跳过会留下**旧条件**的 filter → 网络限制作用于错误的账号。
+    ///
+    /// 〔★★ 但「删除不存在」必须幂等〕
+    /// 首次安装时 filter 不存在 → `FWP_E_FILTER_NOT_FOUND` 视为成功。
+    /// 见 [`crate::wfp::delete_filter_by_key`]。
+    fn ensure_filter(
+        &mut self,
+        spec: &crate::wfp::FilterSpec,
+        account: &str,
+        provider_key: ObjectKey,
+        sublayer_key: ObjectKey,
+    ) -> Result<(), String>;
 }
 
 /// 安装的结果。
@@ -440,26 +463,49 @@ pub struct InstallResult {
 /// 若只装了一半 → 网络限制**部分生效** → 用户看到「有时能连有时不能」。
 pub fn install_persistent(
     backend: &mut dyn PersistentBackend,
-    filter_keys: &[ObjectKey],
+    specs: &[crate::wfp::FilterSpec],
+    account: &str,
 ) -> Result<InstallResult, String> {
+    /*
+     * ★★★★★ G11：合并 W1 的真实 filter 规格 + W3 的依赖顺序。
+     *
+     * 〔原来两个函数各缺一半〕
+     * · W1 的 `install_all` 有真实 `FilterSpec`（含条件/层/动作），
+     *   但**不建 provider/sublayer** → `FwpmFilterAdd0` 可能失败。
+     * · W3 的 `install_persistent` 有正确依赖顺序（provider → sublayer → filter），
+     *   但 `ensure_object(Filter, key)` **只接受 key** → 无法创建带条件的 filter。
+     *
+     * **→ 本函数把两者合并：W3 的顺序 + W1 的规格。**
+     */
+
     /* ① 打开**持久**会话 */
     let flags = backend.open_engine(INSTALL_TXN_TIMEOUT_MS)?;
     check_session_is_persistent(flags)?;
 
-    /* ② 开事务 */
+    /* ② 开事务（全或无） */
     backend.begin()?;
 
-    /* ③ 按依赖顺序安装 */
+    /*
+     * ③ 按**依赖顺序**安装。
+     *
+     * 〔★ 顺序为什么不能变〕
+     * filter 引用 provider 与 sublayer →
+     * 先建 filter 会因「引用的对象不存在」而失败。
+     */
     let mut step = || -> Result<(), String> {
+        /* ③-1 provider（被 sublayer 与 filter 引用） */
         backend.ensure_object(ObjectKind::Provider, PROVIDER_KEY)?;
+        /* ③-2 sublayer（被 filter 引用） */
         backend.ensure_object(ObjectKind::Sublayer, SUBLAYER_KEY)?;
-        for key in filter_keys {
-            backend.ensure_object(ObjectKind::Filter, *key)?;
+        /* ③-3 filter（**带完整规格**，先删再装） */
+        for spec in specs {
+            backend.ensure_filter(spec, account, PROVIDER_KEY, SUBLAYER_KEY)?;
         }
         Ok(())
     };
 
     if let Err(e) = step() {
+        /* ★ 中途失败 → 回滚（不提交） */
         backend.abort();
         return Err(e);
     }
@@ -470,7 +516,7 @@ pub fn install_persistent(
     }
 
     Ok(InstallResult {
-        filters: filter_keys.len(),
+        filters: specs.len(),
         session_flags: flags,
     })
 }
@@ -677,6 +723,11 @@ mod tests {
         committed: bool,
         /// 「未找到」模拟：这些对象删除时返回 NOT_FOUND。
         not_found_on_delete: std::collections::BTreeSet<(ObjectKind, ObjectKey)>,
+        /* ★ G11 新增：记录真实 filter 规格（用于验证规格真的传进来了） */
+        filter_names: Vec<String>,
+        filter_accounts: Vec<String>,
+        filter_providers: Vec<ObjectKey>,
+        filter_sublayers: Vec<ObjectKey>,
     }
 
     impl MockPersistent {
@@ -724,6 +775,35 @@ mod tests {
             self.existing.remove(&(kind, key));
             Ok(())
         }
+        /// ★★★ G11：真实 filter 的安装（带完整规格）。
+        ///
+        /// 〔★ Mock 记录什么〕
+        /// · 调用序列（验证「先删再装」）
+        /// · filter 的名字（验证**规格真的传进来了**，不是只传 key）
+        /// · account / provider_key / sublayer_key（验证参数透传）
+        fn ensure_filter(
+            &mut self,
+            spec: &crate::wfp::FilterSpec,
+            account: &str,
+            provider_key: ObjectKey,
+            sublayer_key: ObjectKey,
+        ) -> Result<(), String> {
+            /* ★ 照 codex `wfp.rs:93`：先按 key 删（幂等），再装 */
+            self.calls.push(("delete".to_string(), ObjectKind::Filter, spec.key));
+            self.calls.push(("ensure".to_string(), ObjectKind::Filter, spec.key));
+
+            self.filter_names.push(spec.name.clone());
+            self.filter_accounts.push(account.to_string());
+            self.filter_providers.push(provider_key);
+            self.filter_sublayers.push(sublayer_key);
+
+            if self.fail_on == Some(ObjectKind::Filter) {
+                return Err("ensure Filter 失败".to_string());
+            }
+            self.existing.insert((ObjectKind::Filter, spec.key));
+            Ok(())
+        }
+
         fn begin(&mut self) -> Result<(), String> {
             self.calls.push(("begin".to_string(), ObjectKind::Provider, PROVIDER_KEY));
             Ok(())
@@ -743,11 +823,22 @@ mod tests {
         }
     }
 
+    /// ★ G11：样例 filter 规格（含真实名字与 key）。
+    ///
+    /// 〔为什么不再是 `sample_keys`〕
+    /// 因为 `install_persistent` 现在接受 **`&[FilterSpec]`** ——
+    /// filter 必须带**条件**（层/动作/账号 SD），不能只有 key。
+    fn sample_specs() -> Vec<crate::wfp::FilterSpec> {
+        crate::wfp::specs_for(&crate::wfp::WfpPolicy::DenyAll)
+    }
+
+    /// 样例 filter **key**（供 `remove_persistent` / `check_consistency`）。
+    ///
+    /// 〔★ 为什么还需要它〕
+    /// `remove_persistent` 与 `check_consistency` 只关心 **key**
+    /// （删除不需要条件）→ 保持 `&[ObjectKey]` 签名更简洁。
     fn sample_keys() -> Vec<ObjectKey> {
-        vec![
-            ObjectKey::from_u128(0xaaaa_0000_0000_0000_0000_0000_0000_0001),
-            ObjectKey::from_u128(0xaaaa_0000_0000_0000_0000_0000_0000_0002),
-        ]
+        sample_specs().iter().map(|s| s.key).collect()
     }
 
     /* ── ★★★★★ 会话标志 ── */
@@ -795,7 +886,7 @@ mod tests {
          * ★★★ 集成层面：安装时若会话是 DYNAMIC → 必须失败（不能静默继续）。
          */
         let mut backend = MockPersistent::new().with_flags(FWPM_SESSION_FLAG_DYNAMIC);
-        let r = install_persistent(&mut backend, &sample_keys());
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
 
         assert!(r.is_err(), "★★★★★ DYNAMIC 会话下安装必须失败");
         assert!(
@@ -927,7 +1018,7 @@ mod tests {
          * ★★★ 断言实际调用顺序：provider → sublayer → filter。
          */
         let mut backend = MockPersistent::new();
-        install_persistent(&mut backend, &sample_keys()).expect("应成功");
+        install_persistent(&mut backend, &sample_specs(), "tester").expect("应成功");
 
         let ensures: Vec<ObjectKind> = backend
             .calls
@@ -947,7 +1038,7 @@ mod tests {
     #[test]
     fn removal_follows_dependency_order() {
         let mut backend = MockPersistent::new();
-        install_persistent(&mut backend, &sample_keys()).expect("先装");
+        install_persistent(&mut backend, &sample_specs(), "tester").expect("先装");
         backend.calls.clear();
 
         remove_persistent(&mut backend, &sample_keys()).expect("再卸");
@@ -981,8 +1072,8 @@ mod tests {
          * 第二次卸载不该报错。
          */
         let mut backend = MockPersistent::new();
-        for k in sample_keys() {
-            backend = backend.not_found(ObjectKind::Filter, k);
+        for k in sample_specs() {
+            backend = backend.not_found(ObjectKind::Filter, k.key);
         }
         backend = backend
             .not_found(ObjectKind::Sublayer, SUBLAYER_KEY)
@@ -998,7 +1089,7 @@ mod tests {
          * ★★ 连续两次卸载都应成功（第一次真删，第二次 NOT_FOUND）。
          */
         let mut backend = MockPersistent::new();
-        install_persistent(&mut backend, &sample_keys()).expect("装");
+        install_persistent(&mut backend, &sample_specs(), "tester").expect("装");
 
         remove_persistent(&mut backend, &sample_keys()).expect("第一次卸");
         remove_persistent(&mut backend, &sample_keys()).expect("★★ 第二次卸也应成功");
@@ -1021,9 +1112,10 @@ mod tests {
          * → 本测试断言「每个对象都被 delete 恰好一次」。
          *   若逻辑层少了某个 delete 调用 → 抓到。
          */
-        let keys = sample_keys();
+        let specs = sample_specs();
+        let keys: Vec<ObjectKey> = specs.iter().map(|s| s.key).collect();
         let mut backend = MockPersistent::new();
-        install_persistent(&mut backend, &keys).expect("装");
+        install_persistent(&mut backend, &specs, "tester").expect("装");
         backend.calls.clear();
 
         remove_persistent(&mut backend, &keys).expect("卸");
@@ -1117,7 +1209,7 @@ mod tests {
          * 用户看到「有时能连有时不能」→ 必须回滚。
          */
         let mut backend = MockPersistent::new().failing_on(ObjectKind::Sublayer);
-        let r = install_persistent(&mut backend, &sample_keys());
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
 
         assert!(r.is_err(), "★★ 中途失败应报错");
         assert!(backend.aborted, "★★★ 必须 abort（不能部分生效）");
@@ -1127,7 +1219,7 @@ mod tests {
     #[test]
     fn remove_aborts_on_failure() {
         let mut backend = MockPersistent::new();
-        install_persistent(&mut backend, &sample_keys()).expect("装");
+        install_persistent(&mut backend, &sample_specs(), "tester").expect("装");
 
         let mut backend2 = MockPersistent::new().failing_on(ObjectKind::Provider);
         let r = remove_persistent(&mut backend2, &sample_keys());
@@ -1139,7 +1231,7 @@ mod tests {
     fn install_reports_commit_failure() {
         let mut backend = MockPersistent::new();
         backend.commit_fails = true;
-        let r = install_persistent(&mut backend, &sample_keys());
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
         assert!(r.is_err());
         assert!(r.unwrap_err().contains("提交事务失败"));
     }
@@ -1347,7 +1439,7 @@ mod tests {
     #[test]
     fn install_returns_filter_count() {
         let mut backend = MockPersistent::new();
-        let r = install_persistent(&mut backend, &sample_keys()).expect("应成功");
+        let r = install_persistent(&mut backend, &sample_specs(), "tester").expect("应成功");
         assert_eq!(r.filters, 2);
         assert_eq!(r.session_flags, 0, "★ 会话必须是持久会话");
     }
@@ -1358,7 +1450,7 @@ mod tests {
          * ★ 即使没有 filter，provider/sublayer 仍要建（供将来使用）。
          */
         let mut backend = MockPersistent::new();
-        let r = install_persistent(&mut backend, &[]).expect("应成功");
+        let r = install_persistent(&mut backend, &[], "tester").expect("应成功");
         assert_eq!(r.filters, 0);
 
         let ensures: Vec<ObjectKind> = backend
@@ -1369,4 +1461,185 @@ mod tests {
             .collect();
         assert_eq!(ensures, vec![ObjectKind::Provider, ObjectKind::Sublayer]);
     }
+
+    /* ── ★★★★★ G11：安装编排合并（W1 规格 + W3 顺序）── */
+
+    #[test]
+    fn install_creates_provider_and_sublayer_before_filters() {
+        /*
+         * ★★★★★ 这是 G11 的**核心断言**。
+         *
+         * 〔缺口是什么〕
+         * W1 的 `install_all` 只做 `begin → add filter → commit`，
+         * **不建 provider/sublayer**。
+         * 但 G2 之后 `add_filter` 用了**固定的 providerKey/subLayerKey** →
+         * 若 provider 不存在，`FwpmFilterAdd0` **可能失败**（错误码未实测）。
+         *
+         * 〔本测试断言什么〕
+         * 调用序列中，Provider 与 Sublayer 的 ensure **必须早于**任何 Filter 的 ensure。
+         */
+        let mut backend = MockPersistent::new();
+        let specs = sample_specs();
+        install_persistent(&mut backend, &specs, "tester").expect("装");
+
+        /* 找各类对象第一次 ensure 的索引 */
+        let first = |kind: ObjectKind| -> Option<usize> {
+            backend
+                .calls
+                .iter()
+                .position(|(op, k, _)| op == "ensure" && *k == kind)
+        };
+
+        let p_idx = first(ObjectKind::Provider).expect("★★ 必须建 provider");
+        let s_idx = first(ObjectKind::Sublayer).expect("★★ 必须建 sublayer");
+        let f_idx = first(ObjectKind::Filter).expect("★ 必须建 filter");
+
+        assert!(p_idx < s_idx, "★★★★★ provider 必须先于 sublayer（实际 {p_idx} vs {s_idx}）");
+        assert!(s_idx < f_idx, "★★★★★ sublayer 必须先于 filter（实际 {s_idx} vs {f_idx}）");
+    }
+
+    #[test]
+    fn install_passes_full_specs_not_just_keys() {
+        /*
+         * ★★★★★ G11 的第二个核心断言。
+         *
+         * 〔缺口是什么〕
+         * W3 的旧 `ensure_object(Filter, key)` **只接受 key** →
+         * 无法创建带**条件**的真实 filter。
+         *
+         * 〔本测试断言什么〕
+         * filter 的**名字**真的传进了后端（说明拿到的是完整 `FilterSpec`）。
+         */
+        let mut backend = MockPersistent::new();
+        let specs = sample_specs();
+        install_persistent(&mut backend, &specs, "tester").expect("装");
+
+        assert_eq!(
+            backend.filter_names.len(),
+            specs.len(),
+            "★★★★★ 每个 spec 都应传给后端"
+        );
+        let expected: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(backend.filter_names, expected, "★★★★★ 必须传完整规格（名字一致）");
+    }
+
+    #[test]
+    fn install_passes_account_and_keys_to_backend() {
+        /*
+         * ★★★ 三个关键参数必须透传到后端：
+         * · account（用于构造用户 SD 条件）
+         * · provider_key / sublayer_key（filter 必须挂在这两个下面）
+         */
+        let mut backend = MockPersistent::new();
+        let specs = sample_specs();
+        install_persistent(&mut backend, &specs, "sandbox-user").expect("装");
+
+        assert!(
+            backend.filter_accounts.iter().all(|a| a == "sandbox-user"),
+            "★★★ account 必须透传"
+        );
+        assert!(
+            backend.filter_providers.iter().all(|k| *k == PROVIDER_KEY),
+            "★★★ provider_key 必须是持久 provider"
+        );
+        assert!(
+            backend.filter_sublayers.iter().all(|k| *k == SUBLAYER_KEY),
+            "★★★ sublayer_key 必须是持久 sublayer"
+        );
+    }
+
+    #[test]
+    fn install_deletes_before_adding_each_filter() {
+        /*
+         * ★★★ 照 codex `wfp.rs:93`：每个 filter **先删（幂等）再装**。
+         *
+         * 〔为什么必须删〕
+         * filter 的**条件可能变了**（账号变了、策略变了）→
+         * 只跳过会留下**旧条件**的 filter → 网络限制作用于错误的账号。
+         */
+        let mut backend = MockPersistent::new();
+        let specs = sample_specs();
+        install_persistent(&mut backend, &specs, "tester").expect("装");
+
+        /* filter 的调用序列应是 delete → ensure 交替 */
+        let filter_ops: Vec<&str> = backend
+            .calls
+            .iter()
+            .filter(|(_, k, _)| *k == ObjectKind::Filter)
+            .map(|(op, _, _)| op.as_str())
+            .collect();
+
+        assert_eq!(
+            filter_ops.len(),
+            specs.len() * 2,
+            "★★ 每个 filter 两次调用（delete + ensure）"
+        );
+        for i in 0..specs.len() {
+            assert_eq!(filter_ops[i * 2], "delete", "★★★ 第 {i} 个应先 delete");
+            assert_eq!(filter_ops[i * 2 + 1], "ensure", "★★★ 第 {i} 个应后 ensure");
+        }
+    }
+
+    #[test]
+    fn install_rolls_back_when_provider_fails() {
+        /* ★★★ provider 失败 → abort（不提交）→ 不留半装状态。 */
+        let mut backend = MockPersistent::new().failing_on(ObjectKind::Provider);
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
+
+        assert!(r.is_err(), "★★ provider 失败应报错");
+        assert!(backend.aborted, "★★★ 必须 abort");
+        assert!(!backend.committed, "★★★ 不能 commit");
+    }
+
+    #[test]
+    fn install_rolls_back_when_sublayer_fails() {
+        /* ★★★ sublayer 失败 → abort。 */
+        let mut backend = MockPersistent::new().failing_on(ObjectKind::Sublayer);
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
+
+        assert!(r.is_err(), "★★ sublayer 失败应报错");
+        assert!(backend.aborted, "★★★ 必须 abort");
+        assert!(!backend.committed);
+    }
+
+    #[test]
+    fn install_rolls_back_when_filter_fails() {
+        /* ★★★ filter 失败 → abort（这是最常见的中途失败）。 */
+        let mut backend = MockPersistent::new().failing_on(ObjectKind::Filter);
+        let r = install_persistent(&mut backend, &sample_specs(), "tester");
+
+        assert!(r.is_err(), "★★ filter 失败应报错");
+        assert!(backend.aborted, "★★★ 必须 abort");
+        assert!(!backend.committed);
+    }
+
+    #[test]
+    fn install_with_empty_specs_still_creates_provider_and_sublayer() {
+        /*
+         * ★★ 空 specs（AllowAll / AllowHosts 策略）→
+         * 仍应建 provider/sublayer（便于后续一致性检查）。
+         */
+        let mut backend = MockPersistent::new();
+        let r = install_persistent(&mut backend, &[], "tester").expect("装");
+
+        assert_eq!(r.filters, 0);
+        assert!(
+            backend.existing.contains(&(ObjectKind::Provider, PROVIDER_KEY)),
+            "★★ 空策略也要建 provider"
+        );
+        assert!(
+            backend.existing.contains(&(ObjectKind::Sublayer, SUBLAYER_KEY)),
+            "★★ 空策略也要建 sublayer"
+        );
+    }
+
+    #[test]
+    fn install_result_reports_spec_count() {
+        /* ★ 返回的 filters 数应等于 specs 数。 */
+        let specs = sample_specs();
+        let mut backend = MockPersistent::new();
+        let r = install_persistent(&mut backend, &specs, "tester").expect("装");
+        assert_eq!(r.filters, specs.len());
+    }
+
 }

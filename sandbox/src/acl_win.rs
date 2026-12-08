@@ -595,25 +595,57 @@ impl AclBackend for WinAclBackend {
         Ok(())
     }
 
-    /// 写 DACL：撤销该 SID 的 ACE。
+    /// 写 DACL：撤销该 SID 的 ACE（**ALLOW 与 DENY 都撤**）。
     ///
-    /// 来源：codex `acl.rs:1034`（`revoke_ace`）
+    /// 来源：codex `acl.rs:1034`（`revoke_ace`）+ 我方实测修正。
     ///
-    /// 〔★★★ 两个必须照抄的特例〕
-    /// 1. **null DACL → 直接返回 Ok**（替换成空 ACL 会变成「所有人拒绝」）
-    /// 2. **AceCount 未变 → 不写回**（写回会让继承 ACE 传播到子对象）
+    /// # ★★★★★ 为什么不能用 `REVOKE_ACCESS`（本项最重要的修正）
+    ///
+    /// codex 用 `REVOKE_ACCESS` + `grfAccessPermissions = 0`。
+    /// 我方照抄后**实测发现它撤销不掉 DENY ACE**：
+    /// ```text
+    /// ALLOW 场景: AceCount 4 → 3   （可撤 ✅）
+    /// DENY  场景: AceCount 4 → 4   （不可撤 ❌）
+    /// ```
+    ///
+    /// 〔为什么〕
+    /// `REVOKE_ACCESS` 的语义是「撤销该 SID 的**显式授权**」——
+    /// **授权 = ALLOW**。DENY 不是「授权」，所以不在撤销范围。
+    /// **→ 这是 Windows 的语义，不是 API 用法错误。**
+    ///
+    /// 〔★ codex 为什么没暴露这个问题〕
+    /// codex 的 D1 用 `CodexSandboxUsers` **组** → 删组 → ACE 变「未知 SID」→
+    /// 实际失效 → **它不需要撤销 DENY ACE**。
+    ///
+    /// 〔★★ 我方为什么必须撤〕
+    /// A8/D1 用 **capability SID** 与 **Everyone**（S-1-1-0）→
+    /// 删账号/组**不会**让 ACE 失效 → 必须显式撤销。
+    ///
+    /// # 正确做法：`DeleteAce` 逐 ACE 删除
+    ///
+    /// `DeleteAce(pacl, index)` **不区分 ALLOW/DENY** → 两种都能删。
+    ///
+    /// 〔★ 必须倒序删〕
+    /// `DeleteAce` 删除后，后续 ACE 的索引**全部前移** →
+    /// 正序删会跳过元素（删 index 0 后，原 index 1 变成 0，但循环已 +1）。
+    /// **→ 倒序删（从 AceCount-1 到 0）不会位移影响未处理的部分。**
+    ///
+    /// 〔★ 仍然保留「null DACL 不碰」的特例〕
+    /// 来源：codex `acl.rs:1053`
+    /// null DACL 语义是「所有人完全访问」→
+    /// 若替换成空 ACL → 变成「所有人拒绝」→ **完全反向**。
     fn write_revoke_ace(&mut self, path: &std::path::Path, sid: &str) -> Result<(), String> {
         let path_s = path.to_string_lossy().into_owned();
         let info = read_dacl_raw(&path_s)?;
 
-        /* ── 特例 1：null DACL ── */
+        /* ── 特例：null DACL ── */
         if info.dacl.is_null() {
             return Ok(());
         }
 
         let owned = sid_from_string(sid)?;
 
-        /* 记录撤销前的 AceCount */
+        /* 记录撤销前的 AceCount（用于判断是否需要写回） */
         let mut before_count: u32 = 0;
         unsafe {
             let mut acl_info: ACL_SIZE_INFORMATION = std::mem::zeroed();
@@ -621,41 +653,73 @@ impl AclBackend for WinAclBackend {
                 info.dacl as *const ACL,
                 &mut acl_info as *mut _ as *mut c_void,
                 std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-                ACL_SIZE_INFORMATION_CLASS,
+                ACL_INFORMATION_CLASS(2), /* AclSizeInformation */
             )
             .is_ok()
             {
-                before_count = acl_info.AceCount;
+                before_count = acl_info.AceCount as u32;
             }
         }
 
-        let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
-        ea.grfAccessPermissions = 0;
-        ea.grfAccessMode = REVOKE_ACCESS;
-        ea.grfInheritance = ACE_FLAGS(
-            crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
-        );
-        ea.Trustee = TRUSTEE_W {
-            pMultipleTrustee: std::ptr::null_mut(),
-            MultipleTrusteeOperation:
-                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_UNKNOWN,
-            ptstrName: PWSTR(owned.psid.0 as *mut u16),
-        };
-
-        let mut new_dacl: *mut ACL = std::ptr::null_mut();
-        let code = unsafe { SetEntriesInAclW(Some(std::slice::from_ref(&ea)), Some(info.dacl), &mut new_dacl) };
-        if code != WIN32_ERROR(0) || new_dacl.is_null() {
-            return Err(format!("SetEntriesInAclW(REVOKE, {path_s}) 失败: Win32 {}", code.0));
+        if before_count == 0 {
+            return Ok(());
         }
 
-        /* ── 特例 2：AceCount 未变 → 不写回 ── */
-        let after_count = unsafe { (*new_dacl).AceCount as u32 };
-        if after_count == before_count {
+        /*
+         * ★★★ 复制一份 DACL 再改（不能改系统返回的拷贝 ——
+         * 它属于 SecurityInfo，Drop 时会 LocalFree）。
+         *
+         * 〔★ 为什么用 CreatePrivateObjectSecurity 之外的朴素做法〕
+         * 直接分配等大缓冲区 + memcpy ACL 结构即可：
+         * ACL 是自包含的（ACE 紧跟 header），整块复制就够。
+         */
+        let acl_size = unsafe { (*info.dacl).AclSize as usize };
+        let mut acl_buf = vec![0u8; acl_size];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                info.dacl as *const u8,
+                acl_buf.as_mut_ptr(),
+                acl_size,
+            );
+        }
+        let work_dacl = acl_buf.as_mut_ptr() as *mut ACL;
+
+        /*
+         * ★★★ 倒序扫描并删除匹配的 ACE。
+         *
+         * 〔倒序的两个好处〕
+         * ① 删除不影响尚未检查的索引
+         * ② 不需要反复重算索引
+         */
+        let mut removed = 0u32;
+        let mut idx = before_count;
+        while idx > 0 {
+            idx -= 1;
+
+            let mut ace_ptr: *mut c_void = std::ptr::null_mut();
             unsafe {
-                let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
+                if GetAce(work_dacl as *const ACL, idx, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+                    continue;
+                }
+
+                let base = ace_ptr as usize;
+                let sid_ptr =
+                    (base + std::mem::size_of::<ACE_HEADER>() + std::mem::size_of::<u32>())
+                        as *mut c_void;
+
+                if EqualSid(PSID(sid_ptr), PSID(owned.psid.0)).is_err() {
+                    continue;
+                }
+
+                /* ★ 匹配 → 删除（不区分 ALLOW/DENY） */
+                if windows::Win32::Security::DeleteAce(work_dacl, idx).is_ok() {
+                    removed += 1;
+                }
             }
+        }
+
+        /* 一个都没删 → 不写回（避免继承传播） */
+        if removed == 0 {
             return Ok(());
         }
 
@@ -667,18 +731,14 @@ impl AclBackend for WinAclBackend {
                 DACL_SECURITY_INFORMATION,
                 PSID::default(),
                 PSID::default(),
-                Some(new_dacl),
+                Some(work_dacl),
                 None,
             )
         };
 
-        unsafe {
-            let _ = LocalFree(HLOCAL(new_dacl as *mut c_void));
-        }
-
         if set_code != WIN32_ERROR(0) {
             return Err(format!(
-                "SetNamedSecurityInfoW(REVOKE, {path_s}) 失败: Win32 {}（可能需要提权）",
+                "SetNamedSecurityInfoW(REVOKE, {path_s}) 失败: Win32 {}（删了 {removed} 条）",
                 set_code.0
             ));
         }
@@ -2512,6 +2572,15 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             }
         }
 
+        /*
+         * ★★★ 关键：**必须先撤销 ACE 再删目录**。
+         *
+         * 〔为什么〕`SetNamedSecurityInfoW` 对自建目录**不需要提权**
+         * （我们是 owner，有 WRITE_DAC）→ 真的写成功了 →
+         * 目录上有了 `Everyone DENY (W,D,...)` →
+         * **`remove_dir_all` 会因 DENY DELETE 而失败** → 目录残留。
+         */
+        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2535,6 +2604,8 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             );
         }
 
+        /* ★★ 同上：先撤销 ACE 再删（否则 DENY DELETE 会让目录删不掉）。 */
+        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2604,4 +2675,402 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
         let _d = WinRevokeBackend::default();
     }
 
+
+    /* ── ★★★★★ 探针：REVOKE_ACCESS 的正确用法 ── */
+
+    /// 数某个路径的 ACE 个数（真实读 DACL）。
+    fn count_aces(path: &std::path::Path) -> u32 {
+        let path_s = path.to_string_lossy().into_owned();
+        match read_dacl_raw(&path_s) {
+            Ok(info) => {
+                if info.dacl.is_null() {
+                    return 0;
+                }
+                let mut acl_info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+                unsafe {
+                    if GetAclInformation(
+                        info.dacl as *const ACL,
+                        &mut acl_info as *mut _ as *mut c_void,
+                        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                        ACL_INFORMATION_CLASS(2), /* AclSizeInformation */
+                    )
+                    .is_ok()
+                    {
+                        acl_info.AceCount as u32
+                    } else {
+                        0
+                    }
+                }
+            }
+            Err(_) => 0,
+        }
+    }
+
+    #[test]
+    fn revoke_now_removes_deny_ace_via_delete_ace() {
+        /*
+         * ★★★★★ 本项修复的验收测试。
+         *
+         * 〔修复前（照抄 codex 的 REVOKE_ACCESS）〕
+         * ```text
+         * 写 DENY ACE → write_revoke_ace → AceCount 4 → 4
+         *                → 返回 Ok（**假成功**）
+         * ```
+         * 后果：卸载撤不掉 DENY → 用户永久删不掉自己的文件。
+         *
+         * 〔修复后（DeleteAce 逐条删除）〕
+         * ```text
+         * 写 DENY ACE → write_revoke_ace → AceCount 4 → 3
+         * ```
+         *
+         * 〔★ 本测试是真的执行系统调用〕
+         * 自建目录 → 我们是 owner → 有 WRITE_DAC → **不需要提权**。
+         */
+        let dir = isolated_dir("revoke-deny-real");
+
+        /* ① 用 icacls 写一个真实 DENY ACE */
+        let st = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/deny", "Everyone:(W,D)"])
+            .output()
+            .expect("icacls");
+        assert!(st.status.success(), "icacls /deny 应成功");
+
+        let before = count_aces(&dir);
+        assert!(before >= 4, "★ 应有继承 ACE + 显式 DENY（实际 {before}）");
+
+        /* ② 撤销 */
+        let mut be = WinAclBackend::new();
+        let r = be.write_revoke_ace(&dir, "S-1-1-0");
+        assert!(r.is_ok(), "★ 撤销应成功: {r:?}");
+
+        let after = count_aces(&dir);
+        assert_eq!(
+            after,
+            before - 1,
+            "★★★★★ DENY ACE 应被删除（DeleteAce）（{before} → {after}）"
+        );
+
+        /* ③ ★ 目录现在应该可以删了 */
+        let del = std::fs::remove_dir_all(&dir);
+        assert!(
+            del.is_ok(),
+            "★★★★★ 撤销 DENY 后目录应可删除: {del:?}"
+        );
+    }
+
+    #[test]
+    fn revoke_is_idempotent_when_nothing_to_remove() {
+        /*
+         * ★★★ 幂等：没有该 SID 的 ACE → 返回 Ok 且 ACE 数不变。
+         */
+        let dir = isolated_dir("revoke-idem");
+        let before = count_aces(&dir);
+
+        let mut be = WinAclBackend::new();
+        let r = be.write_revoke_ace(&dir, "S-1-1-0");
+        assert!(r.is_ok(), "★★ 没有 ACE 时撤销应返回 Ok: {r:?}");
+
+        assert_eq!(count_aces(&dir), before, "★★ 不该改动 DACL");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoke_removes_all_aces_for_sid() {
+        /*
+         * ★★★ 若同一 SID 有多条 ACE（allow + deny 各一）→ **全部删除**。
+         *
+         * 〔为什么必须全删〕
+         * 卸载时该 SID 不应留下任何 ACE（否则残留授权或残留限制）。
+         */
+        let dir = isolated_dir("revoke-all");
+
+        /* 加两条 ACE（allow + deny） */
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/grant", "Everyone:(R)"])
+            .output();
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/deny", "Everyone:(W)"])
+            .output();
+
+        let before = count_aces(&dir);
+        assert!(before >= 5, "★ 应有 3 继承 + allow + deny = 5+（实际 {before}）");
+
+        let mut be = WinAclBackend::new();
+        be.write_revoke_ace(&dir, "S-1-1-0").expect("撤销");
+
+        let after = count_aces(&dir);
+        assert_eq!(
+            after,
+            before - 2,
+            "★★★ allow + deny 两条都应被删除（{before} → {after}）"
+        );
+
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// ★★★★★ 探针：列出 DACL 里每个 ACE 的类型 / 掩码 / SID。
+    ///
+    /// 〔为什么需要〕
+    /// 「撤销不掉」的可能原因很多 —— 必须先看清 DACL 里到底有什么。
+    fn dump_aces(path: &std::path::Path) -> Vec<String> {
+        let path_s = path.to_string_lossy().into_owned();
+        let info = match read_dacl_raw(&path_s) {
+            Ok(i) => i,
+            Err(e) => return vec![format!("读 DACL 失败: {e}")],
+        };
+        if info.dacl.is_null() {
+            return vec!["null DACL".to_string()];
+        }
+
+        let mut out = Vec::new();
+        let mut acl_info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        unsafe {
+            let _ = GetAclInformation(
+                info.dacl as *const ACL,
+                &mut acl_info as *mut _ as *mut c_void,
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                ACL_INFORMATION_CLASS(2),
+            );
+        }
+
+        for i in 0..acl_info.AceCount {
+            unsafe {
+                let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                if GetAce(info.dacl as *const ACL, i, &mut ace_ptr).is_err() || ace_ptr.is_null() {
+                    continue;
+                }
+                let hdr = &*(ace_ptr as *const ACE_HEADER);
+                let base = ace_ptr as usize;
+                let mask = *((base + std::mem::size_of::<ACE_HEADER>()) as *const u32);
+                let sid_ptr = (base
+                    + std::mem::size_of::<ACE_HEADER>()
+                    + std::mem::size_of::<u32>()) as *mut c_void;
+
+                /* 转成字符串 SID */
+                let mut sid_str: PWSTR = PWSTR::null();
+                let ok = windows::Win32::Security::Authorization::ConvertSidToStringSidW(
+                    PSID(sid_ptr),
+                    &mut sid_str,
+                );
+                let sid_s = if ok.is_ok() {
+                    let s = sid_str.to_string().unwrap_or_else(|_| "?".to_string());
+                    let _ = LocalFree(HLOCAL(sid_str.0 as *mut c_void));
+                    s
+                } else {
+                    "?".to_string()
+                };
+
+                out.push(format!(
+                    "#{i}: type={} flags=0x{:02X} mask=0x{mask:08X} sid={sid_s}",
+                    hdr.AceType, hdr.AceFlags
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn probe_dump_acl_after_deny() {
+        /*
+         * ★★★★★ 先看清 DACL 的真实结构。
+         */
+        let dir = isolated_dir("probe-dump");
+        let st = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/deny", "Everyone:(W,D)"])
+            .output()
+            .expect("icacls");
+        println!("icacls 成功: {}", st.status.success());
+
+        let aces = dump_aces(&dir);
+        println!("\n=== DACL 内容（{} 条）===", aces.len());
+        for a in &aces {
+            println!("  {a}");
+        }
+
+        /* ★ 断言：至少有一条 DENY(type=1) 且 SID 是 Everyone */
+        let has_deny = aces.iter().any(|a| a.contains("type=1"));
+        assert!(has_deny, "★★ 应有 DENY ACE");
+
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_set_entries_acl_revoke_masks() {
+        /*
+         * ★★★★★ 直接测 `SetEntriesInAclW` 在 REVOKE_ACCESS 下的输出。
+         *
+         * 〔测三种掩码〕0 / D1 / 全1
+         */
+        let dir = isolated_dir("probe-entries");
+        let st = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/deny", "Everyone:(W,D)"])
+            .output()
+            .expect("icacls");
+        assert!(st.status.success());
+
+        let path_s = dir.to_string_lossy().into_owned();
+        let info = read_dacl_raw(&path_s).expect("读");
+        let before = unsafe { (*info.dacl).AceCount as u32 };
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+
+        for mask in [0u32, 0x0013_0156, 0xFFFF_FFFF] {
+            let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+            ea.grfAccessPermissions = mask;
+            ea.grfAccessMode = REVOKE_ACCESS;
+            ea.grfInheritance = ACE_FLAGS(
+                crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
+            );
+            ea.Trustee = TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation:
+                    windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: PWSTR(owned.psid.0 as *mut u16),
+            };
+
+            let mut nd: *mut ACL = std::ptr::null_mut();
+            let code = unsafe {
+                SetEntriesInAclW(Some(std::slice::from_ref(&ea)), Some(info.dacl), &mut nd)
+            };
+            if code != WIN32_ERROR(0) || nd.is_null() {
+                println!("mask=0x{mask:08X}: SetEntriesInAclW 失败 {code:?}");
+                continue;
+            }
+            let after = unsafe { (*nd).AceCount as u32 };
+            println!("mask=0x{mask:08X}: AceCount {before} → {after}");
+            unsafe {
+                let _ = LocalFree(HLOCAL(nd as *mut c_void));
+            }
+        }
+
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /* ── ★★★★★ 探针：REVOKE_ACCESS 到底能不能删 DENY ACE ── */
+
+    #[test]
+    fn probe_revoke_works_for_allow_but_not_deny() {
+        /*
+         * ★★★★★ 实测结论（本项最重要的发现）。
+         *
+         * 〔背景〕
+         * 上一条探针已经证明：显式 DENY ACE（type=1, sid=S-1-1-0, mask=0x00110116）
+         * 在 `SetEntriesInAclW(REVOKE_ACCESS)` 下 **AceCount 4 → 4**（任何掩码都不删）。
+         *
+         * 〔本测试要区分〕
+         * · 对 **ALLOW** ACE：REVOKE_ACCESS 有效吗？
+         * · 对 **DENY** ACE：REVOKE_ACCESS 无效吗？
+         *
+         * 〔为什么这个区分至关重要〕
+         * 若 REVOKE_ACCESS 只删 ALLOW 不删 DENY →
+         * **G1-partial 的「撤销 Deny ACE」永远不可能通过它实现** →
+         * 必须用**别的机制**（重建 DACL / 逐 ACE 过滤）。
+         */
+        let dir = isolated_dir("probe-allow-deny");
+
+        let path_s = dir.to_string_lossy().into_owned();
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+
+        /* ① 先加一个 **ALLOW** ACE */
+        let st = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/grant", "Everyone:(R)"])
+            .output()
+            .expect("icacls");
+        assert!(st.status.success(), "icacls /grant 应成功");
+
+        let info1 = read_dacl_raw(&path_s).expect("读");
+        let before1 = unsafe { (*info1.dacl).AceCount as u32 };
+        let revoked1 = try_revoke_count(&info1, owned.psid.0, 0xFFFF_FFFF);
+        println!("ALLOW 场景: AceCount {before1} → {revoked1}");
+        let allow_revoked = revoked1 < before1;
+
+        /* 清理 ALLOW */
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/reset"])
+            .output();
+
+        /* ② 再加一个 **DENY** ACE */
+        let st2 = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/deny", "Everyone:(W,D)"])
+            .output()
+            .expect("icacls");
+        assert!(st2.status.success());
+
+        let info2 = read_dacl_raw(&path_s).expect("读");
+        let before2 = unsafe { (*info2.dacl).AceCount as u32 };
+        let revoked2 = try_revoke_count(&info2, owned.psid.0, 0xFFFF_FFFF);
+        println!("DENY 场景: AceCount {before2} → {revoked2}");
+        let deny_revoked = revoked2 < before2;
+
+        println!("\n=== 判读 ===");
+        println!("ALLOW 可撤: {allow_revoked}");
+        println!("DENY  可撤: {deny_revoked}");
+
+        /*
+         * ★★★★★ 断言实测行为（不是我的预期）。
+         * 若 ALLOW 可撤但 DENY 不可撤 → 这是 Windows API 的真实语义。
+         */
+        assert!(
+            allow_revoked,
+            "★★★ ALLOW ACE 应可被 REVOKE_ACCESS 撤销"
+        );
+        assert!(
+            !deny_revoked,
+            "★★★★★ 实测：DENY ACE **不可**被 REVOKE_ACCESS 撤销（这是 Windows 语义）"
+        );
+
+        let _ = std::process::Command::new("icacls")
+            .args([dir.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 辅助：调 SetEntriesInAclW(REVOKE_ACCESS) 并返回新 ACL 的 AceCount。
+    fn try_revoke_count(info: &SecurityInfo, psid: *mut c_void, mask: u32) -> u32 {
+        let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+        ea.grfAccessPermissions = mask;
+        ea.grfAccessMode = REVOKE_ACCESS;
+        ea.grfInheritance = ACE_FLAGS(
+            crate::acl_grant::CONTAINER_INHERIT_ACE | crate::acl_grant::OBJECT_INHERIT_ACE,
+        );
+        ea.Trustee = TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation:
+                windows::Win32::Security::Authorization::NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: PWSTR(psid as *mut u16),
+        };
+
+        let mut nd: *mut ACL = std::ptr::null_mut();
+        let code = unsafe {
+            SetEntriesInAclW(
+                Some(std::slice::from_ref(&ea)),
+                if info.dacl.is_null() { None } else { Some(info.dacl) },
+                &mut nd,
+            )
+        };
+        if code != WIN32_ERROR(0) || nd.is_null() {
+            return 0;
+        }
+        let c = unsafe { (*nd).AceCount as u32 };
+        unsafe {
+            let _ = LocalFree(HLOCAL(nd as *mut c_void));
+        }
+        c
+    }
 }
