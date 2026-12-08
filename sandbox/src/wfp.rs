@@ -677,7 +677,14 @@ fn layer_to_guid(layer: FilterLayer) -> windows::core::GUID {
 /// 〔★ 若布局不一致会怎样〕
 /// 传给 WFP 的是**另一个 GUID** → 安装时用 A、卸载时用 B →
 /// **filter 永远删不掉 → 用户网络被永久限制**。
-fn guid_from_object_key(key: &crate::wfp_persistent::ObjectKey) -> windows::core::GUID {
+/// `ObjectKey` → `windows::core::GUID`。
+///
+/// 〔★ 为什么是 `pub`〕
+/// G14 的 `wfp_backend.rs` 也要做同样的转换 →
+/// **共用同一个函数，不可能漂移**（若两处各写一份，字节序很容易搞错）。
+pub fn guid_from_object_key(
+    key: &crate::wfp_persistent::ObjectKey,
+) -> windows::core::GUID {
     let b = key.as_bytes();
     windows::core::GUID {
         /* data1/data2/data3 在 ObjectKey 里是**小端**存储 → 按小端读回 */
