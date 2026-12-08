@@ -62,6 +62,7 @@ const MAPPING = {
   '.bt-backup-g1b': 'sandbox/src/acl_grant.rs',
   '.bt-backup-denyace': 'sandbox/src/deny_ace.rs',
   '.bt-backup-g12': 'sandbox/src/acl_win.rs',
+  '.bt-backup-g13read': 'sandbox/src/acl_win.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 

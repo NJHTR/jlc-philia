@@ -84,6 +84,22 @@ pub const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 /// `FILE_GENERIC_READ`
 pub const FILE_GENERIC_READ: u32 = 0x0012_0089;
 
+/// `FILE_GENERIC_EXECUTE`
+///
+/// 〔值来源〕windows crate `FILE_GENERIC_EXECUTE = 1179808` = `0x0012_0020`
+/// （实测读取常量定义，非手写猜测）
+pub const FILE_GENERIC_EXECUTE: u32 = 0x0012_0020;
+
+/// `FILE_ALL_ACCESS`
+///
+/// 〔值来源〕windows crate `FILE_ALL_ACCESS = 2032127` = `0x001F_01FF`
+/// （实测读取常量定义，非手写猜测）
+///
+/// 〔★ 为什么需要它〕
+/// `GENERIC_MAPPING::GenericAll` 需要它 —— `MapGenericMask`
+/// 用它来展开 `GENERIC_ALL` 位。
+pub const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+
 /// Deny ACE 的种类。
 ///
 /// 来源：codex `acl.rs:846`（`DenyAceKind { Read, Write }`）

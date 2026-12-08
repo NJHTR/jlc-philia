@@ -191,21 +191,57 @@ pub unsafe fn dacl_has_write_allow_for_sid(dacl: *mut ACL, sid: *mut c_void) -> 
     false
 }
 
-/// ★★★★★ 检测某个 SID 是否已有 **Deny 写** ACE（含删除权限）。
+/// Deny ACE 的作用域。
 ///
-/// 来源：codex `acl.rs:410`（`dacl_has_write_deny_for_sid`）
+/// 来源：codex `acl.rs:463`（`DenyAceScope`）
 ///
-/// # 四个过滤条件（与 allow 版**对称**，但类型相反）
-/// 1. `AceType == ACCESS_DENIED_ACE_TYPE`（**1**，不是 allow 的 0）
-/// 2. 跳过 `INHERIT_ONLY_ACE`（只作用于子对象，对本对象无效）
-/// 3. SID 位于 `ACE_HEADER + u32(Mask)` 之后
-/// 4. **掩码必须与 D1 掩码有交集**
+/// 〔★ 为什么需要 `Any`〕
+/// 有些检查关心「**任何** SID 是否被 deny」（不区分是谁）——
+/// 例如「这个目录是否被任何 Deny 规则保护」。
+/// → `Any` 跳过 SID 比较。
+pub enum DenyAceScope {
+    /// 只匹配指定 SID 的**有效** deny ACE。
+    EffectiveForSid(*mut std::ffi::c_void),
+    /// 任何 SID 的 deny ACE。
+    Any,
+}
+
+/// ★★★★★ 通用的 Deny ACE 检测内核（照 codex `acl.rs:468`）。
 ///
-/// 〔★★★ 第 4 条为什么必须用完整的 D1 掩码〕
-/// codex `:424-431` 用 8 个位的复合作为判据 ——
-/// 若只用 `FILE_GENERIC_WRITE` → **`DELETE`/`FILE_DELETE_CHILD` 的 deny ACE 会被漏判** →
-/// 误以为「没有 deny」→ 重复添加 → DACL 膨胀。
-pub unsafe fn dacl_has_write_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> bool {
+/// 来源：codex `acl.rs:468`（`dacl_has_deny_mask`）
+///
+/// # 五个过滤/判定步骤
+/// 1. `AceType == ACCESS_DENIED_ACE_TYPE`
+/// 2. `EffectiveForSid` → 跳过 `INHERIT_ONLY_ACE`（不作用于当前对象）
+/// 3. `EffectiveForSid` → SID 必须精确匹配
+/// 4. ★★★ **`MapGenericMask` 展开 `GENERIC_*` 位**
+/// 5. `(ace.Mask | denied_mask) & deny_mask != 0`
+///
+/// # ★★★★★ 为什么必须 `MapGenericMask`（本函数最关键的一步）
+///
+/// ACE 里的掩码可能是**两种形式**：
+/// · **具体位**（`FILE_READ_DATA` 0x00000001 等）
+/// · **`GENERIC_*` 位**（`GENERIC_READ` 0x80000000 等）
+///
+/// `GENERIC_READ` 是**一个位**，它代表「一组具体权限」。
+/// 若直接拿 `GENERIC_READ` 与 `deny_mask`（由具体位组成）做 `&` →
+/// **`0x80000000 & 0x00120089 == 0x80000000` 非零**（因为 deny_mask 里也有 GENERIC_READ 位）
+/// → **碰巧能命中**，但语义是错的。
+///
+/// 〔真正的问题在另一个方向〕
+/// 若 ACE 里写的是 `GENERIC_READ`，而 `deny_mask` 只含**具体位**（不含 GENERIC 位）→
+/// 直接 `&` 会**漏判**。
+/// → `MapGenericMask` 把 `GENERIC_READ` 展开成 `FILE_READ_DATA | FILE_READ_ATTRIBUTES | ...`
+/// → 之后两个方向都能正确命中。
+///
+/// 〔★ `ace.Mask | denied_mask` 为什么是「或」而不是只用展开后的值〕
+/// 保留原始位 → **两种写法都能命中**（具体位形式 + GENERIC 形式）。
+/// 这与 codex `:506` 完全一致。
+unsafe fn dacl_has_deny_mask(
+    dacl: *mut ACL,
+    scope: DenyAceScope,
+    deny_mask: u32,
+) -> bool {
     if dacl.is_null() {
         return false;
     }
@@ -222,8 +258,17 @@ pub unsafe fn dacl_has_write_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> b
         return false;
     }
 
-    /* ★★★ D1 的完整掩码（与 crate::deny_ace::DenyAceKind::Write 一致） */
-    let deny_write_mask = crate::deny_ace::DenyAceKind::Write.mask();
+    /*
+     * ★ GENERIC_MAPPING：告诉 MapGenericMask 每一类 GENERIC 位对应哪些具体位。
+     *
+     * 来源：codex `acl.rs:482-487`
+     */
+    let mapping = windows::Win32::Security::GENERIC_MAPPING {
+        GenericRead: crate::deny_ace::FILE_GENERIC_READ,
+        GenericWrite: crate::deny_ace::FILE_GENERIC_WRITE,
+        GenericExecute: crate::deny_ace::FILE_GENERIC_EXECUTE,
+        GenericAll: crate::deny_ace::FILE_ALL_ACCESS,
+    };
 
     for i in 0..info.AceCount {
         let mut ace_ptr: *mut c_void = std::ptr::null_mut();
@@ -238,24 +283,67 @@ pub unsafe fn dacl_has_write_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> b
             continue;
         }
 
-        /* ② 跳过 inherit-only */
-        if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0 {
-            continue;
-        }
-
-        /* ③ SID 位置 = ACE_HEADER + Mask(u32) */
         let base = ace_ptr as usize;
         let mask = *((base + std::mem::size_of::<ACE_HEADER>()) as *const u32);
         let sid_ptr =
             (base + std::mem::size_of::<ACE_HEADER>() + std::mem::size_of::<u32>()) as *mut c_void;
 
-        /* ④ SID 匹配 + 掩码有交集 */
-        if EqualSid(PSID(sid_ptr), PSID(sid)).is_ok() && (mask & deny_write_mask) != 0 {
+        /* ②③ 按作用域过滤 */
+        if let DenyAceScope::EffectiveForSid(psid) = scope {
+            /* ② 跳过 inherit-only */
+            if (hdr.AceFlags & INHERIT_ONLY_ACE) != 0 {
+                continue;
+            }
+            /* ③ SID 必须精确匹配 */
+            if EqualSid(PSID(sid_ptr), PSID(psid)).is_err() {
+                continue;
+            }
+        }
+
+        /* ④ ★★★ 展开 GENERIC_* 位 */
+        let mut denied_mask = mask;
+        windows::Win32::Security::MapGenericMask(&mut denied_mask, &mapping);
+
+        /* ⑤ ★ 原始位 | 展开后的位 → 两种写法都能命中 */
+        if ((mask | denied_mask) & deny_mask) != 0 {
             return true;
         }
     }
 
     false
+}
+
+/// ★★★★★ 检测某个 SID 是否已有 **Deny 写** ACE（含删除权限）。
+///
+/// 来源：codex `acl.rs:410`（`dacl_has_write_deny_for_sid`）
+///
+/// 〔★ 为什么用 D1 的完整掩码（8 个位的复合）〕
+/// 若只用 `FILE_GENERIC_WRITE` → **`DELETE` / `FILE_DELETE_CHILD` 的 deny 会被漏判** →
+/// 误以为「没有 deny」→ 重复添加 → DACL 膨胀。
+pub unsafe fn dacl_has_write_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> bool {
+    dacl_has_deny_mask(
+        dacl,
+        DenyAceScope::EffectiveForSid(sid),
+        crate::deny_ace::DenyAceKind::Write.mask(),
+    )
+}
+
+/// ★★★★★ 检测某个 SID 是否已有 **Deny 读** ACE（D2 读隔离）。
+///
+/// 来源：codex `acl.rs:455`（`dacl_has_read_deny_for_sid`）
+///
+/// 〔★★★ 本函数补齐 G13-read〕
+/// 之前 `DenyAceKind::Read` 的检测明确返回 `Err("未实现")` ——
+/// 现在有了真实实现。
+///
+/// 〔★ 与 Write 版的唯一区别是掩码〕
+/// `FILE_GENERIC_READ | GENERIC_READ_MASK`（照 codex `:459`）
+pub unsafe fn dacl_has_read_deny_for_sid(dacl: *mut ACL, sid: *mut c_void) -> bool {
+    dacl_has_deny_mask(
+        dacl,
+        DenyAceScope::EffectiveForSid(sid),
+        crate::deny_ace::DenyAceKind::Read.mask(),
+    )
 }
 
 
@@ -726,13 +814,11 @@ impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
             }
             crate::deny_ace::DenyAceKind::Read => {
                 /*
-                 * 〔★ Read 的检测〕
-                 * codex 有 `dacl_has_read_deny_for_sid`（`:455`）走 `dacl_has_deny_mask`。
-                 * 我方本项只实现 Write（D1）—— **Read（D2）的检测如实标注未实现**。
+                 * ★★★★★ G13-read：现在有真实实现（不再返回 Err）。
+                 *
+                 * 来源：codex `acl.rs:455`（`dacl_has_read_deny_for_sid`）
                  */
-                return Err(
-                    "★★ DenyAceKind::Read 的检测未实现（本项只做 Write/D1）".to_string(),
-                );
+                unsafe { dacl_has_read_deny_for_sid(info.dacl, owned.psid.0) }
             }
         })
     }
@@ -746,9 +832,21 @@ impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
         sid: &str,
         kind: crate::deny_ace::DenyAceKind,
     ) -> Result<(), String> {
+        /*
+         * ★★★ 写入 D2（deny-read）仍未实现 —— 但**检测**已实现（见上面）。
+         *
+         * 〔为什么不同步实现写入〕
+         * codex 的 `add_deny_ace` 对 Read 有一个额外保护：
+         * `ensure_handle_is_not_filesystem_root`（`:916`/`:926`）——
+         * 防止在**文件系统根**上设 deny-read（会让整个盘不可读）。
+         * 那个保护需要 A12 的 root_guard 接线 → **单独一项工作**。
+         *
+         * → 如实标注：**D2 的检测已实现，写入未实现**。
+         */
         if kind == crate::deny_ace::DenyAceKind::Read {
             return Err(
-                "★★ DenyAceKind::Read 的写入未实现（本项只做 Write/D1）".to_string(),
+                "★★ DenyAceKind::Read 的**写入**未实现（检测已实现；写入需先接 root_guard 保护）"
+                    .to_string(),
             );
         }
 
@@ -1987,6 +2085,261 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
         );
     }
 
+    /* ── ★★★★★ G13-read：deny-read 检测（D2）── */
+
+    #[test]
+    fn dacl_detects_read_deny_ace() {
+        /*
+         * ★★★★★ D2 的核心验证（真实可执行，内存 DACL 构造）。
+         *
+         * 来源：codex `acl.rs:455`（`dacl_has_read_deny_for_sid`）
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Read.mask(), "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 应检测到 deny-read ACE"
+        );
+    }
+
+    #[test]
+    fn read_deny_detection_does_not_match_write_deny_only() {
+        /*
+         * ★★★ 一个**只含 DELETE**（不含任何 read 位）的 deny ACE
+         * 不该被当成 deny-read。
+         *
+         * 〔★ 但要注意 STANDARD_RIGHTS 的陷阱〕
+         * 若 deny_read_mask 含 READ_CONTROL/SYNCHRONIZE，而 ACE 也有 → 会误判。
+         * 本测试用**纯 DELETE**（0x00010000）验证不误判。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DELETE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ 纯 DELETE 的 deny 不该被当成 deny-read"
+        );
+    }
+
+    #[test]
+    fn read_deny_ignores_inherit_only() {
+        /* ★★★ inherit-only 的 deny-read 不作用于当前对象 → 不该被当成已有。 */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Read.mask(), "S-1-1-0");
+        d.set_inherit_only(0);
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ inherit-only 的 deny-read 不该被当成已有"
+        );
+    }
+
+    #[test]
+    fn read_deny_rejects_allow_ace() {
+        /* ★ allow ACE 不该被当成 deny-read。 */
+        let mut d = MemDacl::new();
+        d.add_allow(crate::deny_ace::FILE_GENERIC_READ, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ allow ACE 不该被当成 deny-read"
+        );
+    }
+
+    #[test]
+    fn read_and_write_deny_are_detected_independently() {
+        /*
+         * ★★★ 一个**只 deny read** 的 ACE：
+         * · deny-read 检测 → true
+         * · deny-write 检测 → 取决于 STANDARD_RIGHTS 交集
+         *
+         * 〔★ 这条记录了实测行为（与 pure_read_deny_is_indistinguishable 呼应）〕
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Read.mask(), "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★ 只 deny read → deny-read 应为 true"
+        );
+        /* 实测：write 侧也为 true（STANDARD_RIGHTS 交集）—— 记录事实 */
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ 实测：也应被 write 侧检测到（STANDARD_RIGHTS 交集）"
+        );
+    }
+
+    #[test]
+    fn generic_all_bit_requires_map_generic_mask() {
+        /*
+         * ★★★★★ 这是 `MapGenericMask` **必要性**的实测证据。
+         *
+         * 〔我第一版用 GENERIC_READ 测 → 破坏场景①（不展开）没被抓到〕
+         * 探针实测发现：
+         * ```text
+         * GENERIC_READ:    不展开=true  展开=true   → 相同（碰巧）
+         * GENERIC_ALL:     不展开=false 展开=true   → ★★ 有差异！
+         * GENERIC_WRITE:   不展开=false 展开=true   → ★★ 有差异！
+         * GENERIC_EXECUTE: 不展开=false 展开=true   → ★★ 有差异！
+         * ```
+         * **原因**：read 的 deny_mask 里含 GENERIC_READ 位，
+         * 所以 `mask & deny_mask` 直接非零（碰巧命中）。
+         * 但 deny_mask 里**不含** GENERIC_ALL/WRITE/EXECUTE 位 →
+         * 那些位不展开就会**漏判**。
+         *
+         * 〔本测试〕用 `GENERIC_ALL` —— 它的语义包含「全部权限含读」，
+         * 不展开会漏判 → 必须靠 MapGenericMask 展开成具体位才命中。
+         */
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        let mut d = MemDacl::new();
+        d.add_deny(GENERIC_ALL, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ GENERIC_ALL 的 deny 必须被检测到（靠 MapGenericMask 展开）"
+        );
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ GENERIC_ALL 也覆盖写权限"
+        );
+    }
+
+    #[test]
+    fn generic_groups_all_share_standard_rights() {
+        /*
+         * ★★★★★ 第三次实测推翻预期（如实记录）。
+         *
+         * 〔我原本以为〕`GENERIC_WRITE` 展开后**不含**读权限位 →
+         * 不该被 read 检测命中。
+         *
+         * 〔探针实测（`probe_generic_write`）〕
+         * ```text
+         * GENERIC_WRITE 展开后 = 0x00120116
+         *   含: FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA,
+         *       FILE_WRITE_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE
+         *   与 read deny_mask 交集 = 0x00120000  ← READ_CONTROL | SYNCHRONIZE
+         * GENERIC_EXECUTE 展开后 = 0x00120020
+         *   含: FILE_EXECUTE, READ_CONTROL, SYNCHRONIZE
+         *   与 read deny_mask 交集 = 0x00120000
+         * GENERIC_ALL 展开后 = 0x001F01FF（含全部位）
+         * ```
+         *
+         * **→ 所有 `GENERIC_*` 组都带 `READ_CONTROL` + `SYNCHRONIZE`** →
+         * 每一个都会与 read/write 的 deny_mask 有交集。
+         *
+         * 〔这是 STANDARD_RIGHTS 共享的第三次显现〕
+         * 1. A8-corr：`FILE_GENERIC_READ & FILE_GENERIC_WRITE = 0x00120000`
+         * 2. G12/G13：纯读 deny 被判为 write-deny
+         * 3. 本项：`GENERIC_WRITE`/`GENERIC_EXECUTE` 都被 read 检测命中
+         *
+         * 〔实际影响〕
+         * 「读隔离」与「写隔离」的判定**无法用掩码交集完全区分** ——
+         * 任何 deny ACE（只要含 STANDARD_RIGHTS）都会让两侧都命中。
+         * → **这是 Windows ACL 语义的限制，不是实现 bug。**
+         *
+         * 〔本测试〕如实断言这个事实。
+         */
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        let mut d = MemDacl::new();
+        d.add_deny(GENERIC_WRITE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        /* 实测：两侧都命中（因为展开后含 STANDARD_RIGHTS） */
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ GENERIC_WRITE 应被 write 侧检测到"
+        );
+        assert!(
+            unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★★★★ 实测：GENERIC_WRITE 也会被 read 侧命中（共享 READ_CONTROL/SYNCHRONIZE）"
+        );
+    }
+
+    #[test]
+    fn generic_execute_also_shares_standard_rights() {
+        /* ★★★ 第三个案例：GENERIC_EXECUTE 也被两侧命中。 */
+        const GENERIC_EXECUTE: u32 = 0x2000_0000;
+        let mut d = MemDacl::new();
+        d.add_deny(GENERIC_EXECUTE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ GENERIC_EXECUTE 展开后含 READ_CONTROL/SYNCHRONIZE → read 命中"
+        );
+        assert!(
+            unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ GENERIC_EXECUTE 展开后也含 STANDARD_RIGHTS → write 命中"
+        );
+    }
+
+    #[test]
+    fn file_execute_alone_does_not_match_either() {
+        /*
+         * ★★ 对照：**具体位** `FILE_EXECUTE`（0x00000020）不含 STANDARD_RIGHTS →
+         * 两侧都不命中。
+         *
+         * 〔为什么这条重要〕
+         * 证明「共享 STANDARD_RIGHTS」是 **GENERIC 组**特有的问题，
+         * 具体位之间不会互相污染。
+         */
+        const FILE_EXECUTE: u32 = 0x0000_0020;
+        let mut d = MemDacl::new();
+        d.add_deny(FILE_EXECUTE, "S-1-1-0");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        assert!(
+            !unsafe { dacl_has_read_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ 纯 FILE_EXECUTE 不该命中 read"
+        );
+        assert!(
+            !unsafe { dacl_has_write_deny_for_sid(d.as_ptr(), owned.psid.0) },
+            "★★ 纯 FILE_EXECUTE 不该命中 write"
+        );
+    }
+
+
+
+    #[test]
+    fn deny_scope_any_matches_other_sid() {
+        /*
+         * ★★ `DenyAceScope::Any` 跳过 SID 比较 → 任何 SID 的 deny 都能命中。
+         */
+        let mut d = MemDacl::new();
+        d.add_deny(crate::deny_ace::DenyAceKind::Write.mask(), "S-1-5-18");
+
+        let owned = sid_from_string("S-1-1-0").expect("SID");
+        /* EffectiveForSid → 不匹配 */
+        assert!(
+            !unsafe {
+                dacl_has_deny_mask(
+                    d.as_ptr(),
+                    DenyAceScope::EffectiveForSid(owned.psid.0),
+                    crate::deny_ace::DenyAceKind::Write.mask(),
+                )
+            },
+            "★ EffectiveForSid 不该匹配别的 SID"
+        );
+        /* Any → 匹配 */
+        assert!(
+            unsafe {
+                dacl_has_deny_mask(
+                    d.as_ptr(),
+                    DenyAceScope::Any,
+                    crate::deny_ace::DenyAceKind::Write.mask(),
+                )
+            },
+            "★★ Any 应匹配任何 SID 的 deny"
+        );
+    }
+
     /* ── ★★★ 真实后端的可执行部分 ── */
 
     #[test]
@@ -2014,11 +2367,15 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
     }
 
     #[test]
-    fn win_deny_backend_rejects_read_kind() {
+    fn win_deny_backend_read_detection_is_now_implemented() {
         /*
-         * ★★ Read（D2）未实现 → 必须**明确报错**，不能静默当成 Write。
+         * ★★★★★ G13-read：`DenyAceKind::Read` 的**检测**现在有真实实现。
+         *
+         * 之前明确返回 Err("未实现") —— 现在走 `dacl_has_read_deny_for_sid`。
+         *
+         * 〔★★ 这是真实可执行的〕读 DACL 不需提权。
          */
-        let dir = isolated_dir("deny-read");
+        let dir = isolated_dir("deny-read-real");
         let mut be = WinDenyBackend::new();
 
         let r = crate::deny_ace::DenyAclBackend::has_deny_ace(
@@ -2028,11 +2385,37 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             crate::deny_ace::DenyAceKind::Read,
         );
 
-        assert!(r.is_err(), "★★ Read 检测未实现 → 应明确报错");
-        assert!(r.unwrap_err().contains("未实现"));
+        assert!(r.is_ok(), "★★★★★ Read 检测已实现，不该再报错: {r:?}");
+        assert!(!r.unwrap(), "★ 新建目录不该有 deny-read ACE");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn win_deny_backend_read_write_rejection_is_accurate() {
+        /*
+         * ★★★ **写入** D2 仍未实现（需先接 root_guard 保护）——
+         * 必须明确报错，且错误信息要说清「检测已实现、写入未实现」。
+         */
+        let dir = isolated_dir("deny-read-write");
+        let mut be = WinDenyBackend::new();
+
+        let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Read,
+        );
+
+        assert!(r.is_err(), "★ 写入 D2 未实现 → 应报错");
+        let msg = r.unwrap_err();
+        assert!(msg.contains("写入"), "★ 应说明是**写入**未实现: {msg}");
+        assert!(msg.contains("检测已实现"), "★★ 应说明检测已实现: {msg}");
+        assert!(msg.contains("root_guard"), "★ 应说明为什么没实现: {msg}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     #[test]
     fn win_revoke_backend_maps_missing_path() {
