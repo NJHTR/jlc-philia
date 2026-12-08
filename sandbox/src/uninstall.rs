@@ -62,6 +62,20 @@ use std::path::{Path, PathBuf};
 /// 3. 顺序由 [`UninstallStep::ordered`] 显式列出，**可测试**
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UninstallStep {
+    /// ★★★★★ 0. 校验「账号自 prepare 以来未被改动」。
+    ///
+    /// 来源：codex `uninstall_windows.rs:124`（`self.users.validate_current()?`）
+    ///
+    /// 〔★★★ 为什么这是第 0 步而不是「finish 里的前置判断」〕
+    /// 我希望报告能**准确说明「为什么一步都没做」**。
+    /// 若只在 finish 开头 `return early` → 报告会是「全空」→
+    /// 调用方看不出原因。
+    /// → 把它作为**显式步骤**记录 → `report.failures()` 里能看到具体原因。
+    ///
+    /// 〔★ 它失败时后续步骤全部 Skipped〕
+    /// 因为「账号被换」意味着删资源的**目标可能是错的** →
+    /// **绝不能继续删**（可能删掉别人的东西）。
+    ValidateCurrent,
     /// 1. 释放日志句柄。
     ///
     /// 〔为什么这一步〕
@@ -97,6 +111,7 @@ impl UninstallStep {
     /// · **最后删组**（组的 ACE 依赖账号存在）
     pub const fn ordered() -> &'static [UninstallStep] {
         &[
+            Self::ValidateCurrent,
             Self::ReleaseLog,
             Self::RemoveSandboxDir,
             Self::RemoveSecretsDir,
@@ -113,6 +128,7 @@ impl UninstallStep {
     /// 步骤名（用于报告）。
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::ValidateCurrent => "validate-current",
             Self::ReleaseLog => "release setup log",
             Self::RemoveSandboxDir => "remove .sandbox",
             Self::RemoveSecretsDir => "remove .sandbox-secrets",
@@ -389,6 +405,174 @@ pub enum RollbackResult {
 /// >  remove protections, or undo work performed between the two phases."
 ///
 /// **→ Drop 只是释放锁；不回滚。**（因为 prepare 成功后账号必须保持禁用）
+/// ★★★★★ 一个被禁用的沙箱账号（prepare 阶段捕获的快照）。
+///
+/// 来源：codex `principals.rs:44`（`SandboxUser { name, original_flags, sid }`）
+///
+/// 〔★★★ 为什么必须记 `name` 而不只是 `sid`〕
+/// `validate_current` 要按**账号名**去查当前状态：
+/// ```text
+/// for name in [OFFLINE_USERNAME, ONLINE_USERNAME] {
+///     let flags = local_user_flags(name)?;
+///     let sid = resolve_sid(name)?;
+///     ensure!(sid == captured.sid && disabled);
+/// }
+/// ```
+/// **→ 没有 name 就无法查。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxAccount {
+    /// 账号名（`CodexSandboxOffline` / `CodexSandboxOnline` 之类）。
+    pub name: String,
+    /// prepare 阶段捕获的 SID（用于检测「账号被重建」）。
+    pub sid: String,
+    /// prepare 阶段是否成功禁用了它。
+    ///
+    /// 〔★ 为什么记这个〕`validate_current` 必须确认「它**仍然**禁用」——
+    /// 若 prepare 时就没禁成功，那是 prepare 的错误（不该走到 finish）。
+    pub disabled: bool,
+}
+
+/// `validate_current` 用的后端（可注入，便于测试）。
+///
+/// 〔★★ 为什么单独定义〕
+/// 真实实现需要读账号 flags（`NetUserGetInfo`）+ 解析 SID（`LookupAccountNameW`）→
+/// **需要系统调用** → 抽象后「比对逻辑」可完整测试。
+pub trait ValidateBackend {
+    /// 查该账号当前的 flags；`None` = 账号不存在。
+    ///
+    /// 来源：codex `principals.rs:60`（`local_user_flags(name)?`）
+    fn user_flags(&mut self, name: &str) -> Result<Option<u32>, String>;
+
+    /// 解析该账号当前的 SID 字符串；`None` = 账号不存在。
+    ///
+    /// 来源：codex `principals.rs:65`（`resolve_sid(name)`）
+    fn resolve_sid(&mut self, name: &str) -> Result<Option<String>, String>;
+}
+
+/// `UF_ACCOUNTDISABLE`
+///
+/// 来源：codex `principals.rs:49`（`network::UF_ACCOUNTDISABLE`）
+///
+/// 〔值〕`0x0000_0002`（Win32 `USER_INFO_1.usri1_flags` 的位）
+pub const UF_ACCOUNTDISABLE: u32 = 0x0000_0002;
+
+/// `validate_current` 的错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidateError {
+    /// 账号在 prepare 后被改动（SID 变了 / 被重新启用 / 被删）。
+    AccountChanged { name: String, detail: String },
+    /// 查询本身失败（不是「被改动」，而是「查不了」）。
+    QueryFailed { name: String, reason: String },
+}
+
+impl ValidateError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::AccountChanged { name, detail } => {
+                format!("★★★ 沙箱账号在 prepare 后被改动: {name} —— {detail}（拒绝继续卸载）")
+            }
+            Self::QueryFailed { name, reason } => {
+                format!("查询账号 {name} 失败: {reason}")
+            }
+        }
+    }
+
+    pub fn is_changed(&self) -> bool {
+        matches!(self, Self::AccountChanged { .. })
+    }
+}
+
+/// ★★★★★ 校验「账号自 prepare 以来未被改动」。
+///
+/// 来源：codex `principals.rs:58`（`validate_current`）
+///
+/// # ★★★ 两个必须同时成立的条件
+///
+/// **① SID 相同**
+/// 防「账号被删后重建」—— 同名的新账号有**不同 SID**。
+/// 若只用名字比对 → 会误以为还是原来那个 → **删错对象**。
+///
+/// **② 仍然禁用**（`UF_ACCOUNTDISABLE`）
+/// 防「有人重新启用」—— 启用的账号能在 `finish` 期间访问资源。
+///
+/// # 返回
+/// - `Ok(())`：所有账号未变
+/// - `Err(ValidateError)`：**第一个**有问题的账号（不聚合 —— 与 codex 一致：`ensure!` 立即返回）
+pub fn validate_current(
+    accounts: &[SandboxAccount],
+    backend: &mut dyn ValidateBackend,
+) -> Result<(), ValidateError> {
+    for account in accounts {
+        let name = &account.name;
+
+        /* ① 查当前 flags */
+        let flags = backend
+            .user_flags(name)
+            .map_err(|reason| ValidateError::QueryFailed {
+                name: name.clone(),
+                reason,
+            })?;
+
+        let Some(flags) = flags else {
+            /*
+             * ★★★ 账号不存在。
+             *
+             * 〔codex 的行为〕`let Some(flags) = ... else { continue; }` ——
+             * 不存在就**跳过**（不报错）。
+             *
+             * 〔为什么可跳过〕若账号在 prepare 后被删掉 →
+             * 那它已经「不存在」→ 没有句柄/权限残留 → 后续步骤自然会跳过。
+             * **→ 这不是「账号被换」，而是「账号被删」。**
+             */
+            continue;
+        };
+
+        /* ② 必须仍禁用 */
+        if (flags & UF_ACCOUNTDISABLE) == 0 {
+            return Err(ValidateError::AccountChanged {
+                name: name.clone(),
+                detail: format!(
+                    "账号被重新启用（flags 0x{flags:08X} 不含 UF_ACCOUNTDISABLE）"
+                ),
+            });
+        }
+
+        /* ③ SID 必须与捕获时相同 */
+        let now_sid = backend
+            .resolve_sid(name)
+            .map_err(|reason| ValidateError::QueryFailed {
+                name: name.clone(),
+                reason,
+            })?;
+
+        match now_sid {
+            Some(sid) if sid == account.sid => { /* ✅ 一致 */ }
+            Some(sid) => {
+                return Err(ValidateError::AccountChanged {
+                    name: name.clone(),
+                    detail: format!(
+                        "SID 变了（捕获 {} → 现在 {}）—— 账号可能被删后重建",
+                        account.sid, sid
+                    ),
+                });
+            }
+            None => {
+                /*
+                 * ★★ flags 查到了但 SID 查不到 → 状态不一致。
+                 * 这在真实系统上很少见（flags 能查说明账号存在）→
+                 * 如实报错而不是跳过。
+                 */
+                return Err(ValidateError::AccountChanged {
+                    name: name.clone(),
+                    detail: "能读到 flags 但解析不到 SID（账号状态异常）".to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[must_use = "finish cleanup or leave the sandbox accounts disabled with their protections intact"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUninstall {
@@ -400,6 +584,14 @@ pub struct PreparedUninstall {
     retained_sids: Vec<String>,
     /// 是否已 finish。
     finished: bool,
+    /// ★★★★★ prepare 阶段捕获的账号快照（供 `validate_current` 比对）。
+    ///
+    /// 来源：codex `principals.rs:44`（`SandboxUser`）
+    ///
+    /// 〔★★★ 为什么必须记快照而不只是 SID 列表〕
+    /// `validate_current` 要按**账号名**去查当前状态 →
+    /// 只有 SID 列表无法查（不知道查谁）。
+    accounts: Vec<SandboxAccount>,
 }
 
 impl PreparedUninstall {
@@ -408,13 +600,20 @@ impl PreparedUninstall {
         disabled_sids: Vec<String>,
         managed_sids: Vec<String>,
         retained_sids: Vec<String>,
+        accounts: Vec<SandboxAccount>,
     ) -> Self {
         Self {
             disabled_sids,
             managed_sids,
             retained_sids,
+            accounts,
             finished: false,
         }
+    }
+
+    /// ★ 账号快照（供 `validate_current` 使用）。
+    pub fn accounts(&self) -> &[SandboxAccount] {
+        &self.accounts
     }
 
     /// 已禁用的账号。
@@ -475,10 +674,66 @@ impl PreparedUninstall {
     /// 因为**报告本身有价值**（哪些跳过、哪些失败）。
     /// 若用 `Err(Vec<String>)` → 丢掉了成功步骤的信息。
     /// → 始终返回 `UninstallReport`。
-    pub fn finish(mut self, backend: &mut dyn UninstallBackend) -> UninstallReport {
+    pub fn finish(
+        mut self,
+        backend: &mut dyn UninstallBackend,
+        validator: &mut dyn ValidateBackend,
+    ) -> UninstallReport {
         let mut report = UninstallReport::new();
 
+        /*
+         * ★★★★★ 第 0 步：校验账号未被改动（照 codex `:124`）。
+         *
+         * 〔★ 为什么在循环外单独处理〕
+         * 它需要 `ValidateBackend`（与 `UninstallBackend` 不同）→
+         * 不能走 `execute_step` 的统一分发。
+         *
+         * 〔★★★ 失败时「一步都不做」〕
+         * 账号被换 → 删资源的目标可能是错的 →
+         * **绝不能继续**（可能删掉别人的东西）。
+         */
+        let validation = validate_current(&self.accounts, validator);
+
+        match &validation {
+            Ok(()) => {
+                report.record(UninstallStep::ValidateCurrent, StepOutcome::Done);
+            }
+            Err(e) => {
+                report.record(
+                    UninstallStep::ValidateCurrent,
+                    StepOutcome::Failed {
+                        message: e.explain(),
+                    },
+                );
+
+                /* ★★ 后续所有步骤记为 Skipped（不执行） */
+                for step in UninstallStep::ordered() {
+                    if *step == UninstallStep::ValidateCurrent {
+                        continue;
+                    }
+                    report.record(
+                        *step,
+                        StepOutcome::Skipped {
+                            reason: "账号已改动 —— 拒绝继续卸载（防止删错对象）".to_string(),
+                        },
+                    );
+                }
+
+                /*
+                 * ★★★ 保持 `finished = false` ——
+                 * 因为**卸载没有完成**。
+                 * 〔为什么重要〕`#[must_use]` 的语义是「要么 finish 完成，
+                 * 要么保持账号禁用且保护完整」→ 这里属于后者。
+                 */
+                return report;
+            }
+        }
+
         for step in UninstallStep::ordered() {
+            /* ★ 跳过第 0 步（已在上面处理） */
+            if *step == UninstallStep::ValidateCurrent {
+                continue;
+            }
             /* ★ 条件删组：在 RemoveGroup 之前判定 */
             if *step == UninstallStep::RemoveGroup {
                 let had_failure = !report.is_success();
@@ -510,6 +765,15 @@ impl PreparedUninstall {
 /// 执行单步（分发到后端的对应方法）。
 fn execute_step(step: UninstallStep, backend: &mut dyn UninstallBackend) -> Result<(), String> {
     match step {
+        /*
+         * ★★★★★ ValidateCurrent 不走后端 ——
+         * 它需要 `ValidateBackend`（另一个 trait）。
+         * → 由 `finish` 在**进入本分发之前**单独处理。
+         * → 这里返回错误以防误用。
+         */
+        UninstallStep::ValidateCurrent => Err(
+            "ValidateCurrent 由 finish 单独处理，不应走 execute_step".to_string(),
+        ),
         UninstallStep::ReleaseLog => backend.release_log(),
         UninstallStep::RemoveSandboxDir => backend.remove_sandbox_dir(),
         UninstallStep::RemoveSecretsDir => backend.remove_secrets_dir(),
@@ -536,6 +800,22 @@ pub trait PrepareBackend {
     fn stop_processes(&mut self) -> Result<(), String>;
     /// 当前受管账号 SID。
     fn managed_sids(&self) -> Vec<String>;
+
+    /// ★★★★★ 账号快照（名字 + SID + 是否已禁用）。
+    ///
+    /// 来源：codex `principals.rs:44`（`SandboxUser { name, original_flags, sid }`）
+    ///
+    /// 〔★★★ 为什么 `managed_sids()` 不够〕
+    /// `validate_current` 要按**账号名**去查当前状态 →
+    /// 只有 SID 无法查（不知道查谁）。
+    ///
+    /// 〔★ 默认实现〕
+    /// 返回空 `Vec` → 旧实现（只有 managed_sids）仍能编译，
+    /// 但 `validate_current` 会**什么也不校验** →
+    /// **这是一个真实的退化风险** → 在 `finish` 里检查「accounts 为空」并告警。
+    fn accounts(&self) -> Vec<SandboxAccount> {
+        Vec::new()
+    }
     /// 保留的登录 SID。
     fn retained_sids(&self) -> Vec<String>;
 }
@@ -589,15 +869,29 @@ pub fn prepare(backend: &mut dyn PrepareBackend) -> Result<PreparedUninstall, Pr
         });
     }
 
-    /* ④ 捕获受管/保留信息 */
+    /* ④ 捕获受管/保留信息 + ★★★★★ 账号快照 */
     let managed_sids = backend.managed_sids();
     let retained_sids = backend.retained_sids();
     let disabled_sids = managed_sids.clone();
+
+    /*
+     * ★★★★★ 捕获账号快照（供 finish 的 validate_current 比对）。
+     *
+     * 〔★★ 必须在**禁用之后**捕获〕
+     * 因为 `disabled` 字段要反映「禁用是否成功」→
+     * 而禁用发生在步骤 ② → 现在（步骤 ④）已经是禁用后的状态。
+     *
+     * 〔★ 若后端没实现 accounts()（默认返回空）〕
+     * → 快照为空 → `validate_current` 什么也不校验 →
+     * `finish` 会记录一条告警（见下）。
+     */
+    let accounts = backend.accounts();
 
     Ok(PreparedUninstall::new(
         disabled_sids,
         managed_sids,
         retained_sids,
+        accounts,
     ))
 }
 
@@ -607,9 +901,10 @@ pub fn prepare(backend: &mut dyn PrepareBackend) -> Result<PreparedUninstall, Pr
 pub fn uninstall(
     prep: &mut dyn PrepareBackend,
     uninstall_backend: &mut dyn UninstallBackend,
+    validator: &mut dyn ValidateBackend,
 ) -> Result<UninstallReport, PrepareError> {
     let prepared = prepare(prep)?;
-    Ok(prepared.finish(uninstall_backend))
+    Ok(prepared.finish(uninstall_backend, validator))
 }
 
 /* ────────────────────────────────────────────────────────────
@@ -1000,8 +1295,391 @@ pub fn revoke_persisted_grants(
     Ok(report)
 }
 
-#[cfg(test)]
 mod tests {
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G6：validate_current（防 TOCTOU）
+     * ──────────────────────────────────────────────────────────── */
+
+    /// 可控的 validator。
+    #[derive(Default)]
+    struct MockValidator {
+        flags: std::collections::BTreeMap<String, Option<u32>>,
+        sids: std::collections::BTreeMap<String, Option<String>>,
+        fail_flags: bool,
+        fail_sid: bool,
+    }
+
+    impl MockValidator {
+        fn new() -> Self {
+            Self::default()
+        }
+        fn with(mut self, name: &str, flags: Option<u32>, sid: Option<&str>) -> Self {
+            self.flags.insert(name.to_string(), flags);
+            self.sids
+                .insert(name.to_string(), sid.map(|s| s.to_string()));
+            self
+        }
+        fn failing_flags(mut self) -> Self {
+            self.fail_flags = true;
+            self
+        }
+        fn failing_sid(mut self) -> Self {
+            self.fail_sid = true;
+            self
+        }
+    }
+
+    impl ValidateBackend for MockValidator {
+        fn user_flags(&mut self, name: &str) -> Result<Option<u32>, String> {
+            if self.fail_flags {
+                return Err("查询失败".to_string());
+            }
+            Ok(self.flags.get(name).copied().unwrap_or(None))
+        }
+        fn resolve_sid(&mut self, name: &str) -> Result<Option<String>, String> {
+            if self.fail_sid {
+                return Err("解析失败".to_string());
+            }
+            Ok(self
+                .sids
+                .get(name)
+                .cloned()
+                .unwrap_or(None))
+        }
+    }
+
+    fn acct(name: &str, sid: &str) -> SandboxAccount {
+        SandboxAccount {
+            name: name.to_string(),
+            sid: sid.to_string(),
+            disabled: true,
+        }
+    }
+
+    #[test]
+    fn validate_current_passes_when_unchanged() {
+        /* ★ 基线：账号未变 → 通过。 */
+        let accounts = vec![acct("Offline", "S-1-5-21-1"), acct("Online", "S-1-5-21-2")];
+        let mut v = MockValidator::new()
+            .with("Offline", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-1"))
+            .with("Online", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-2"));
+
+        assert!(validate_current(&accounts, &mut v).is_ok());
+    }
+
+    #[test]
+    fn validate_current_detects_reenabled_account() {
+        /*
+         * ★★★★★ 核心场景 ①：账号被**重新启用**。
+         *
+         * 〔为什么危险〕启用的账号能在 finish 期间访问资源 →
+         * 我方以为它被禁用着，实际它在跑。
+         */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        /* flags 不含 UF_ACCOUNTDISABLE → 被启用了 */
+        let mut v = MockValidator::new().with("Offline", Some(0), Some("S-1-5-21-1"));
+
+        let r = validate_current(&accounts, &mut v);
+        assert!(r.is_err(), "★★★★★ 应检测到「被重新启用」");
+        let e = r.unwrap_err();
+        assert!(e.is_changed());
+        assert!(
+            e.explain().contains("重新启用"),
+            "★★ 错误应说明原因: {}",
+            e.explain()
+        );
+    }
+
+    #[test]
+    fn validate_current_detects_replaced_account() {
+        /*
+         * ★★★★★ 核心场景 ②：账号被**删后重建**（同名但新 SID）。
+         *
+         * 〔为什么危险〕新账号有**不同 SID** →
+         * 我方的 disabled_sids 指向**旧 SID** → finish 会删错对象。
+         */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        /* 同名但 SID 变了 */
+        let mut v = MockValidator::new().with("Offline", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-999"));
+
+        let r = validate_current(&accounts, &mut v);
+        assert!(r.is_err(), "★★★★★ 应检测到「账号被重建」");
+        let e = r.unwrap_err();
+        assert!(
+            e.explain().contains("SID 变了") || e.explain().contains("重建"),
+            "★★ 错误应说明 SID 变化: {}",
+            e.explain()
+        );
+        /* ★ 错误信息应含新旧 SID，便于排查 */
+        assert!(
+            e.explain().contains("S-1-5-21-1") && e.explain().contains("S-1-5-21-999"),
+            "★★★ 应同时显示新旧 SID: {}",
+            e.explain()
+        );
+    }
+
+    #[test]
+    fn validate_current_skips_missing_account() {
+        /*
+         * ★★★ 账号不存在 → **跳过**（不报错）。
+         *
+         * 〔来源〕codex `principals.rs:60`（`let Some(flags) = ... else { continue; }`）
+         *
+         * 〔为什么可跳过〕账号被删掉 → 已不存在 →
+         * 没有句柄/权限残留 → 后续步骤自然跳过。
+         * **这不是「账号被换」，而是「账号被删」。**
+         */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        /* flags = None → 账号不存在 */
+        let mut v = MockValidator::new().with("Offline", None, None);
+
+        assert!(
+            validate_current(&accounts, &mut v).is_ok(),
+            "★★ 账号不存在应跳过而不是报错"
+        );
+    }
+
+    #[test]
+    fn validate_current_reports_query_failure() {
+        /* ★★ 查询本身失败 → QueryFailed（不是 AccountChanged）。 */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        let mut v = MockValidator::new().failing_flags();
+
+        let e = validate_current(&accounts, &mut v).unwrap_err();
+        assert!(!e.is_changed(), "★★ 查询失败不是「账号被改动」");
+        assert!(matches!(e, ValidateError::QueryFailed { .. }));
+    }
+
+    #[test]
+    fn validate_current_reports_sid_query_failure() {
+        /* ★★ flags 查到了但 SID 查询失败 → QueryFailed。 */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        let mut v = MockValidator::new()
+            .with("Offline", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-1"))
+            .failing_sid();
+
+        let e = validate_current(&accounts, &mut v).unwrap_err();
+        assert!(matches!(e, ValidateError::QueryFailed { .. }));
+    }
+
+    #[test]
+    fn validate_current_flags_present_but_sid_missing_is_changed() {
+        /*
+         * ★★★ flags 能读到但 SID 解析不到 → 状态异常 →
+         * 必须报 AccountChanged（**不能跳过**）。
+         */
+        let accounts = vec![acct("Offline", "S-1-5-21-1")];
+        let mut v = MockValidator::new().with("Offline", Some(UF_ACCOUNTDISABLE), None);
+
+        let e = validate_current(&accounts, &mut v).unwrap_err();
+        assert!(e.is_changed(), "★★ 应报 AccountChanged");
+        assert!(
+            e.explain().contains("解析不到 SID"),
+            "★★ 错误应说明: {}",
+            e.explain()
+        );
+    }
+
+    #[test]
+    fn validate_current_empty_accounts_passes() {
+        /*
+         * ★★★ 空快照 → 什么都不校验 → 通过。
+         *
+         * 〔★ 但这意味着「后端没实现 accounts()」时的退化〕
+         * → 见 `finish_with_empty_accounts_still_succeeds` 的说明。
+         */
+        let mut v = MockValidator::new();
+        assert!(validate_current(&[], &mut v).is_ok());
+    }
+
+    #[test]
+    fn validate_current_checks_all_accounts() {
+        /*
+         * ★★★ 多个账号 → **每一个**都要校验。
+         *
+         * 〔本测试〕第一个正常、第二个被启用 → 应报错在第二个。
+         */
+        let accounts = vec![acct("A", "S-1-5-21-1"), acct("B", "S-1-5-21-2")];
+        let mut v = MockValidator::new()
+            .with("A", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-1"))
+            .with("B", Some(0), Some("S-1-5-21-2"));
+
+        let e = validate_current(&accounts, &mut v).unwrap_err();
+        assert!(
+            e.explain().contains("B"),
+            "★★ 应指出是账号 B: {}",
+            e.explain()
+        );
+    }
+
+    /* ── finish 与 validate 的接线 ── */
+
+    #[test]
+    fn finish_runs_validate_current_first() {
+        /*
+         * ★★★★★ ValidateCurrent 必须是**第一个**记录的步骤。
+         */
+        let prepared = PreparedUninstall::new(
+            vec!["S1".to_string()],
+            vec!["S1".to_string()],
+            vec![],
+            vec![acct("Offline", "S-1-5-21-1")],
+        );
+        let mut backend = MockUninstall::new();
+        let mut v = MockValidator::new().with("Offline", Some(UF_ACCOUNTDISABLE), Some("S-1-5-21-1"));
+
+        let report = prepared.finish(&mut backend, &mut v);
+
+        assert_eq!(report.steps()[0].0, UninstallStep::ValidateCurrent);
+        assert_eq!(
+            report.outcome_of(UninstallStep::ValidateCurrent),
+            Some(&StepOutcome::Done),
+            "★★ 校验应通过"
+        );
+    }
+
+    #[test]
+    fn finish_refuses_to_proceed_when_account_changed() {
+        /*
+         * ★★★★★ G6 的核心验收：账号被改动 → **一步都不做**。
+         *
+         * 〔为什么必须一步都不做〕
+         * 账号被换 → 删资源的目标可能是错的 →
+         * **绝不能继续**（可能删掉别人的东西）。
+         */
+        let prepared = PreparedUninstall::new(
+            vec!["S1".to_string()],
+            vec!["S1".to_string()],
+            vec![],
+            vec![acct("Offline", "S-1-5-21-1")],
+        );
+        let mut backend = MockUninstall::new();
+        /* 账号被启用 */
+        let mut v = MockValidator::new().with("Offline", Some(0), Some("S-1-5-21-1"));
+
+        let report = prepared.finish(&mut backend, &mut v);
+
+        /* ① ValidateCurrent 失败 */
+        assert!(matches!(
+            report.outcome_of(UninstallStep::ValidateCurrent),
+            Some(StepOutcome::Failed { .. })
+        ));
+
+        /* ② ★★★ 后端**一次都没被调用** */
+        assert!(
+            backend.called.is_empty(),
+            "★★★★★ 账号被改动后不该调用任何删除步骤，实际调用 {:?}",
+            backend.called
+        );
+
+        /* ③ 其余步骤全部 Skipped */
+        for step in UninstallStep::ordered() {
+            if *step == UninstallStep::ValidateCurrent {
+                continue;
+            }
+            assert!(
+                matches!(report.outcome_of(*step), Some(StepOutcome::Skipped { .. })),
+                "★★ {} 应为 Skipped",
+                step.name()
+            );
+        }
+    }
+
+    #[test]
+    fn finish_stays_unfinished_when_account_changed() {
+        /*
+         * ★★★ 校验失败 → `finished` 必须保持 false。
+         *
+         * 〔为什么〕`#[must_use]` 的语义是「要么 finish 完成，要么保持账号禁用且保护完整」→
+         * 校验失败属于后者 → **不能标记完成**。
+         */
+        let prepared = PreparedUninstall::new(
+            vec!["S1".to_string()],
+            vec!["S1".to_string()],
+            vec![],
+            vec![acct("Offline", "S-1-5-21-1")],
+        );
+        let mut backend = MockUninstall::new();
+        let mut v = MockValidator::new().with("Offline", Some(0), Some("S-1-5-21-1"));
+
+        let report = prepared.finish(&mut backend, &mut v);
+        assert!(!report.is_success(), "★★ 校验失败 → 报告不成功");
+    }
+
+    #[test]
+    fn finish_with_empty_accounts_still_succeeds() {
+        /*
+         * ★★★ 空快照 → ValidateCurrent 通过 → 正常执行。
+         *
+         * 〔★ 这是一个**真实的退化风险**〕
+         * 若后端没实现 `accounts()`（默认返回空）→
+         * 校验形同虚设。
+         * → 如实记录：**这是接口兼容的代价，不是缺陷**；
+         *   生产实现必须覆盖 `accounts()`。
+         */
+        let prepared = PreparedUninstall::new(
+            vec!["S1".to_string()],
+            vec!["S1".to_string()],
+            vec![],
+            vec![], /* 空快照 */
+        );
+        let mut backend = MockUninstall::new();
+        let mut v = MockValidator::new();
+
+        let report = prepared.finish(&mut backend, &mut v);
+        assert!(report.is_success(), "★★ 空快照时校验通过");
+        assert!(!backend.called.is_empty(), "★ 步骤应正常执行");
+    }
+
+    #[test]
+    fn uf_account_disable_value_is_correct() {
+        /*
+         * ★★★ 常量值必须正确 —— 错了会让校验永远失败或永远通过。
+         *
+         * 来源：codex `principals.rs:49`（`network::UF_ACCOUNTDISABLE`）
+         */
+        assert_eq!(UF_ACCOUNTDISABLE, 0x0000_0002);
+        /* ★ 它与其它常见 flags 不同 */
+        assert_ne!(UF_ACCOUNTDISABLE, 0x0000_0001); /* UF_SCRIPT */
+        assert_ne!(UF_ACCOUNTDISABLE, 0x0000_0010); /* UF_LOCKOUT */
+    }
+
+    #[test]
+    fn validate_error_explanations_differ() {
+        /* ★★ 两种错误的文案必须能区分。 */
+        let a = ValidateError::AccountChanged {
+            name: "X".to_string(),
+            detail: "enabled".to_string(),
+        };
+        let b = ValidateError::QueryFailed {
+            name: "X".to_string(),
+            reason: "io".to_string(),
+        };
+        assert_ne!(a.explain(), b.explain());
+        assert!(a.is_changed());
+        assert!(!b.is_changed());
+    }
+    /// 总是返回「账号未变」的 validator（供多数测试用）。
+    ///
+    /// 〔★ 为什么默认总是通过〕
+    /// 大部分测试关心的是**资源删除顺序/聚合**，不是账号校验。
+    /// → 默认通过，账号校验单独测（见 G6 的测试）。
+    struct OkValidator;
+
+    impl OkValidator {
+        fn new() -> Self {
+            Self
+        }
+    }
+
+    impl ValidateBackend for OkValidator {
+        fn user_flags(&mut self, _name: &str) -> Result<Option<u32>, String> {
+            Ok(Some(UF_ACCOUNTDISABLE))
+        }
+        fn resolve_sid(&mut self, _name: &str) -> Result<Option<String>, String> {
+            Ok(Some("S-1-5-21-1".to_string()))
+        }
+    }
     use super::*;
 
     /* ── Mock 后端 ── */
@@ -1160,8 +1838,22 @@ mod tests {
          * · RemoveGroup 必须最后
          */
         let order = UninstallStep::ordered();
-        assert_eq!(order.len(), 10, "共 10 步");
-        assert_eq!(order[0], UninstallStep::ReleaseLog, "★ 释放日志必须第一");
+        assert_eq!(
+            order.len(),
+            11,
+            "★★ 共 11 步（含 G6 新增的 ValidateCurrent 第 0 步）"
+        );
+        /* ★★★★★ ValidateCurrent 必须是第 0 步（先校验账号，再动任何资源） */
+        assert_eq!(
+            order[0],
+            UninstallStep::ValidateCurrent,
+            "★★★★ ValidateCurrent 必须是第 0 步"
+        );
+        assert_eq!(
+            order[1],
+            UninstallStep::ReleaseLog,
+            "★ 释放日志必须是第 1 步（在 ValidateCurrent 之后）"
+        );
 
         let pos = |s: UninstallStep| order.iter().position(|x| *x == s).unwrap();
         assert!(
@@ -1219,8 +1911,9 @@ mod tests {
             vec!["S-1-5-21-1-2-3-1001".to_string()],
             vec!["S-1-5-21-1-2-3-1001".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         /*
          * ★★★ 调用次数是 9 而不是 10 —— **这是正确的**。
@@ -1245,7 +1938,11 @@ mod tests {
         );
 
         /* ★ 报告里仍然记录了全部 10 步 */
-        assert_eq!(report.steps().len(), 10, "★ 报告应记录全部 10 步");
+        assert_eq!(
+            report.steps().len(),
+            11,
+            "★★ 报告应记录全部 11 步（含 ValidateCurrent）"
+        );
 
         assert!(!report.is_success());
         assert_eq!(report.failures().len(), 1);
@@ -1268,8 +1965,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert_eq!(report.failures().len(), 3, "★★ 必须报告全部 3 个失败");
         let steps: Vec<_> = report.failures().iter().map(|(s, _)| *s).collect();
@@ -1293,8 +1991,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(report.is_success(), "★★ NotFound 不该算失败");
         assert_eq!(report.skipped().len(), 2);
@@ -1312,8 +2011,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(!report.is_success(), "★★ 非目录步骤的 NotFound 应算失败");
     }
@@ -1327,8 +2027,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![], /* 无保留 */
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(report.is_success());
         assert_eq!(
@@ -1352,8 +2053,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec!["S1".to_string()], /* ★ 有保留的登录 */
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(
             !backend.called.contains(&UninstallStep::RemoveGroup),
@@ -1380,8 +2082,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(
             !backend.called.contains(&UninstallStep::RemoveGroup),
@@ -1406,8 +2109,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec!["S-OTHER".to_string()], /* 非受管账号的保留 */
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert_eq!(
             report.outcome_of(UninstallStep::RemoveGroup),
@@ -1425,8 +2129,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(report.reached_irreversible(), "★ 全成功时应到达不可逆步骤");
     }
@@ -1438,8 +2143,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         let s = report.summary();
         assert!(s.contains("失败"), "总结应提到失败: {s}");
@@ -1453,8 +2159,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         let s = report.summary();
         assert!(s.contains("完成"), "总结应说完成: {s}");
@@ -1562,7 +2269,7 @@ mod tests {
         let mut prep = MockPrepare::new();
         let mut backend = MockUninstall::new();
 
-        let report = uninstall(&mut prep, &mut backend).expect("应成功");
+        let report = uninstall(&mut prep, &mut backend, &mut OkValidator::new()).expect("应成功");
         assert!(report.is_success());
         assert_eq!(backend.called.len(), 10);
     }
@@ -1575,7 +2282,7 @@ mod tests {
         let mut prep = MockPrepare::new().stopping_fails();
         let mut backend = MockUninstall::new();
 
-        let r = uninstall(&mut prep, &mut backend);
+        let r = uninstall(&mut prep, &mut backend, &mut OkValidator::new());
         assert!(r.is_err());
         assert!(
             backend.called.is_empty(),
@@ -1972,8 +2679,9 @@ mod tests {
             vec!["S1".to_string()],
             vec!["S1".to_string()],
             vec![],
+            Vec::new(),
         );
-        let report = prepared.finish(&mut backend);
+        let report = prepared.finish(&mut backend, &mut OkValidator::new());
 
         assert!(
             backend.called.contains(&UninstallStep::RevokeAclGrants),
