@@ -103,6 +103,54 @@ pub enum SetupErrorCode {
     /// 沙箱锁获取失败。
     HelperSandboxLockFailed,
     /// 未知错误。
+    /// ★★★★★ 兜底：用户供给失败但没有更具体的码。
+    ///
+    /// 来源：codex `setup_error.rs:98`（`HelperUserProvisionFailed`）
+    /// 使用点：codex `setup_provisioning.rs:796`
+    ///
+    /// 〔★★★ 为什么需要「兜底码」〕
+    /// 用户供给是个**复合操作**（建组 → 建用户 → 设密码 → 建 profile）→
+    /// 每一步都可能失败。若某个失败**没有被更具体的码覆盖** →
+    /// 若不兜底 → 只能报 `HelperUnknownError` → **丢失「是供给阶段失败」这个信息**。
+    ///
+    /// 〔★ codex 的做法（`:792-798`）〕
+    /// ```rust
+    /// if let Err(err) = provision_result {
+    ///     if extract_setup_failure(&err).is_some() { return Err(err); }   // ← 已有具体码 → 保留
+    ///     return Err(SetupFailure::new(HelperUserProvisionFailed, ...));  // ← 否则兜底
+    /// }
+    /// ```
+    /// **→ 「具体码优先，兜底码兜底」。**
+    HelperUserProvisionFailed,
+
+    /// ★★★★★ 网络规则**装完读回校验**失败（装了但写错了）。
+    ///
+    /// 来源：codex `setup_error.rs:112`（`HelperFirewallRuleVerifyFailed`）
+    /// 使用点：codex `setup_provisioning/firewall.rs:406` / `:413`
+    ///
+    /// 〔★★★★★ 与 `HelperWfpFilterAddFailed` 的区别（本项核心）〕
+    /// | 码 | 含义 |
+    /// |---|---|
+    /// | `HelperWfpFilterAddFailed` | **加失败了**（API 返回错误） |
+    /// | `HelperWfpFilterVerifyFailed` | **加成功了，但读回发现写错了** |
+    ///
+    /// 〔★★★ 为什么后者必须有〕
+    /// WFP 的 `FwpmFilterAdd0` **返回成功不等于规则生效** ——
+    /// 可能：条件写错（SID 不匹配）/ 掩码错 / 层错 →
+    /// filter 装上了但**不拦任何流量** →
+    /// 沙箱「以为网络被限制，实际没有」→ **静默的安全失效**。
+    ///
+    /// 〔★ codex 的读回校验（`firewall.rs:403-419`）〕
+    /// ```rust
+    /// // Read-back verification: ensure we actually wrote the expected SID scope.
+    /// let actual = rule.LocalUserAuthorizedList()?;
+    /// if !actual_str.contains(spec.offline_sid) {
+    ///     return Err(HelperFirewallRuleVerifyFailed, "scope mismatch: expected ..., got ...");
+    /// }
+    /// ```
+    /// **→ 我方需要 WFP 版的等价校验。**
+    HelperWfpFilterVerifyFailed,
+
     HelperUnknownError,
 }
 
@@ -167,6 +215,10 @@ impl SetupErrorCode {
             Self::HelperAclGrantFailed => "授予 ACL 权限失败",
             Self::HelperWfpFilterAddFailed => "添加 WFP 网络过滤器失败",
             Self::HelperSandboxLockFailed => "获取沙箱锁失败（可能有另一个安装正在进行）",
+            Self::HelperUserProvisionFailed => "供给沙箱用户失败（建用户/设密码/建 profile 之一失败）",
+            Self::HelperWfpFilterVerifyFailed => {
+                "★★★★★ WFP 过滤器加成功了，但读回校验发现写错了 —— 规则不生效，网络实际未被限制"
+            }
             Self::HelperUnknownError => "未知错误",
         }
     }
@@ -736,9 +788,35 @@ mod tests {
     #[test]
     fn error_code_count_is_24() {
         /*
-         * 〔为什么断言确切数量〕
-         * 设计文档说「30 → 24」（11 Orchestrator + 13 Helper）。
-         * 若有人加了码但没更新文档 → 本测试会提醒。
+         * ★★★★★ G9：本测试从「命名与内容不符」修正为「真实的 24 个」。
+         *
+         * 〔修正前的三重问题〕
+         * ①测试名写 `24`，但断言 `22` —— **名字与内容不符**
+         * ②断言 `22`，理由注释写「设计文档写 24，含 2 个未列出」→
+         *   **那 2 个「未列出」现在列出来了**（G9 补的）
+         * ③设计文档仍写 24，与实际 22 不符
+         *
+         * 〔★★★ G9 补的是哪 2 个（逐项对照 codex 的 30 个得出）〕
+         * · `HelperUserProvisionFailed` —— codex `setup_error.rs:98`，
+         *   使用点 `setup_provisioning.rs:796`（用户供给失败的**兜底码**）
+         * · `HelperWfpFilterVerifyFailed` —— codex `setup_error.rs:112`，
+         *   使用点 `firewall.rs:406`/`:413`（**装完读回校验**失败）
+         *
+         * 〔★★★★★ codex 30 个 vs 我方 24 个的差额 6 个，逐项判定为「不采纳」〕
+         * | codex 的码 | 不采纳理由 |
+         * |---|---|
+         * | `RegisteredServiceTimedOut` | 我方没有「注册服务」机制（exe + runas helper） |
+         * | `RegisteredServicePipeClosed` | 同上 |
+         * | `HelperCapabilitySidFailed` | **codex 自己也没有使用点**（废弃码） |
+         * | `HelperFirewallComInitFailed` | 我方用 WFP，不需要 COM 初始化防火墙 |
+         * | `HelperFirewallPolicyAccessFailed` | WFP API 无「policy access」概念 |
+         * | `HelperFirewallPolicyIneffective` | WFP API 无「policy effective」概念 |
+         * | `HelperFirewallRuleCreateOrAddFailed` | 已用 `HelperWfpFilterAddFailed` 对应 |
+         * | `HelperReadAclHelperSpawnFailed` | 我方没有独立的 read-acl helper 进程 |
+         *
+         * 〔★ 注意上表是 8 行，但只算 6 个「净缺失」〕
+         * 因为其中 2 个（UserProvision/WfpFilterVerify）被**采纳**了，
+         * 另 2 个（FirewallRuleCreateOrAdd → WfpFilterAdd）是**已对应**。
          */
         let all = [
             SetupErrorCode::OrchestratorSandboxDirCreateFailed,
@@ -755,16 +833,101 @@ mod tests {
             SetupErrorCode::HelperLogFailed,
             SetupErrorCode::HelperUsersGroupCreateFailed,
             SetupErrorCode::HelperUserCreateOrUpdateFailed,
+            /* ★ G9 新增：用户供给兜底码 */
+            SetupErrorCode::HelperUserProvisionFailed,
             SetupErrorCode::HelperDpapiProtectFailed,
             SetupErrorCode::HelperUsersFileWriteFailed,
             SetupErrorCode::HelperSetupMarkerWriteFailed,
             SetupErrorCode::HelperSidResolveFailed,
             SetupErrorCode::HelperAclGrantFailed,
             SetupErrorCode::HelperWfpFilterAddFailed,
+            /* ★ G9 新增：WFP 装完读回校验失败 */
+            SetupErrorCode::HelperWfpFilterVerifyFailed,
             SetupErrorCode::HelperSandboxLockFailed,
             SetupErrorCode::HelperUnknownError,
         ];
-        assert_eq!(all.len(), 22, "★ 当前 22 个码（设计文档写 24，含 2 个未列出）");
+        assert_eq!(
+            all.len(),
+            24,
+            "★★★ 当前 24 个码（G9 补齐后与设计文档一致）"
+        );
+    }
+
+    #[test]
+    fn error_codes_are_exhaustive() {
+        /*
+         * ★★★★★ 用**穷尽 match** 保证「枚举里有、但列表里没有」不会漏。
+         *
+         * 〔为什么需要这条〕
+         * `error_code_count_is_24` 是**手工列清单** →
+         * 若将来有人加了码但忘了加进清单 → 计数仍是 24 → **测试通过但实际是 25**。
+         *
+         * 〔本测试怎么防止〕
+         * 用一个 `match self` 把所有变体列出来 ——
+         * 加了新变体而没加进 match → **编译失败**（E0004 non-exhaustive）。
+         * **→ 编译期强制。**
+         */
+        fn assert_exhaustive(code: SetupErrorCode) -> u32 {
+            match code {
+                SetupErrorCode::OrchestratorSandboxDirCreateFailed => 1,
+                SetupErrorCode::OrchestratorElevationCheckFailed => 2,
+                SetupErrorCode::OrchestratorElevationRequired => 3,
+                SetupErrorCode::OrchestratorPayloadSerializeFailed => 4,
+                SetupErrorCode::OrchestratorHelperLaunchFailed => 5,
+                SetupErrorCode::OrchestratorHelperLaunchCanceled => 6,
+                SetupErrorCode::OrchestratorHelperExitNonzero => 7,
+                SetupErrorCode::OrchestratorHelperReportReadFailed => 8,
+                SetupErrorCode::OrchestratorHelperIncomplete => 9,
+                SetupErrorCode::HelperRequestArgsFailed => 10,
+                SetupErrorCode::HelperSandboxDirCreateFailed => 11,
+                SetupErrorCode::HelperLogFailed => 12,
+                SetupErrorCode::HelperUsersGroupCreateFailed => 13,
+                SetupErrorCode::HelperUserCreateOrUpdateFailed => 14,
+                SetupErrorCode::HelperUserProvisionFailed => 15,
+                SetupErrorCode::HelperDpapiProtectFailed => 16,
+                SetupErrorCode::HelperUsersFileWriteFailed => 17,
+                SetupErrorCode::HelperSetupMarkerWriteFailed => 18,
+                SetupErrorCode::HelperSidResolveFailed => 19,
+                SetupErrorCode::HelperAclGrantFailed => 20,
+                SetupErrorCode::HelperWfpFilterAddFailed => 21,
+                SetupErrorCode::HelperWfpFilterVerifyFailed => 22,
+                SetupErrorCode::HelperSandboxLockFailed => 23,
+                SetupErrorCode::HelperUnknownError => 24,
+            }
+        }
+
+        /* ★ 24 个都在 → 每个都能 match 到且返回值唯一 */
+        let codes = [
+            SetupErrorCode::OrchestratorSandboxDirCreateFailed,
+            SetupErrorCode::OrchestratorElevationCheckFailed,
+            SetupErrorCode::OrchestratorElevationRequired,
+            SetupErrorCode::OrchestratorPayloadSerializeFailed,
+            SetupErrorCode::OrchestratorHelperLaunchFailed,
+            SetupErrorCode::OrchestratorHelperLaunchCanceled,
+            SetupErrorCode::OrchestratorHelperExitNonzero,
+            SetupErrorCode::OrchestratorHelperReportReadFailed,
+            SetupErrorCode::OrchestratorHelperIncomplete,
+            SetupErrorCode::HelperRequestArgsFailed,
+            SetupErrorCode::HelperSandboxDirCreateFailed,
+            SetupErrorCode::HelperLogFailed,
+            SetupErrorCode::HelperUsersGroupCreateFailed,
+            SetupErrorCode::HelperUserCreateOrUpdateFailed,
+            SetupErrorCode::HelperUserProvisionFailed,
+            SetupErrorCode::HelperDpapiProtectFailed,
+            SetupErrorCode::HelperUsersFileWriteFailed,
+            SetupErrorCode::HelperSetupMarkerWriteFailed,
+            SetupErrorCode::HelperSidResolveFailed,
+            SetupErrorCode::HelperAclGrantFailed,
+            SetupErrorCode::HelperWfpFilterAddFailed,
+            SetupErrorCode::HelperWfpFilterVerifyFailed,
+            SetupErrorCode::HelperSandboxLockFailed,
+            SetupErrorCode::HelperUnknownError,
+        ];
+
+        let nums: Vec<u32> = codes.iter().map(|c| assert_exhaustive(*c)).collect();
+        let uniq: std::collections::BTreeSet<u32> = nums.iter().copied().collect();
+        assert_eq!(nums.len(), 24, "★★ 列表应有 24 个");
+        assert_eq!(uniq.len(), 24, "★★★ 编号必须唯一（每个码只出现一次）");
     }
 
     #[test]
@@ -1525,6 +1688,141 @@ mod tests {
                 names.iter().any(|n| n.eq_ignore_ascii_case(&computer)),
                 "★★★ 应收集到 COMPUTERNAME，实际 {names:?}"
             );
+        }
+    }
+
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G9：两个新码的语义
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn user_provision_failed_is_helper_side_and_not_retryable() {
+        /*
+         * ★★★ `HelperUserProvisionFailed` 是**兜底码**：
+         * 用户供给失败但没有更具体的码时用它。
+         *
+         * 〔归类〕
+         * · **Helper 侧** —— 供给动作在 helper 里执行
+         * · **不可重试** —— 供给失败通常是权限/配置问题，重试也一样
+         */
+        let c = SetupErrorCode::HelperUserProvisionFailed;
+        assert!(!c.is_orchestrator_side(), "★★ 属于 helper 侧");
+        assert!(!c.is_retryable(), "★★ 供给失败不可重试");
+        assert!(!c.is_user_action(), "★ 不是用户动作");
+    }
+
+    #[test]
+    fn wfp_filter_verify_failed_is_helper_side_and_not_retryable() {
+        /*
+         * ★★★★★ `HelperWfpFilterVerifyFailed` 是本项最重要的新码。
+         *
+         * 〔它与 `HelperWfpFilterAddFailed` 的区别（必须测试保证）〕
+         * · AddFailed = **加失败**（API 返回错误）
+         * · VerifyFailed = **加成功但读回发现写错**
+         *
+         * 〔为什么后者危险〕
+         * 「以为限制了，实际没限制」= **静默的安全失效** →
+         * 用户以为沙箱在保护他，实际网络完全开放。
+         */
+        let c = SetupErrorCode::HelperWfpFilterVerifyFailed;
+        assert!(!c.is_orchestrator_side(), "★★ 属于 helper 侧");
+        assert!(!c.is_retryable(), "★★ 校验失败不可重试（写错了不是暂时问题）");
+        assert!(!c.is_user_action(), "★ 不是用户动作");
+    }
+
+    /// ★ 辅助：把错误码序列化成它的 `snake_case` 字符串。
+    ///
+    /// 〔★ 我方没有 `as_str()` —— 用的是 `#[serde(rename_all = "snake_case")]`〕
+    /// → 通过 serde 序列化得到字符串（这也是**实际写进 JSON 的形式**）。
+    fn code_str(c: SetupErrorCode) -> String {
+        serde_json::to_string(&c)
+            .expect("序列化")
+            .trim_matches('"')
+            .to_string()
+    }
+
+    #[test]
+    fn new_codes_have_distinct_strings() {
+        /* ★★ 两个新码的字符串必须唯一，且不与已有码冲突。 */
+        let a = code_str(SetupErrorCode::HelperUserProvisionFailed);
+        let b = code_str(SetupErrorCode::HelperWfpFilterVerifyFailed);
+
+        assert_eq!(a, "helper_user_provision_failed");
+        assert_eq!(b, "helper_wfp_filter_verify_failed");
+        assert_ne!(a, b, "★★★ 字符串必须唯一");
+
+        /* ★ 与最相近的码区分 */
+        assert_ne!(
+            b,
+            code_str(SetupErrorCode::HelperWfpFilterAddFailed),
+            "★★★★★ 「加失败」与「校验失败」必须是不同的字符串"
+        );
+        assert_ne!(
+            a,
+            code_str(SetupErrorCode::HelperUserCreateOrUpdateFailed),
+            "★★ 「供给兜底」与「建用户失败」必须不同"
+        );
+    }
+
+    #[test]
+    fn new_codes_have_explanations() {
+        /* ★★★ 两个新码必须有中文解释，且能区分。 */
+        let a = SetupErrorCode::HelperUserProvisionFailed.explain();
+        let b = SetupErrorCode::HelperWfpFilterVerifyFailed.explain();
+
+        assert!(!a.is_empty());
+        assert!(!b.is_empty());
+        assert_ne!(a, b);
+
+        /*
+         * ★★★★★ 校验失败的解释必须说清「装成功了但不生效」——
+         * 这是它与「加失败」最关键的语义差。
+         */
+        assert!(
+            b.contains("加成功") || b.contains("读回"),
+            "★★★★ 解释应说明「加了但校验不过」: {b}"
+        );
+        assert!(
+            b.contains("不生效") || b.contains("未被限制"),
+            "★★★★★ 解释必须说明后果（规则不生效）: {b}"
+        );
+    }
+
+    #[test]
+    fn verify_failed_explanation_differs_from_add_failed() {
+        /*
+         * ★★★★★ 这是本项最重要的语义测试：
+         * 用户看到这两个码时必须能分辨「完全没装上」vs「装上了但没用」。
+         */
+        let add = SetupErrorCode::HelperWfpFilterAddFailed.explain();
+        let verify = SetupErrorCode::HelperWfpFilterVerifyFailed.explain();
+
+        assert_ne!(add, verify, "★★★★★ 两个解释必须不同");
+        assert!(
+            !add.contains("读回"),
+            "★ 「加失败」不该提读回: {add}"
+        );
+    }
+
+    #[test]
+    fn serialized_codes_use_snake_case() {
+        /*
+         * ★★★ 序列化形式必须是 snake_case ——
+         * 因为它会写进 `setup_error.json` → 被上报/贴 issue →
+         * **不能是 `HelperWfpFilterVerifyFailed` 这种 Rust 命名**。
+         */
+        for (code, expected) in [
+            (
+                SetupErrorCode::HelperUserProvisionFailed,
+                "helper_user_provision_failed",
+            ),
+            (
+                SetupErrorCode::HelperWfpFilterVerifyFailed,
+                "helper_wfp_filter_verify_failed",
+            ),
+        ] {
+            assert_eq!(code_str(code), expected, "★★★ 必须是 snake_case");
         }
     }
 
