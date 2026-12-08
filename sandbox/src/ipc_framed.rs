@@ -601,6 +601,223 @@ pub fn check_version(their: u8) -> Result<(), String> {
     }
 }
 
+/* ────────────────────────────────────────────────────────────
+ * 五、★★★★★ G10：等待「完整帧到达」（不消费数据）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 帧头长度（4 字节小端 u32）。
+///
+/// 来源：codex `framed_io.rs:50`（`let mut len_buf = [0_u8; 4];`）
+pub const FRAME_HEADER_LEN: usize = 4;
+
+/// 轮询间隔（毫秒）。
+///
+/// 来源：codex `framed_io.rs:18`（`FRAME_POLL_INTERVAL = 5ms`）
+///
+/// 〔★ 5ms 的取舍〕
+/// · 太小 → 忙等，浪费 CPU
+/// · 太大 → 增加延迟
+/// codex 选 5ms —— 对交互式 IPC 足够（人感知不到 5ms）。
+pub const FRAME_POLL_INTERVAL_MS: u64 = 5;
+
+/// ★★★★★ 帧完整性判定（**纯逻辑，可完整测试**）。
+///
+/// 来源：codex `framed_io.rs:69-80`
+///
+/// # 输入
+/// - `header`: `PeekNamedPipe` 读到的前 4 字节
+/// - `header_bytes_read`: 实际读到的字节数
+/// - `total_available`: 管道里总共可用的字节数
+/// - `max_frame_len`: 单帧上限
+///
+/// # 返回
+/// - `Ok(true)`：完整帧已到达 → 可以安全 `read_frame`
+/// - `Ok(false)`：还没完整 → 继续等
+/// - `Err`：帧头声明长度非法（超过上限）
+///
+/// # ★★★ codex 的三步判定（逐行对照 `:69-80`）
+/// ```text
+/// if bytes_read == len_buf.len() {                      // :69 —— 头读满 4 字节
+///     let frame_len = u32::from_le_bytes(len_buf);      // :70
+///     if frame_len > MAX_FRAME_LEN { return Err(...) }  // :71-76 —— 拒绝超长
+///     if total_available >= len_buf.len() + frame_len { // :77
+///         return Ok(());                                // :78 —— 完整
+///     }
+/// }
+/// ```
+///
+/// 〔★★★★★ 为什么必须判 `total_available >= 4 + frame_len`〕
+/// 只看「头读满了」不够 —— 长度头到了但 **payload 还没来** →
+/// 若此时就 `read_frame` → `read_exact(payload)` 会**阻塞** →
+/// **这正是本函数要消除的问题。**
+pub fn frame_is_complete(
+    header: &[u8; FRAME_HEADER_LEN],
+    header_bytes_read: u32,
+    total_available: u32,
+    max_frame_len: usize,
+) -> Result<bool, String> {
+    /* ① 头没读满 4 字节 → 还没完整 */
+    if header_bytes_read < FRAME_HEADER_LEN as u32 {
+        return Ok(false);
+    }
+
+    /* ② 解析长度（小端） */
+    let frame_len = u32::from_le_bytes(*header) as usize;
+
+    /* ③ ★★★ 拒绝超长帧（照 codex `:71-76`） */
+    if frame_len > max_frame_len {
+        return Err(format!(
+            "帧声明长度 {frame_len} 超过上限 {max_frame_len}"
+        ));
+    }
+
+    /* ④ ★★★★★ 完整 = 头 + payload 都在 */
+    Ok((total_available as usize) >= FRAME_HEADER_LEN + frame_len)
+}
+
+/// 窥视后端（可注入，便于测试）。
+///
+/// 〔★★ 为什么用 trait〕
+/// `PeekNamedPipe` 需要**真实管道句柄** ——
+/// 抽象后「轮询 + 超时 + 帧判定」的编排可完整测试。
+pub trait PeekBackend {
+    /// 窥视管道：读前 `buf.len()` 字节（**不消费**），返回 `(已读, 总可用)`。
+    ///
+    /// 来源：codex `framed_io.rs:56-64`（`PeekNamedPipe` 的三个输出参数）
+    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String>;
+}
+
+/// 等待结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// 完整帧已到达。
+    Complete,
+    /// 超时（帧一直不完整）。
+    TimedOut { waited_ms: u64 },
+}
+
+impl WaitOutcome {
+    pub fn is_complete(&self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+/// ★★★★★ 等待「完整帧到达」（照 codex `framed_io.rs:49`）。
+///
+/// 〔★★★ 为什么要循环轮询〕
+/// 对端是**分步写**的（先写 4 字节头，再写 payload）→
+/// 一次窥视很可能只看到头 → 必须**反复窥视直到完整或超时**。
+///
+/// # ★★ 为什么用 `Instant` 而不是 `Duration`
+/// 用 `Duration` 的话每轮都要重新减 → 累积误差；
+/// 用 `Instant` 算 `deadline - now` → **精确**。
+/// （codex `:82` 也是 `deadline.saturating_duration_since(Instant::now())`。）
+pub fn wait_for_complete_frame(
+    backend: &mut dyn PeekBackend,
+    deadline: std::time::Instant,
+    max_frame_len: usize,
+) -> Result<WaitOutcome, String> {
+    let start = std::time::Instant::now();
+    let mut header = [0u8; FRAME_HEADER_LEN];
+
+    loop {
+        /* ① 窥视 */
+        let (bytes_read, total_available) = backend.peek(&mut header)?;
+
+        /* ② ★ 判定 */
+        match frame_is_complete(&header, bytes_read, total_available, max_frame_len) {
+            Ok(true) => return Ok(WaitOutcome::Complete),
+            Ok(false) => { /* 继续等 */ }
+            /*
+             * ★★★ 帧头非法（超长）→ **立即报错，不继续等**。
+             *
+             * 〔为什么不能等〕这个长度永远不可能合法 →
+             * 继续等只会浪费到超时 → 且掩盖了「对端发来畸形帧」这个真实问题。
+             */
+            Err(e) => return Err(e),
+        }
+
+        /* ③ 算剩余时间（照 codex `:82`） */
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+
+        if remaining.is_zero() {
+            return Ok(WaitOutcome::TimedOut {
+                waited_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        /*
+         * ④ 睡 `min(remaining, 5ms)`（照 codex `:89`）。
+         *
+         * 〔★ 为什么要 `min`〕若剩余时间只剩 1ms，
+         * 睡 5ms 会**超过 deadline** → 用 `min` 保证不越界。
+         */
+        std::thread::sleep(
+            remaining.min(std::time::Duration::from_millis(FRAME_POLL_INTERVAL_MS)),
+        );
+    }
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 六、★★★★★ 真实的 `PeekNamedPipe` 后端
+ * ──────────────────────────────────────────────────────────── */
+
+/// 基于 `PeekNamedPipe` 的真实后端。
+///
+/// 来源：codex `framed_io.rs:49-91`
+pub struct PipePeekBackend {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+impl PipePeekBackend {
+    /// 用原始句柄构造。
+    ///
+    /// # Safety
+    /// `handle` 必须是有效管道句柄，且在 backend 存活期间不被关闭。
+    pub unsafe fn new(handle: windows::Win32::Foundation::HANDLE) -> Self {
+        Self { handle }
+    }
+}
+
+impl PeekBackend for PipePeekBackend {
+    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+
+        let mut bytes_read: u32 = 0;
+        let mut total_available: u32 = 0;
+
+        /*
+         * ★★★ `PeekNamedPipe` 是**窥视** ——
+         * 把数据复制到 `buf` 但**不消费** → 后续 `read_frame` 还能读。
+         *
+         * 〔参数（照 codex `:56-64`）〕
+         * · `hnamedpipe` —— 管道句柄
+         * · `lpbuffer` —— 输出缓冲
+         * · `nbuffersize` —— 缓冲大小
+         * · `lpbytesread` —— 实际读到的字节数
+         * · `lptotalbytesavail` —— 管道里总可用字节数
+         * · `lpbytesleftthismessage` —— 消息模式剩余（不用）
+         */
+        let r = unsafe {
+            PeekNamedPipe(
+                self.handle,
+                Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+                buf.len() as u32,
+                Some(&mut bytes_read),
+                Some(&mut total_available),
+                None,
+            )
+        };
+
+        if r.is_err() {
+            let e = unsafe { windows::Win32::Foundation::GetLastError() };
+            return Err(format!("PeekNamedPipe 失败: Win32 {}", e.0));
+        }
+
+        Ok((bytes_read, total_available))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,4 +1243,419 @@ mod tests {
         let end: Option<RunnerEvent> = read_frame(&mut cursor).expect("不该报错");
         assert_eq!(end, None, "★ 读完后应是 EOF");
     }
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G10：帧完整性判定（纯逻辑）
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn frame_incomplete_when_header_short() {
+        /*
+         * ★★★ 头没读满 4 字节 → 还没完整（不管 total_available 多大）。
+         */
+        let header = [0u8; 4];
+        assert_eq!(
+            frame_is_complete(&header, 0, 100, MAX_FRAME_LEN),
+            Ok(false),
+            "★★ 0 字节头 → 不完整"
+        );
+        assert_eq!(
+            frame_is_complete(&header, 3, 100, MAX_FRAME_LEN),
+            Ok(false),
+            "★★ 3 字节头 → 不完整"
+        );
+    }
+
+    #[test]
+    fn frame_complete_when_header_and_payload_present() {
+        /*
+         * ★★★★★ 核心：头 + payload 都在 → 完整。
+         */
+        let payload_len: u32 = 10;
+        let header = payload_len.to_le_bytes();
+        assert_eq!(
+            frame_is_complete(&header, 4, 4 + payload_len, MAX_FRAME_LEN),
+            Ok(true),
+            "★★★★★ 头+payload 都在 → 完整"
+        );
+    }
+
+    #[test]
+    fn frame_incomplete_when_payload_missing() {
+        /*
+         * ★★★★★ 本项最关键的场景（也是函数存在的理由）：
+         * **头到了但 payload 没来** → 不完整 → 不能 `read_frame`。
+         *
+         * 〔若不判这一条〕`read_exact(payload)` 会**永久阻塞**。
+         */
+        let payload_len: u32 = 100;
+        let header = payload_len.to_le_bytes();
+        assert_eq!(
+            frame_is_complete(&header, 4, 4, MAX_FRAME_LEN),
+            Ok(false),
+            "★★★★★ 只有头、payload 未到 → 不完整"
+        );
+        /* 差一个字节也不完整 */
+        assert_eq!(
+            frame_is_complete(&header, 4, 3 + payload_len, MAX_FRAME_LEN),
+            Ok(false),
+            "★★★★ 差 1 字节仍不完整"
+        );
+    }
+
+    #[test]
+    fn frame_with_zero_payload_is_complete_with_header_only() {
+        /*
+         * ★★ 边界：payload_len = 0 → 只要头到了就完整。
+         */
+        let header = 0u32.to_le_bytes();
+        assert_eq!(
+            frame_is_complete(&header, 4, 4, MAX_FRAME_LEN),
+            Ok(true),
+            "★ 零长 payload 只需头"
+        );
+    }
+
+    #[test]
+    fn frame_rejects_oversized_len() {
+        /*
+         * ★★★★★ 超长帧必须**立即报错**（不是等）。
+         *
+         * 〔为什么〕这个长度永远不可能合法 → 继续等只会浪费到超时。
+         */
+        let huge: u32 = (MAX_FRAME_LEN as u32) + 1;
+        let header = huge.to_le_bytes();
+        let r = frame_is_complete(&header, 4, huge, MAX_FRAME_LEN);
+        assert!(r.is_err(), "★★★★★ 超长帧必须报错");
+        assert!(
+            r.unwrap_err().contains("超过上限"),
+            "★★ 错误应说明超限"
+        );
+    }
+
+    #[test]
+    fn frame_accepts_exactly_max_len() {
+        /* ★★ 边界：恰好等于上限 → 允许（不是超限）。 */
+        let max: u32 = MAX_FRAME_LEN as u32;
+        let header = max.to_le_bytes();
+        assert_eq!(
+            frame_is_complete(&header, 4, 4 + max, MAX_FRAME_LEN),
+            Ok(true),
+            "★ 恰好等于上限应允许"
+        );
+    }
+
+    #[test]
+    fn frame_len_is_little_endian() {
+        /*
+         * ★★★ 长度必须是**小端**（照 codex `:70` 的 `u32::from_le_bytes`）。
+         *
+         * 〔怎么测〕构造一个「大端读写会得到不同值」的字节序列。
+         */
+        let value: u32 = 1; /* 小端 = [1,0,0,0]；大端 = [0,0,0,1] */
+        let header = value.to_le_bytes();
+        assert_eq!(header, [1, 0, 0, 0], "★ to_le_bytes 应是 [1,0,0,0]");
+        assert_eq!(
+            frame_is_complete(&header, 4, 4 + 1, MAX_FRAME_LEN),
+            Ok(true),
+            "★★ 小端解析应为 1 → 5 字节完整"
+        );
+
+        /* 若误按大端解析 → 会得到 16777216（超限）→ 报错 */
+        let big_endian_bytes = value.to_be_bytes();
+        let r = frame_is_complete(&big_endian_bytes, 4, 100, MAX_FRAME_LEN);
+        assert!(
+            r.is_err(),
+            "★★★★ 若按大端解析会误判为超长 → 证明必须小端"
+        );
+    }
+
+    /* ── ★★★★★ 轮询编排（Mock 后端）── */
+
+    /// 可控的窥视后端。
+    ///
+    /// 〔★★★ 修正记录〕
+    /// 第一版用二元组 `(bytes_read, total_available)`，并**从 avail 反推声明长度**：
+    /// ```text
+    /// let len = avail.saturating_sub(4);
+    /// ```
+    /// 〔bug〕序列项 `(4, 4)` → `len = 0` → 写成「完整帧，0 字节 payload」→
+    /// 提前返回 → `wait_polls_until_frame_complete` 只轮询 3 次（预期 4 次）。
+    ///
+    /// 〔修法〕改成**三元组** `(bytes_read, total_available, declared_len)` ——
+    /// 显式指定头里声明的长度，不再反推。
+    struct MockPeek {
+        /// 每次窥视返回的 (bytes_read, total_available, declared_len)。
+        seq: std::collections::VecDeque<(u32, u32, u32)>,
+        /// 实际调用次数。
+        calls: u32,
+        /// 是否要返回错误。
+        fail: bool,
+    }
+
+    impl MockPeek {
+        fn new(seq: Vec<(u32, u32, u32)>) -> Self {
+            Self {
+                seq: seq.into_iter().collect(),
+                calls: 0,
+                fail: false,
+            }
+        }
+        fn failing() -> Self {
+            Self {
+                seq: std::collections::VecDeque::new(),
+                calls: 0,
+                fail: true,
+            }
+        }
+    }
+
+    impl PeekBackend for MockPeek {
+        fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+            self.calls += 1;
+            if self.fail {
+                return Err("peek 失败".to_string());
+            }
+            match self.seq.pop_front() {
+                Some((read, avail, declared_len)) => {
+                    /* ★ 显式填头（只有 read >= 4 时才真的写了 4 字节） */
+                    if read >= 4 {
+                        buf[..4].copy_from_slice(&declared_len.to_le_bytes());
+                    }
+                    Ok((read, avail))
+                }
+                /* 序列耗尽 → 一直返回「没数据」（模拟超时） */
+                None => Ok((0, 0)),
+            }
+        }
+    }
+
+    #[test]
+    fn wait_returns_complete_when_frame_ready_immediately() {
+        /* ★★★ 第一次窥视就看到完整帧 → 立即返回（只调一次）。 */
+        let mut b = MockPeek::new(vec![(4, 4 + 10, 10)]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN).expect("应成功");
+        assert_eq!(r, WaitOutcome::Complete, "★★★ 应立即完整");
+        assert_eq!(b.calls, 1, "★★ 只该窥视一次");
+    }
+
+    #[test]
+    fn wait_polls_until_frame_complete() {
+        /*
+         * ★★★★★ 核心场景：先只有头（不完整）→ 后来 payload 到了 → 完整。
+         */
+        let mut b = MockPeek::new(vec![
+            (0, 0, 10),      /* 第一次：什么都没有 */
+            (2, 2, 10),      /* 第二次：头只有 2 字节 */
+            (4, 4, 10),      /* 第三次：头满了（声明 10），payload 没来 → 不完整 */
+            (4, 4 + 10, 10), /* 第四次：完整 */
+        ]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN).expect("应成功");
+        assert_eq!(r, WaitOutcome::Complete);
+        assert_eq!(b.calls, 4, "★★★ 应轮询 4 次");
+    }
+
+    #[test]
+    fn wait_times_out_when_frame_never_completes() {
+        /*
+         * ★★★★ 帧永远不完整 → 超时（不是永久阻塞）。
+         *
+         * 〔本测试用 50ms deadline + 序列耗尽（一直返回 (0,0)）〕
+         */
+        let mut b = MockPeek::new(vec![]); /* 序列空 → 一直 (0,0) */
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN).expect("应返回超时");
+        assert!(
+            !r.is_complete(),
+            "★★★★ 应超时而不是永久阻塞: {r:?}"
+        );
+        match r {
+            WaitOutcome::TimedOut { waited_ms } => {
+                assert!(waited_ms >= 40, "★★ 应等了至少 40ms，实际 {waited_ms}");
+            }
+            _ => panic!("应为 TimedOut"),
+        }
+    }
+
+    #[test]
+    fn wait_keeps_polling_not_busy_wait() {
+        /*
+         * ★★★ 超时期间应该**多次**窥视（轮询），而不是一次就放弃。
+         *
+         * 〔怎么判断〕50ms / 5ms 间隔 ≈ 10 次 → 断言至少 5 次。
+         */
+        let mut b = MockPeek::new(vec![]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+
+        let _ = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN);
+        assert!(
+            b.calls >= 5,
+            "★★★ 50ms/5ms ≈ 10 次轮询，实际 {} 次",
+            b.calls
+        );
+    }
+
+    #[test]
+    fn wait_propagates_peek_error() {
+        /* ★★ 窥视本身失败 → 立即报错（不继续等）。 */
+        let mut b = MockPeek::failing();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN);
+        assert!(r.is_err(), "★★ 窥视失败应报错");
+        assert!(r.unwrap_err().contains("peek 失败"));
+        assert_eq!(b.calls, 1, "★★★ 报错后不该继续窥视");
+    }
+
+    #[test]
+    fn wait_rejects_oversized_frame_immediately() {
+        /*
+         * ★★★★★ 超长帧 → **立即报错**，不是等到超时。
+         */
+        let huge = MAX_FRAME_LEN + 1; /* usize */
+        let mut b = MockPeek::new(vec![(4, (4 + huge) as u32, huge as u32)]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN);
+        assert!(r.is_err(), "★★★★★ 超长帧必须立即报错");
+        assert_eq!(b.calls, 1, "★★★ 只该窥视一次（立即报错）");
+    }
+
+    #[test]
+    fn wait_with_zero_deadline_times_out_immediately() {
+        /* ★★ deadline 已过 → 第一次窥视后立刻超时。 */
+        let mut b = MockPeek::new(vec![(0, 0, 0)]);
+        let deadline = std::time::Instant::now(); /* 已经到期 */
+
+        let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN).expect("应成功调用");
+        assert!(!r.is_complete());
+    }
+
+    #[test]
+    fn frame_header_len_is_four() {
+        assert_eq!(FRAME_HEADER_LEN, 4, "★ 照 codex framed_io.rs:50");
+    }
+
+    #[test]
+    fn frame_poll_interval_is_five_ms() {
+        assert_eq!(FRAME_POLL_INTERVAL_MS, 5, "★ 照 codex framed_io.rs:18");
+    }
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ 真实管道（PeekNamedPipe 真实执行）
+     * ──────────────────────────────────────────────────────────── */
+
+    /// 创建一对匿名管道，返回 (读端, 写端)。
+    ///
+    /// 〔★★ 为什么可以用匿名管道〕
+    /// `PeekNamedPipe` 对**匿名管道**也有效（不只命名管道）→
+    /// 不需要创建命名管道 → **本环境可真实执行**。
+    fn make_pipe() -> (std::fs::File, std::fs::File) {
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::CreatePipe;
+
+        let mut read_handle = HANDLE::default();
+        let mut write_handle = HANDLE::default();
+
+        unsafe {
+            CreatePipe(&mut read_handle, &mut write_handle, None, 0)
+                .expect("CreatePipe 应成功");
+        }
+
+        unsafe {
+            (
+                std::fs::File::from_raw_handle(read_handle.0 as _),
+                std::fs::File::from_raw_handle(write_handle.0 as _),
+            )
+        }
+    }
+
+    fn pipe_handle(f: &std::fs::File) -> windows::Win32::Foundation::HANDLE {
+        use std::os::windows::io::AsRawHandle;
+        unsafe {
+            windows::Win32::Foundation::HANDLE(f.as_raw_handle() as *mut std::ffi::c_void)
+        }
+    }
+
+    #[test]
+    fn real_peek_detects_complete_frame() {
+        /*
+         * ★★★★★ 真实执行：写一个完整帧 → 窥视应报「完整」。
+         *
+         * 〔★ 本测试不需要提权〕`CreatePipe` / `PeekNamedPipe` 都是普通 API。
+         */
+        use std::io::Write;
+
+        let (mut read_end, mut write_end) = make_pipe();
+
+        /* 写一个完整帧：长度头 + payload */
+        let payload = b"hello";
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(payload);
+        write_end.write_all(&frame).expect("写管道");
+        write_end.flush().expect("flush");
+
+        let mut backend = unsafe { PipePeekBackend::new(pipe_handle(&read_end)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let r = wait_for_complete_frame(&mut backend, deadline, MAX_FRAME_LEN);
+        assert!(
+            r.is_ok(),
+            "★★★★★ PeekNamedPipe 真实执行应成功: {r:?}"
+        );
+        assert_eq!(r.unwrap(), WaitOutcome::Complete, "★★★★★ 应报告完整");
+
+        /* ★★★ 关键：窥视**不消费** → 数据还在 */
+        let mut buf = [0u8; 9];
+        use std::io::Read;
+        read_end.read_exact(&mut buf).expect("数据应还在（窥视不消费）");
+        assert_eq!(&buf[..4], &(payload.len() as u32).to_le_bytes());
+        assert_eq!(&buf[4..], payload);
+    }
+
+    #[test]
+    fn real_peek_reports_incomplete_for_header_only() {
+        /*
+         * ★★★★★ 真实执行：只写长度头 → 应报「不完整」→ 超时。
+         *
+         * 〔这是本函数存在的理由：若不判，read_frame 会永久阻塞〕
+         */
+        use std::io::Write;
+
+        let (read_end, mut write_end) = make_pipe();
+
+        /* 只写头（声明 100 字节 payload，但只写头） */
+        write_end.write_all(&100u32.to_le_bytes()).expect("写头");
+        write_end.flush().expect("flush");
+
+        let mut backend = unsafe { PipePeekBackend::new(pipe_handle(&read_end)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+
+        let r = wait_for_complete_frame(&mut backend, deadline, MAX_FRAME_LEN).expect("应返回超时");
+        assert!(
+            !r.is_complete(),
+            "★★★★★ 只有头时不该报告完整: {r:?}"
+        );
+    }
+
+    #[test]
+    fn real_peek_on_empty_pipe_reports_zero() {
+        /* ★★ 空管道 → bytes_read = 0 / total = 0。 */
+        let (read_end, _write_end) = make_pipe();
+
+        let mut backend = unsafe { PipePeekBackend::new(pipe_handle(&read_end)) };
+        let mut buf = [0u8; 4];
+        let (read, avail) = backend.peek(&mut buf).expect("窥视应成功");
+
+        assert_eq!(read, 0, "★★ 空管道读到 0 字节");
+        assert_eq!(avail, 0, "★★ 空管道可用 0 字节");
+    }
+
 }
