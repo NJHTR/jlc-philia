@@ -70,6 +70,7 @@ const MAPPING = {
   '.bt-backup-g3': 'sandbox/src/deny_read_state.rs',
   '.bt-backup-g3b': 'sandbox/src/no_reparse.rs',
   '.bt-backup-g6': 'sandbox/src/uninstall.rs',
+  '.bt-backup-g15': 'sandbox/src/user_query.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 

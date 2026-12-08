@@ -28,6 +28,7 @@ pub mod hide_users_win;
 pub mod logon;
 pub mod retained_logons;
 pub mod uninstall;
+pub mod user_query;
 pub mod setup_helper;
 pub mod setup_helper_win;
 pub mod setup_error;
