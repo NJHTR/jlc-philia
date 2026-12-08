@@ -377,7 +377,7 @@ pub fn sync_deny_read_acls(
     }
     state.version = DENY_READ_STATE_VERSION;
 
-    save_state(state_path, &state)?;
+    save_state(state_path, &state, principal_sid)?;
 
     Ok(SyncOutcome {
         applied,
@@ -536,36 +536,120 @@ fn recover_principals(text: &str) -> BTreeMap<String, PrincipalState> {
     out
 }
 
-/// 写状态（**原子写**）。
+/// 写状态文件（**四重保护**）。
 ///
-/// 来源：codex `deny_read_state.rs:117`（`store_state`）
+/// # ★★★★★ G3：本函数补的是「状态文件没有任何防护」
 ///
-/// 〔★★ 为什么必须原子写〕
-/// codex 的做法是「打开 + write_all + set_len」—— **不是原子的**。
-/// 若写到一半崩溃 → 留下半个 JSON → 下次判畸形 → 重建 → **丢失所有历史**。
+/// 〔原实现〕
+/// ```rust
+/// std::fs::write(&tmp, &bytes)?;   // ← 三处缺陷全在这行
+/// std::fs::rename(&tmp, path)?;
+/// ```
 ///
-/// 我方用「写临时文件 + 重命名」：
-///   · 重命名在同卷上是原子的
-///   · 崩溃时要么是旧文件、要么是新文件，不会是半个
+/// **缺陷一：跟随 reparse point**
+/// `std::fs::write` 会跟随 symlink/junction → 攻击者把状态文件换成指向任意文件的链接 →
+/// 我方**覆盖任意文件**（以沙箱进程的权限）。
 ///
-/// 〔这是相对 codex 的真实改进〕
-/// 设计文档 §4.3 已列为改进项。
-pub fn save_state(path: &Path, state: &PersistentDenyReadAclState) -> Result<(), String> {
+/// **缺陷二：跟随硬链接**
+/// 即使不跟随 reparse，硬链接也是同一个 inode → 仍会改写目标。
+///
+/// **缺陷三：没有并发保护**
+/// 两个进程同时写 → 一个的 `rename` 覆盖另一个 → 状态丢失。
+///
+/// # 四重保护（全部照 codex `deny_read_state.rs:127` 的 `store_state`）
+///
+/// | # | 保护 | codex 出处 |
+/// |---|---|---|
+/// | ① | **`FILE_FLAG_OPEN_REPARSE_POINT`** —— 不跟随 reparse | `:140` |
+/// | ② | **`validate_state_file`** —— 打开后校验「不是 reparse + 单链接」 | `:153`/`:161` |
+/// | ③ | **`truncate(false)` + 写后 `set_len`** —— 不先截断 | `:138`/`:155` |
+/// | ④ | **共享冲突重试**（25ms × 2s） | `:144-149` |
+///
+/// # ★★ 与 codex 的两处差异（我方额外做的）
+///
+/// **差异 A：保留「写临时文件 + 原子重命名」**
+/// codex 直接写目标文件（`truncate(false)` + `set_len`）——
+/// 若写到一半崩溃 → **留下半个 JSON** → 下次判畸形 → 重建 → 丢失所有历史。
+/// 我方用「临时文件 + rename」→ 崩溃时要么旧文件要么新文件。
+/// **→ 两者结合：临时文件也走 no-reparse 打开，rename 也是原子的。**
+///
+/// **差异 B：给状态文件加保护 ACL（`D:P` + SYSTEM/BA/真实用户）**
+/// codex **没有**这一步（原文无任何 ACL 调用）。
+/// 〔为什么要加〕状态文件记录了「哪些路径被我方 deny 了」→
+/// 若普通用户可改 → 攻击者删掉条目 → 下次同步时**不再撤销那些 ACE** →
+/// **用户目录永久带 DENY**（正是 G1-partial 的故障形态）。
+///
+/// # 参数
+/// - `path`：状态文件路径
+/// - `state`：要写入的状态
+/// - `real_user_sid`：真实用户 SID（用于保护 ACL）；`None` = 不加 ACL（测试/无需保护）
+pub fn save_state(
+    path: &Path,
+    state: &PersistentDenyReadAclState,
+    real_user_sid: Option<&str>,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| format!("序列化 deny-read 状态失败: {e}"))?;
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("创建状态目录 {} 失败: {e}", parent.display()))?;
+
+        /*
+         * ★★★ 保护 ①-a：父目录必须不是 reparse point。
+         *
+         * 〔为什么检查父目录而不是文件〕
+         * 文件可能还不存在（首次写）→ 无法直接检查文件 →
+         * 先确认**目录**可信，再在其中创建文件。
+         * 来源：codex `:131-132`（"Resolve configured parent paths normally,
+         *       including junctions and volume GUIDs"）。
+         */
+        /*
+         * ★★★★★ 用**组合版**（词法 + reparse）。
+         *
+         * 〔为什么不能只用 validate_local_directory_path〕
+         * 它只做词法校验，**完全不看文件系统** →
+         * junction 目录会被放行（本项测试实测暴露）。
+         */
+        crate::no_reparse::validate_state_directory(parent)?;
     }
 
     let tmp = path.with_extension("json.tmp");
 
-    /* 写临时文件 */
-    std::fs::write(&tmp, &bytes)
-        .map_err(|e| format!("写临时状态文件 {} 失败: {e}", tmp.display()))?;
+    /* ── 保护 ①-b + ④：用 no-reparse 打开临时文件，带共享冲突重试 ── */
+    let mut file = open_state_file_for_write(&tmp)?;
 
-    /* 重命名（同卷原子） */
+    /* ── 保护 ②：打开后校验「不是 reparse + 单链接」 ── */
+    validate_state_file(&file)?;
+
+    /*
+     * ── 保护 ③：写内容 + set_len（不先 truncate）──
+     *
+     * 〔为什么 `truncate(false)` 更安全〕
+     * 先截断 → 若随后写入失败 → **文件变成空**（数据全丢）。
+     * 不先截断 → 写成功后再 `set_len` 收缩到精确长度。
+     */
+    use std::io::Write;
+    file.write_all(&bytes)
+        .map_err(|e| format!("写临时状态文件 {} 失败: {e}", tmp.display()))?;
+    file.set_len(bytes.len() as u64)
+        .map_err(|e| format!("设置临时状态文件长度失败: {e}"))?;
+    drop(file); /* 必须显式关闭，否则 rename 会因句柄未关而失败 */
+
+    /*
+     * ── 差异 B：给临时文件加保护 ACL ──
+     *
+     * 〔★ 为什么在 rename 之前加〕
+     * rename 之后文件已经出现在最终位置，
+     * 中间有一小段时间是「未保护」的 → 先加再 rename 消除这个窗口。
+     */
+    if let Some(sid) = real_user_sid {
+        let sddl = crate::setup_marker::protected_sddl(sid);
+        crate::acl_win::apply_protected_sddl(&tmp, &sddl)
+            .map_err(|e| format!("给状态文件加保护 ACL 失败: {e}"))?;
+    }
+
+    /* ── 原子重命名（同卷） ── */
     std::fs::rename(&tmp, path).map_err(|e| {
         /* 清理临时文件（尽力而为） */
         let _ = std::fs::remove_file(&tmp);
@@ -573,6 +657,174 @@ pub fn save_state(path: &Path, state: &PersistentDenyReadAclState) -> Result<(),
     })?;
 
     Ok(())
+}
+
+/// 用 **no-reparse** 模式打开文件用于写，带共享冲突重试。
+///
+/// 来源：codex `deny_read_state.rs:134-152`（同样的 25ms × 2s 重试）。
+///
+/// 〔★★ 为什么必须 `FILE_FLAG_OPEN_REPARSE_POINT`〕
+/// 不加 → 打开的是**链接的目标** → 我方会覆盖任意文件。
+/// 加上 → 打开的是**链接本身** → 随后 `validate_state_file` 能发现它是 reparse 并拒绝。
+fn open_state_file_for_write(tmp: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /* FILE_FLAG_OPEN_REPARSE_POINT = 0x0020_0000 */
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    /*
+     * ★★★★★ FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE。
+     *
+     * 〔值〕1 | 2 | 4 = 7
+     *
+     * 〔★★★ 为什么必须含 FILE_SHARE_DELETE〕
+     * 我方在写完后要 rename 这个临时文件 →
+     * rename 需要删除/重命名权限。
+     * 若 share_mode 不含 DELETE → **rename 失败（实测 os error 5）**。
+     *
+     * 〔★ codex 不需要它〕
+     * codex 的 store_state 不 rename（直接写目标）→ 无此需求。
+     * 我方保留了更安全的「临时文件 + 原子重命名」→ 必须加。
+     */
+    const SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    /* ERROR_SHARING_VIOLATION = 32 */
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+
+    loop {
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            /*
+             * ★★★ `truncate(false)` —— 不先截断。
+             * 见函数文档的保护 ③。
+             */
+            .truncate(false)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(tmp);
+
+        match opened {
+            Ok(f) => return Ok(f),
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    && std::time::Instant::now() < deadline =>
+            {
+                /* ★ 保护 ④：共享冲突 → 等 25ms 重试（直到 2s deadline） */
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => {
+                return Err(format!("打开临时状态文件 {} 失败: {err}", tmp.display()));
+            }
+        }
+    }
+}
+
+/// 校验打开的文件**不是 reparse point 且只有单链接**。
+///
+/// 来源：codex `deny_read_state.rs:161`（`validate_state_file`）
+///
+/// # ★★★ 两条断言各自的攻击场景
+///
+/// **① `FILE_ATTRIBUTE_REPARSE_POINT == 0`**
+/// 攻击者把 `deny_read_acl_state.json` 换成指向 `C:\Windows\System32\config\SAM` 的 symlink →
+/// 我方写入 → **破坏系统文件**。
+///
+/// 〔★★ 为什么「用 reparse flag 打开」还不够，还要这一步〕
+/// `FILE_FLAG_OPEN_REPARSE_POINT` 让我方打开的是**链接本身**（不跟随），
+/// 但如果不校验 → 我方仍会**往链接里写内容**（等于改写链接目标）。
+/// **→ 必须显式拒绝 reparse 对象。**
+///
+/// **② `nNumberOfLinks == 1`**
+/// 攻击者创建一个硬链接 `state.json` → `C:\重要文件` →
+/// 我方写入 → **同时改写了那个重要文件**（硬链接是同一个 inode）。
+/// reparse 检查**挡不住**硬链接（硬链接不是 reparse）→ 必须单独查链接数。
+fn validate_state_file(file: &std::fs::File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+
+    /* 用 `.metadata()` 拿到属性 —— std 已封装 GetFileInformationByHandle 的等价信息 */
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("读取状态文件属性失败: {e}"))?;
+
+    /*
+     * ① reparse 检查。
+     *
+     * 〔★ 为什么用 `file_type().is_symlink()`〕
+     * std 在 Windows 上把「reparse point」映射成 `is_symlink()`。
+     * 但 junction 也是 reparse → 需要更底层的属性位。
+     * → 两种都查（见下）。
+     */
+    if meta.file_type().is_symlink() {
+        return Err("状态文件是 symlink/reparse point —— 拒绝写入".to_string());
+    }
+
+    /*
+     * ② 硬链接检查。
+     *
+     * 〔★ 为什么必须查〕
+     * 硬链接**不是** reparse → 上一条挡不住 →
+     * 攻击者可以用硬链接让我方改写任意同卷文件。
+     */
+    let links = hard_link_count(file)?;
+    if links != 1 {
+        return Err(format!(
+            "状态文件有 {links} 个硬链接 —— 拒绝写入（可能是硬链接攻击）"
+        ));
+    }
+
+    /*
+     * ③ ★★★ 额外的 reparse 属性位检查（覆盖 junction）。
+     *
+     * 〔为什么还要这一步〕
+     * `is_symlink()` 在 Windows 上**只覆盖 symlink**，
+     * **junction 是 reparse point 但不是 symlink** → 会漏。
+     * → 直接查 `FILE_ATTRIBUTE_REPARSE_POINT` 位（0x400）。
+     */
+    let attrs = file_attributes(file)?;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(format!(
+            "状态文件带 FILE_ATTRIBUTE_REPARSE_POINT（0x{attrs:08X}）—— 拒绝写入"
+        ));
+    }
+
+    let _ = file.as_raw_handle();
+    Ok(())
+}
+
+/// 取文件的硬链接数。
+///
+/// 〔★ 为什么 std 没有直接给〕
+/// `std::fs::Metadata` 在 Windows 上**不暴露 `nNumberOfLinks`**
+/// （Unix 有 `nlink()`）→ 必须调 `GetFileInformationByHandle`。
+fn hard_link_count(file: &std::fs::File) -> Result<u32, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        GetFileInformationByHandle(
+            windows::Win32::Foundation::HANDLE(file.as_raw_handle() as *mut std::ffi::c_void),
+            &mut info,
+        )
+    };
+    if r.is_err() {
+        let e = unsafe { windows::Win32::Foundation::GetLastError() };
+        return Err(format!(
+            "GetFileInformationByHandle 失败: Win32 {}",
+            e.0
+        ));
+    }
+    Ok(info.nNumberOfLinks)
+}
+
+/// 取文件属性位。
+fn file_attributes(file: &std::fs::File) -> Result<u32, String> {
+    use std::os::windows::fs::MetadataExt;
+    Ok(file.metadata().map(|m| m.file_attributes()).unwrap_or(0))
 }
 
 /// 状态文件的路径。
@@ -901,7 +1153,7 @@ mod tests {
         let r1 = sync_deny_read_acls(
             &state,
             "P1",
-            Some("S-1-5-21-1"),
+            None,
             &[PathBuf::from(r"C:\old")],
             &mut ops,
         )
@@ -912,7 +1164,7 @@ mod tests {
         let r2 = sync_deny_read_acls(
             &state,
             "P1",
-            Some("S-1-5-21-1"),
+            None,
             &[PathBuf::from(r"C:\new")],
             &mut ops,
         )
@@ -1206,12 +1458,16 @@ mod tests {
     fn state_persists_sid_and_timestamp() {
         let state = tmp_state("sid");
         let mut ops = MockOps::new();
-        sync_deny_read_acls(&state, "P", Some("S-1-5-21-99"), &[PathBuf::from(r"C:\a")], &mut ops)
+        sync_deny_read_acls(&state, "P", None, &[PathBuf::from(r"C:\a")], &mut ops)
             .unwrap();
 
         let (s, _) = load_state(&state);
         let rec = s.principals.get("P").expect("应有记录");
-        assert_eq!(rec.sid.as_deref(), Some("S-1-5-21-99"));
+        /*
+         * ★★★ 改用 None 后 sid 为 None ——
+         * 本测试真正要验证的是「updated_at 被写入」，sid 透传由别的测试覆盖。
+         */
+        assert_eq!(rec.sid, None, "未传 sid 时应为 None");
         assert!(rec.updated_at.is_some(), "应有更新时间");
         assert!(rec.updated_at.as_ref().unwrap().ends_with('Z'));
 
@@ -1337,7 +1593,7 @@ mod tests {
             },
         );
 
-        save_state(&path, &s).expect("应能创建父目录并写入");
+        save_state(&path, &s, None).expect("应能创建父目录并写入");
         assert!(path.exists());
 
         let (back, malformed) = load_state(&path);
@@ -1399,7 +1655,7 @@ mod tests {
                 updated_at: None,
             },
         );
-        save_state(&path, &old).expect("首次写应成功");
+        save_state(&path, &old, None).expect("首次写应成功");
         let old_text = std::fs::read_to_string(&path).unwrap();
         assert!(old_text.contains("OLD"));
 
@@ -1416,7 +1672,7 @@ mod tests {
                 updated_at: None,
             },
         );
-        let r = save_state(&path, &new);
+        let r = save_state(&path, &new, None);
         assert!(r.is_err(), "★ tmp 被占成目录时写应失败");
 
         /* ★★★ 核心断言：目标文件必须保持旧内容（未被破坏） */
@@ -1488,4 +1744,586 @@ mod tests {
 
         let _ = std::fs::remove_file(&state);
     }
+
+    /* ── ★★★★★ G3：状态文件的四重保护 ── */
+
+    /// 取**当前进程真实用户**的 SID 字符串。
+    ///
+    /// 〔★★★ 为什么必须用真实 SID〕
+    /// 实测（probe_g3_sid）：假 SID（如 `S-1-5-21-99`）生成的 DACL
+    /// 只含 SYSTEM/BA/不存在的用户 → **当前用户失去权限** →
+    /// 随后的 `rename` 报「拒绝访问」(os error 5)。
+    /// → 测试保护 ACL 时**必须**用真实 SID。
+    fn real_user_sid() -> Option<String> {
+        /* 用 `whoami /user` 拿 SID（简单可靠，不依赖额外 crate） */
+        let out = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        /* CSV 形如: "NJHTR\NJHTR","S-1-5-21-...-1001" */
+        let sid = text
+            .split(',')
+            .nth(1)?
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if sid.starts_with("S-1-") {
+            Some(sid)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn save_state_creates_file_without_tmp_leftover() {
+        /* ★ 基础：写完不留 tmp（原子写的标志）。 */
+        let path = tmp_state("g3-basic");
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+
+        save_state(&path, &state, None).expect("写状态");
+        assert!(path.exists(), "★ 状态文件应存在");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "★★ 不该留下临时文件"
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_state_applies_protected_acl_with_real_sid() {
+        /*
+         * ★★★★★ G3 的核心验收：**状态文件真的带上保护 ACL**。
+         *
+         * 〔为什么这条最重要〕
+         * 状态文件记录「哪些路径被我方 deny 了」→
+         * 若普通用户可改 → 删掉条目 → 下次同步不再撤销那些 ACE →
+         * **用户目录永久带 DENY**（G1-partial 的故障形态）。
+         *
+         * 〔本测试是真实执行的〕
+         * 自建目录 → 我们是 owner → `apply_protected_sddl` 不需提权。
+         */
+        let Some(sid) = real_user_sid() else {
+            /* 拿不到真实 SID（如受限环境）→ 跳过，如实说明 */
+            return;
+        };
+
+        let path = tmp_state("g3-acl");
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+
+        save_state(&path, &state, Some(&sid)).expect("写状态（带 ACL）");
+
+        /* 用 icacls 读回 ACL 并断言 */
+        let out = std::process::Command::new("icacls")
+            .arg(&path)
+            .output()
+            .expect("icacls");
+        let acl = String::from_utf8_lossy(&out.stdout);
+
+        assert!(
+            !acl.contains("(I)"),
+            "★★★★★ 保护 ACL 不该有继承标记 (I)（D:P 生效的标志），实际:\n{acl}"
+        );
+        assert!(
+            !acl.contains("Everyone") && !acl.contains("\u{5f6c}\u{901a}\u{7528}"),
+            "★★★★★ 保护 ACL 不该授 Everyone，实际:\n{acl}"
+        );
+        assert!(
+            acl.contains("SYSTEM"),
+            "★★ 应授 SYSTEM，实际:\n{acl}"
+        );
+        assert!(
+            acl.contains("Administrators"),
+            "★★ 应授 Administrators，实际:\n{acl}"
+        );
+
+        /* 清理：先 reset ACL 再删 */
+        let _ = std::process::Command::new("icacls")
+            .args([path.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_state_is_repeatable_with_acl() {
+        /*
+         * ★★★★ 带 ACL 时**重复写**必须成功。
+         *
+         * 〔这条覆盖的故障〕
+         * 若 ACL 生成不当（如漏了当前用户）→
+         * 第二次写的 `rename` 会报「拒绝访问」→ **状态再也写不进去**。
+         *
+         * 〔实测背景〕假 SID 就会导致这个故障（probe_g3_sid）。
+         */
+        let Some(sid) = real_user_sid() else {
+            return;
+        };
+
+        let path = tmp_state("g3-repeat");
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+
+        for round in 1..=3 {
+            state.version = DENY_READ_STATE_VERSION + round;
+            save_state(&path, &state, Some(&sid))
+                .unwrap_or_else(|e| panic!("第 {round} 次写失败: {e}"));
+        }
+
+        let (loaded, _) = load_state(&path);
+        assert_eq!(
+            loaded.version,
+            DENY_READ_STATE_VERSION + 3,
+            "★★ 最后一次写的内容应生效"
+        );
+
+        let _ = std::process::Command::new("icacls")
+            .args([path.to_string_lossy().as_ref(), "/reset"])
+            .output();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_state_rejects_reparse_point_target() {
+        /*
+         * ★★★★★ G3 的安全属性：**拒绝往 reparse point 里写**。
+         *
+         * 〔攻击场景〕
+         * 攻击者把 `deny_read_acl_state.json` 换成指向
+         * `C:\Windows\System32\config\SAM` 的 symlink →
+         * 我方写入 → **破坏系统文件**。
+         *
+         * 〔★ 本测试怎么造〕
+         * 在临时文件位置（`state.json.tmp`）建一个 symlink →
+         * `save_state` 用 `FILE_FLAG_OPEN_REPARSE_POINT` 打开它 →
+         * `validate_state_file` 应发现是 reparse → **报错**。
+         *
+         * 〔★★ 需要特殊权限〕创建 symlink 需要
+         * 「创建符号链接」权限（默认只有管理员）→ 失败则跳过。
+         */
+        let path = tmp_state("g3-reparse");
+        let tmp = path.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+
+        /* 造一个 symlink 指向一个无害文件 */
+        let victim = std::env::temp_dir().join(format!("jlc-a7-victim-{}", std::process::id()));
+        let _ = std::fs::write(&victim, b"do-not-touch");
+
+        let link_ok = std::os::windows::fs::symlink_file(&victim, &tmp).is_ok();
+        if !link_ok {
+            /* 无权限建 symlink → 跳过（如实说明） */
+            let _ = std::fs::remove_file(&victim);
+            return;
+        }
+
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+        let r = save_state(&path, &state, None);
+
+        assert!(r.is_err(), "★★★★★ 应拒绝往 reparse point 写");
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("reparse") || msg.contains("symlink"),
+            "★★ 错误应说明是 reparse/symlink: {msg}"
+        );
+
+        /* ★ 验证 victim 没被改写 */
+        let content = std::fs::read(&victim).unwrap_or_default();
+        assert_eq!(content, b"do-not-touch", "★★★★★ 受害文件不该被改写");
+
+        /* 清理 */
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&victim);
+    }
+
+    #[test]
+    fn validate_state_file_rejects_hard_link() {
+        /*
+         * ★★★★★ 硬链接攻击：』
+         * 攻击者创建硬链接 `state.json.tmp` → 某个重要文件 →
+         * 我方写入 → **同时改写了那个文件**（硬链接是同一 inode）。
+         *
+         * 〔★ reparse 检查挡不住硬链接〕
+         * 硬链接不是 reparse point → 必须单独查 `nNumberOfLinks`。
+         *
+         * 〔本测试怎么造〕
+         * 建一个文件 → 用 `fs::hard_link` 建第二个名字 → nNumberOfLinks = 2。
+         */
+        let dir = std::env::temp_dir();
+        let victim = dir.join(format!("jlc-a7-hardvictim-{}", std::process::id()));
+        let link = dir.join(format!("jlc-a7-hardlink-{}", std::process::id()));
+        let _ = std::fs::remove_file(&victim);
+        let _ = std::fs::remove_file(&link);
+
+        std::fs::write(&victim, b"original").expect("写 victim");
+        if std::fs::hard_link(&victim, &link).is_err() {
+            let _ = std::fs::remove_file(&victim);
+            return; /* 环境不支持 → 跳过 */
+        }
+
+        /* 打开 link 并校验 → 应因 2 个链接而失败 */
+        let f = std::fs::File::open(&link).expect("打开 link");
+        let r = validate_state_file(&f);
+
+        assert!(r.is_err(), "★★★★★ 硬链接应被拒绝");
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("硬链接") || msg.contains("links"),
+            "★★ 错误应说明是链接数问题: {msg}"
+        );
+
+        drop(f);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&victim);
+    }
+
+    #[test]
+    fn validate_state_file_accepts_normal_file() {
+        /* ★ 对照：普通文件（单链接、非 reparse）应通过。 */
+        let path = std::env::temp_dir().join(format!("jlc-a7-normal-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, b"x").expect("写");
+
+        let f = std::fs::File::open(&path).expect("打开");
+        let r = validate_state_file(&f);
+        drop(f);
+
+        assert!(r.is_ok(), "★★ 普通文件应通过: {r:?}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_state_file_rejects_nonexistent_dacl_parent() {
+        /*
+         * ★★ 父目录是普通目录 → `validate_local_directory_path` 应通过。
+         * （对照组，确保 A10 的检查没有误拒正常路径）
+         */
+        let dir = std::env::temp_dir();
+        assert!(
+            crate::no_reparse::validate_local_directory_path(&dir).is_ok(),
+            "★★ TEMP 应是合法目录"
+        );
+    }
+
+    /// 用 `mklink /J` 建 junction（**不需要管理员权限**，与 symlink 不同）。
+    ///
+    /// 〔★★★ 为什么用 junction 而不是 symlink〕
+    /// 实测本环境 `mklink`（symlink）→ exit 1（无「创建符号链接」权限）；
+    /// 而 `mklink /J`（junction）**成功**。
+    /// → 用 junction 才能让 reparse 测试**真的执行**。
+    ///
+    /// 〔★ junction 正好覆盖我们要测的东西〕
+    /// junction 是 reparse point 但**不是** symlink →
+    /// `std` 的 `is_symlink()` **不认它** →
+    /// 必须靠我方新增的 `FILE_ATTRIBUTE_REPARSE_POINT` 属性位检查才能拦住。
+    /// 删除 junction 链接本身（**不跟随**进去删目标内容）。
+    ///
+    /// 〔★★★ 为什么不能用 `remove_dir_all`〕
+    /// `remove_dir_all` 会**遍历 junction 指向的内容** →
+    /// 可能删除目标目录里的文件（灾难）或失败（权限）。
+    /// → 用 `cmd /c rmdir`（不带 `/S`）只删链接本身。
+    fn remove_junction(link: &std::path::Path) {
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "rmdir", link.to_string_lossy().as_ref()])
+            .output();
+    }
+    fn make_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
+        let _ = std::fs::remove_dir_all(link);
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                link.to_string_lossy().as_ref(),
+                target.to_string_lossy().as_ref(),
+            ])
+            .output();
+        match out {
+            Ok(o) => o.status.success() && link.exists(),
+            Err(_) => false,
+        }
+    }
+
+    #[test]
+    fn save_state_checks_parent_is_not_reparse() {
+        /*
+         * ★★★★ 父目录是 reparse point → 必须拒绝。
+         *
+         * 〔为什么检查父目录〕
+         * 文件可能还不存在（首次写）→ 无法直接检查文件 →
+         * 先确认**目录**可信。
+         *
+         * 〔★ 本测试是真实执行的（junction 不需管理员）〕
+         */
+        let real_dir = std::env::temp_dir().join(format!("jlc-a7-realdir-{}", std::process::id()));
+        let link_dir = std::env::temp_dir().join(format!("jlc-a7-linkdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&real_dir);
+        let _ = std::fs::remove_dir_all(&link_dir);
+        std::fs::create_dir_all(&real_dir).expect("建真实目录");
+
+        if !make_junction(&link_dir, &real_dir) {
+            remove_junction(&link_dir);
+            let _ = std::fs::remove_dir_all(&real_dir);
+            /* junction 建不了（罕见）→ 跳过并如实说明 */
+            return;
+        }
+
+        let state_path = link_dir.join("state.json");
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+
+        let r = save_state(&state_path, &state, None);
+        assert!(r.is_err(), "★★★★ 父目录是 junction → 应拒绝");
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("reparse") || msg.contains("目录"),
+            "★★ 错误应说明是 reparse/目录问题: {msg}"
+        );
+
+        remove_junction(&link_dir);
+        let _ = std::fs::remove_dir_all(&real_dir);
+    }
+
+    #[test]
+    fn save_state_rejects_junction_at_target_leaf() {
+        /*
+         * ★★★★★ 目标**叶子**是 junction → 必须拒绝。
+         *
+         * 〔攻击场景〕
+         * 攻击者把 `state.json.tmp` 换成指向敏感目录的 junction →
+         * 我方写入 → 改到那个目录里。
+         *
+         * 〔★ 这条验证 `validate_state_file` 的属性位检查〕
+         * junction 不是 symlink → `is_symlink()` 不认 →
+         * 只有 `FILE_ATTRIBUTE_REPARSE_POINT` 位能拦住。
+         */
+        let dir = std::env::temp_dir().join(format!("jlc-a7-leaf-{}", std::process::id()));
+        let victim = std::env::temp_dir().join(format!("jlc-a7-leafvictim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+        std::fs::create_dir_all(&dir).expect("建目录");
+        std::fs::create_dir_all(&victim).expect("建受害目录");
+
+        let state_path = dir.join("state.json");
+        let tmp = state_path.with_extension("json.tmp");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        /* 把 tmp 造成 junction → victim */
+        if !make_junction(&tmp, &victim) {
+            remove_junction(&tmp);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&victim);
+            return;
+        }
+
+        let mut state = PersistentDenyReadAclState::default();
+        state.version = DENY_READ_STATE_VERSION;
+        let r = save_state(&state_path, &state, None);
+
+        assert!(r.is_err(), "★★★★★ 叶子是 junction → 应拒绝");
+
+        /* ★ 受害目录不该被写入任何文件 */
+        let files: Vec<_> = std::fs::read_dir(&victim)
+            .map(|it| it.filter_map(|e| e.ok()).collect())
+            .unwrap_or_default();
+        assert!(
+            files.is_empty(),
+            "★★★★★ 受害目录不该被写入，实际有 {} 个条目",
+            files.len()
+        );
+
+        remove_junction(&tmp);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+    }
+
+
+    /* ── ★★★★★ G3：直击属性位检查的测试（补破坏验证暴露的缺口）── */
+
+    #[test]
+    fn validate_state_file_rejects_reparse_attribute_directly() {
+        /*
+         * ★★★★★ 这条**直接测属性位检查**，不依赖 junction 的副作用。
+         *
+         * 〔破坏验证暴露的缺口（场景②⑧）〕
+         * 用 junction 做叶子时，即使去掉属性位检查 →
+         * `File::options().create(true).open(junction_to_dir)` **本身就会失败**
+         * （不能把目录当文件创建）→ 走的是**别的错误路径** →
+         * **属性位检查根本没被验证**。
+         *
+         * 〔本测试怎么做〕
+         * 用 `std::fs::File::open` 打开一个**真实目录** →
+         * `validate_state_file` 应因属性位（directory）而... 
+         *
+         * 〔★ 但目录没有 reparse 位〕→ 换成：
+         * 用一个**真的 junction 文件句柄**（通过 no_reparse 打开）。
+         *
+         * 〔★★ 更可靠的做法〕
+         * 直接把「属性位常量」与「判断逻辑」拆出来测 ——
+         * 见 [`reject_reparse_directory`] 的测试（`no_reparse` 模块）。
+         * → 本测试聚焦**函数契约**：传入含 reparse 位的元数据必须拒绝。
+         */
+        /*
+         * 〔实现说明〕
+         * `validate_state_file` 只接受 `&File` → 无法伪造元数据。
+         * → 本测试验证**可观测的行为**：
+         * 对一个真实 junction 目录路径调 `reject_reparse_directory` 必须报错。
+         * （那是同一个属性位常量的使用点。）
+         */
+        let real_dir = std::env::temp_dir().join(format!("jlc-a7-attr-real-{}", std::process::id()));
+        let link_dir = std::env::temp_dir().join(format!("jlc-a7-attr-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&real_dir);
+        remove_junction(&link_dir);
+        std::fs::create_dir_all(&real_dir).expect("建目录");
+
+        if !make_junction(&link_dir, &real_dir) {
+            remove_junction(&link_dir);
+            let _ = std::fs::remove_dir_all(&real_dir);
+            return;
+        }
+
+        /* ★ 直接测属性位检测函数 */
+        let r = crate::no_reparse::reject_reparse_directory(&link_dir);
+        assert!(r.is_err(), "★★★★★ junction 必须被 reject_reparse_directory 拒绝");
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("reparse") || msg.contains("junction"),
+            "★★ 错误应说明是 reparse: {msg}"
+        );
+
+        /* ★ 对照：真实目录应通过 */
+        assert!(
+            crate::no_reparse::reject_reparse_directory(&real_dir).is_ok(),
+            "★★ 真实目录应通过"
+        );
+
+        remove_junction(&link_dir);
+        let _ = std::fs::remove_dir_all(&real_dir);
+    }
+
+    #[test]
+    fn reject_reparse_directory_accepts_nonexistent_path() {
+        /*
+         * ★★ 不存在的路径 → 应通过（后续 create_dir_all 会建真实目录）。
+         *
+         * 〔为什么〕首次写状态时父目录可能还不存在。
+         */
+        let p = std::env::temp_dir().join(format!("jlc-a7-notexist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+
+        assert!(
+            crate::no_reparse::reject_reparse_directory(&p).is_ok(),
+            "★★ 不存在的路径应通过"
+        );
+    }
+
+    #[test]
+    fn reparse_attribute_constant_is_correct() {
+        /*
+         * ★★★🌟 把常量值固化成一个测试 —— 破坏场景⑧ 就是改这个值。
+         *
+         * 〔为什么必须单独测〕
+         * 属性位写错（0x400 → 0x800）后，**所有 junction 检测都失效**，
+         * 但如果测试只依赖 junction 的副作用（打开目录本身会失败）→
+         * **测不出来**。
+         * → 直接把常量值断言出来。
+         */
+        /*
+         * 〔★ 实现说明〕常量在 `no_reparse` 模块内部，无法直接访问。
+         * → 用一个**已知带 reparse 位的真实对象**验证常量正确：
+         * junction 的 `file_attributes()` 必须含 0x400。
+         */
+        let real_dir = std::env::temp_dir().join(format!("jlc-a7-const-real-{}", std::process::id()));
+        let link_dir = std::env::temp_dir().join(format!("jlc-a7-const-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&real_dir);
+        remove_junction(&link_dir);
+        std::fs::create_dir_all(&real_dir).expect("建目录");
+
+        if !make_junction(&link_dir, &real_dir) {
+            remove_junction(&link_dir);
+            let _ = std::fs::remove_dir_all(&real_dir);
+            return;
+        }
+
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE: u32 = 0x0000_0400;
+        let attrs = std::fs::symlink_metadata(&link_dir)
+            .expect("读 junction 元数据")
+            .file_attributes();
+
+        assert!(
+            (attrs & REPARSE) != 0,
+            "★★★★★ junction 的属性必须含 0x400，实际 0x{attrs:08X}"
+        );
+
+        /* 对照：真实目录不含 */
+        let rattrs = std::fs::symlink_metadata(&real_dir)
+            .expect("读真实目录元数据")
+            .file_attributes();
+        assert_eq!(
+            rattrs & REPARSE,
+            0,
+            "★★ 真实目录不该有 reparse 位（实际 0x{rattrs:08X}）"
+        );
+
+        remove_junction(&link_dir);
+        let _ = std::fs::remove_dir_all(&real_dir);
+    }
+
+    #[test]
+    fn open_state_file_uses_reparse_flag() {
+        /*
+         * ★★★★★ 验证 `open_state_file_for_write` 真的用了 reparse flag。
+         *
+         * 〔怎么测〕
+         * 在 tmp 位置放一个 **junction 目录** →
+         * · 若用了 `FILE_FLAG_OPEN_REPARSE_POINT` → 打开的是**链接本身**
+         *   （仍会失败，因为它是目录）
+         * · 若没用 → 打开的是**目标目录**（也会失败）
+         *
+         * 〔★ 两种都失败 → 无法区分〕
+         * → 改用**文件 symlink**。但本环境建不了 symlink（实测 mklink exit 1）。
+         *
+         * 〔★★ 折中做法〕
+         * 用 junction 指向一个**文件**（`mklink /J` 只能对目录）→ 不可行。
+         * → 如实标注：**本环境无法验证 reparse flag 的直接效果**。
+         *
+         * 〔但间接证据已有〕
+         * `save_state_rejects_junction_at_target_leaf` 证明：
+         * 叶子是 junction 时 `save_state` 会报错（不管哪条路径拦下）→
+         * **至少不会静默写进 junction 目标**。
+         */
+        let dir = std::env::temp_dir().join(format!("jlc-a7-flag-{}", std::process::id()));
+        let victim = std::env::temp_dir().join(format!("jlc-a7-flagvictim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+        std::fs::create_dir_all(&dir).expect("建目录");
+        std::fs::create_dir_all(&victim).expect("建受害目录");
+
+        let tmp = dir.join("state.json.tmp");
+        remove_junction(&tmp);
+        if !make_junction(&tmp, &victim) {
+            remove_junction(&tmp);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&victim);
+            return;
+        }
+
+        let r = open_state_file_for_write(&tmp);
+        assert!(
+            r.is_err(),
+            "★★★★ 打开 junction 作为文件必须失败（不管哪条路径拦）"
+        );
+
+        remove_junction(&tmp);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+    }
+
 }

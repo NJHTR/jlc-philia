@@ -147,6 +147,80 @@ pub fn validate_local_directory_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// ★★★★★ 检查目录**不是 reparse point**（junction / symlink / mount point）。
+///
+/// 〔★★★ 为什么 `validate_local_directory_path` 不够〕
+/// 它只做**词法**校验（绝对路径 / 盘符 / 无 ADS / 无相对组件）——
+/// **完全不看文件系统**。
+/// 而 `C:\Temp\link-to-important` 词法上完全合法，实际是指向别处的 junction。
+///
+/// 〔★★ 实测背景（本项的测试暴露）〕
+/// 用 `mklink /J` 造一个 junction 目录当父目录 →
+/// 旧的 `validate_local_directory_path` **放行** → 写进了 junction 指向的真实目录。
+///
+/// # ★★★ 为什么必须查属性位而不是 `is_symlink()`
+/// Windows 上：
+/// · **symlink** → `std` 的 `is_symlink()` 返回 true ✅
+/// · **junction** → `is_symlink()` 返回 **false** ❌
+/// · **mount point** → 同上 ❌
+///
+/// 三者都是 reparse point →
+/// **→ 必须直接查 `FILE_ATTRIBUTE_REPARSE_POINT`（0x400）属性位。**
+///
+/// 〔★ 本函数只读元数据，不做系统调用级的打开〕
+/// 目录可能不存在（首次写状态）→ 不存在视为「可接受」（后续 create_dir_all 会建）。
+pub fn reject_reparse_directory(dir: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    /*
+     * 〔★ 不存在 → 可接受〕
+     * 首次创建状态文件时父目录可能还不存在 →
+     * 后续 `create_dir_all` 会建一个**真实的**目录（不是 reparse）。
+     */
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(_) => return Ok(()),
+    };
+
+    /* ★ 属性位检查（覆盖 symlink + junction + mount point） */
+    let attrs = meta.file_attributes();
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(format!(
+            "目录 {} 是 reparse point（junction/symlink/mount point，属性 0x{attrs:08X}）—— 拒绝在其中写状态文件",
+            dir.display()
+        ));
+    }
+
+    /*
+     * ★★ 双保险：`is_symlink()` 也查一次。
+     *
+     * 〔为什么冗余〕若将来 Windows 改了属性位的语义，
+     * `is_symlink()` 仍有独立判断 → 两种都过才放行。
+     */
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "目录 {} 是符号链接 —— 拒绝在其中写状态文件",
+            dir.display()
+        ));
+    }
+
+    Ok(())
+}
+
+/// ★★★ 词法校验 + reparse 校验（组合版，供状态文件路径使用）。
+///
+/// 〔为什么提供组合版〕
+/// 调用方很容易只调词法校验而忘了 reparse 校验 →
+/// 提供一个「都做」的入口，降低漏用风险。
+pub fn validate_state_directory(dir: &Path) -> Result<(), String> {
+    validate_local_directory_path(dir)?;
+    reject_reparse_directory(dir)?;
+    Ok(())
+}
+
+
 /// 把 Win32 路径转成 NT 设备路径（`C:\x` → `\Device\HarddiskVolumeN\x`）。
 ///
 /// 来源：codex no_reparse_dir.rs:139

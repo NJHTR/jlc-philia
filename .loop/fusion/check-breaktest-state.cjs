@@ -67,6 +67,8 @@ const MAPPING = {
   '.bt-backup-g11b': 'sandbox/src/acl_win.rs',
   '.bt-backup-g13rw': 'sandbox/src/acl_win.rs',
   '.bt-backup-g14': 'sandbox/src/wfp_backend.rs',
+  '.bt-backup-g3': 'sandbox/src/deny_read_state.rs',
+  '.bt-backup-g3b': 'sandbox/src/no_reparse.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
