@@ -833,21 +833,51 @@ impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
         kind: crate::deny_ace::DenyAceKind,
     ) -> Result<(), String> {
         /*
-         * ★★★ 写入 D2（deny-read）仍未实现 —— 但**检测**已实现（见上面）。
+         * ★★★★★ G13-read-write：D2（deny-read）的写入现在已实现。
          *
-         * 〔为什么不同步实现写入〕
-         * codex 的 `add_deny_ace` 对 Read 有一个额外保护：
-         * `ensure_handle_is_not_filesystem_root`（`:916`/`:926`）——
-         * 防止在**文件系统根**上设 deny-read（会让整个盘不可读）。
-         * 那个保护需要 A12 的 root_guard 接线 → **单独一项工作**。
+         * 〔★★★ 关键：Read 必须先过 root 保护〕
+         * codex `acl.rs:916`/`:926`：
+         * ```rust
+         * if matches!(kind, DenyAceKind::Read) {
+         *     ensure_handle_is_not_filesystem_root(&handle, path)?;
+         * }
+         * ```
          *
-         * → 如实标注：**D2 的检测已实现，写入未实现**。
+         * 〔为什么必需〕在**文件系统根**上设 deny-read →
+         * **整个盘不可读** → 系统近乎瘫痪。
+         *
+         * 〔★ 为什么只在 Read 上做这个检查〕
+         * Write 侧在根上设 deny 也是灾难，但 codex 的 D1 从来只作用于
+         * 工作区**父目录**（不会是根）→ 它只在 Read 上加了保护。
+         * **我方跟随 codex —— 但我们另外加了词法早拒（见下）。**
+         *
+         * 〔★★ 我方加固：词法早拒（不依赖句柄）〕
+         * A12 的 `looks_like_filesystem_root` 可以**在打开句柄之前**拒绝 →
+         * 少一次系统调用 + 早失败。
          */
+
+        /* ★★ ① 词法早拒（A12 的 looks_like_filesystem_root）—— 两种情况都做 */
+        if crate::root_guard::looks_like_filesystem_root(path) {
+            return Err(format!(
+                "★★★ 拒绝在文件系统根上设 Deny ACE: {} —— 这会让整个盘不可访问",
+                path.display()
+            ));
+        }
+
+        /* ★★★ ② Read 的句柄级保护（照 codex :916/:926） */
         if kind == crate::deny_ace::DenyAceKind::Read {
-            return Err(
-                "★★ DenyAceKind::Read 的**写入**未实现（检测已实现；写入需先接 root_guard 保护）"
-                    .to_string(),
-            );
+            /*
+             * 〔为什么既做词法又做句柄检查〕
+             * · 词法检查：快，但**可能被 junction/symlink 绕过**
+             *   （`C:\Temp\link-to-root` 词法上不是根，实际指向根）
+             * · 句柄检查：调 `GetFinalPathNameByHandleW` 拿**真实路径** →
+             *   能识破 junction/symlink
+             * **→ 两者互补，都要做。**
+             */
+            let file = std::fs::File::open(path).map_err(|e| {
+                format!("打开 {} 失败: {e}", path.display())
+            })?;
+            crate::root_guard::ensure_file_is_not_root(&file, path)?;
         }
 
         write_ace_with(
@@ -855,7 +885,16 @@ impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
             sid,
             kind.mask(),
             windows::Win32::Security::Authorization::DENY_ACCESS,
-            |dacl, sid_ptr| unsafe { dacl_has_write_deny_for_sid(dacl, sid_ptr) },
+            |dacl, sid_ptr| unsafe {
+                match kind {
+                    crate::deny_ace::DenyAceKind::Write => {
+                        dacl_has_write_deny_for_sid(dacl, sid_ptr)
+                    }
+                    crate::deny_ace::DenyAceKind::Read => {
+                        dacl_has_read_deny_for_sid(dacl, sid_ptr)
+                    }
+                }
+            },
         )
     }
 
@@ -2392,12 +2431,66 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
     }
 
     #[test]
-    fn win_deny_backend_read_write_rejection_is_accurate() {
+    fn write_deny_read_refuses_filesystem_root_lexically() {
         /*
-         * ★★★ **写入** D2 仍未实现（需先接 root_guard 保护）——
-         * 必须明确报错，且错误信息要说清「检测已实现、写入未实现」。
+         * ★★★★★ G13-read-write 的核心安全属性：
+         * **拒绝在文件系统根上设 deny-read**（会让整个盘不可读）。
+         *
+         * 〔★ 这是真实可执行的〕词法检查在**打开句柄之前**就拒绝 →
+         * 不需要提权、不需要真实 DACL 写入。
          */
-        let dir = isolated_dir("deny-read-write");
+        let mut be = WinDenyBackend::new();
+
+        for root in ["C:\\", "D:\\", "\\\\?\\C:\\"] {
+            let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
+                &mut be,
+                std::path::Path::new(root),
+                "S-1-1-0",
+                crate::deny_ace::DenyAceKind::Read,
+            );
+
+            assert!(r.is_err(), "★★★★★ 拒绝在根 {root} 上设 deny-read");
+            let msg = r.unwrap_err();
+            assert!(
+                msg.contains("文件系统根"),
+                "★★ 错误应说明是根: {msg}"
+            );
+            assert!(
+                msg.contains("整个盘"),
+                "★★★ 错误应说明后果: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_deny_read_refuses_filesystem_root_for_write_kind_too() {
+        /*
+         * ★★ 词法早拒对 **Write** 也生效（我方加固）。
+         *
+         * 〔为什么〕在根上设 deny-write 同样灾难 ——
+         * 虽然 codex 的 D1 不会作用于根，但防御性检查是免费的。
+         */
+        let mut be = WinDenyBackend::new();
+        let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            std::path::Path::new("C:\\"),
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Write,
+        );
+        assert!(r.is_err(), "★★ 根上的 deny-write 也应被拒");
+    }
+
+    #[test]
+    fn write_deny_read_on_normal_dir_proceeds_past_root_check() {
+        /*
+         * ★★★ 自建目录**不是根** → 应通过 root 检查 →
+         * 然后因**无提权**而失败在 SetNamedSecurityInfoW。
+         *
+         * 〔本测试验证什么〕
+         * 「root 检查没有误拒正常路径」—— 这是关键（否则功能不可用）。
+         * → 断言错误**不是**「文件系统根」（而是权限相关）。
+         */
+        let dir = isolated_dir("deny-read-normal");
         let mut be = WinDenyBackend::new();
 
         let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
@@ -2407,14 +2500,77 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             crate::deny_ace::DenyAceKind::Read,
         );
 
-        assert!(r.is_err(), "★ 写入 D2 未实现 → 应报错");
-        let msg = r.unwrap_err();
-        assert!(msg.contains("写入"), "★ 应说明是**写入**未实现: {msg}");
-        assert!(msg.contains("检测已实现"), "★★ 应说明检测已实现: {msg}");
-        assert!(msg.contains("root_guard"), "★ 应说明为什么没实现: {msg}");
+        match r {
+            Ok(()) => {
+                /* 提权环境 → 真的写成功了。不算失败。 */
+            }
+            Err(msg) => {
+                assert!(
+                    !msg.contains("文件系统根"),
+                    "★★★ 自建目录不该被 root 检查误拒: {msg}"
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn write_deny_write_on_normal_dir_proceeds_past_root_check() {
+        /* ★ 对照：Write 侧同样不该被误拒。 */
+        let dir = isolated_dir("deny-write-normal");
+        let mut be = WinDenyBackend::new();
+
+        let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Write,
+        );
+
+        if let Err(msg) = r {
+            assert!(
+                !msg.contains("文件系统根"),
+                "★ 自建目录不该被 root 检查误拒: {msg}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_deny_write_also_refuses_filesystem_root() {
+        /*
+         * ★★★ 补的是破坏验证场景⑤ 暴露的缺口。
+         *
+         * 〔缺口本质〕
+         * 我的 `write_deny_read_refuses_filesystem_root_lexically` 只测了 **Read** →
+         * 把词法检查改成「只对 Read 生效」→ 测试仍通过 → **Write 的根保护没被测**。
+         *
+         * 〔为什么 Write 也需要根保护〕
+         * 在文件系统根上设 deny-write 同样灾难（整盘不可写）。
+         * codex 的 D1 不会作用于根，但**防御性检查是免费的**。
+         */
+        let mut be = WinDenyBackend::new();
+
+        for root in ["C:\\", "D:\\"] {
+            let r = crate::deny_ace::DenyAclBackend::write_deny_ace(
+                &mut be,
+                std::path::Path::new(root),
+                "S-1-1-0",
+                crate::deny_ace::DenyAceKind::Write,
+            );
+
+            assert!(r.is_err(), "★★★ 拒绝在根 {root} 上设 deny-write");
+            let msg = r.unwrap_err();
+            assert!(
+                msg.contains("文件系统根"),
+                "★★ 错误应说明是根: {msg}"
+            );
+        }
+    }
+
+
 
 
     #[test]
