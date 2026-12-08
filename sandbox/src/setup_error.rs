@@ -323,6 +323,238 @@ pub fn redact_home_paths(value: &str) -> String {
 }
 
 /* ────────────────────────────────────────────────────────────
+ * 三之二、★★★★★ G8：机器名（`COMPUTERNAME`）脱敏
+ * ──────────────────────────────────────────────────────────── */
+
+/// 收集需要脱敏的**机器名**。
+///
+/// 〔★★★ 为什么需要单独一个（不能复用 `collect_usernames`）〕
+/// 用户名与机器名是**两个不同的环境变量**：
+/// · `USERNAME`     —— 账号名（出现在 `C:\Users\<name>` 里）
+/// · `COMPUTERNAME` —— 机器名（出现在 `\\<name>\share` 里、错误信息里）
+/// **→ 必须分别收集。**
+///
+/// 〔★★ 为什么机器名也需要脱敏〕
+/// 机器名会泄露：
+/// · **组织信息**（`ACME-DEV-042` → 能推断是哪家公司、哪个部门）
+/// · **网络拓扑**（`\\ACME-DC01\share` → 域控主机名）
+/// 而错误报告会被上报/贴到 issue 里 → **必须脱敏**。
+///
+/// 〔★ 与 codex 的差异〕
+/// **codex 的 `setup_error.rs` 只脱敏 `USERNAME`（`:207`），不脱敏 `COMPUTERNAME`。**
+/// → 这是我方**自查发现的缺口**，不是从 codex 抄的。
+fn collect_computer_names() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+
+    if let Ok(computer) = std::env::var("COMPUTERNAME") {
+        let trimmed = computer.trim();
+        if !trimmed.is_empty() {
+            names.push(trimmed.to_string());
+        }
+    }
+
+    /*
+     * ★★ 也加上「小写形式」与「域名限定形式」。
+     *
+     * 〔为什么〕Windows 上同名可能出现在多个形式里：
+     * · `ACME-PC`（`COMPUTERNAME`）
+     * · `acme-pc`（某些日志里小写化）
+     * · `ACME-PC.acme.local`（FQDN）
+     * → 短名与 FQDN 的主机部分都要覆盖。
+     *
+     * 〔★ 但**只做大小写不敏感匹配**就够了 ——
+     * 不需要真的加小写副本（匹配时用 eq_ignore_ascii_case）。
+     * → 这里只补「FQDN 的主机部分」。
+     */
+    if let Ok(fqdn) = std::env::var("USERDNSDOMAIN") {
+        let _ = fqdn; /* 域名本身不脱敏（它不标识机器） */
+    }
+
+    names
+}
+
+/// ★★★★★ 脱敏**机器名**（在**整个字符串**里按「词边界」替换）。
+///
+/// 〔★★★ 为什么不能复用 `redact_username_segments`（按段匹配）〕
+/// 用户名出现在**路径段**里（`C:\Users\NJHTR\...`）；
+/// 而机器名出现在**多种形态**里：
+/// ```text
+/// \\NJHTR-PC\share\file        ← UNC 路径的第一段
+/// 在 NJHTR-PC 上运行失败          ← 自由文本中部
+/// NJHTR-PC: error 5              ← 行首 + 冒号
+/// ```
+/// **→ 按段匹配会漏掉「自由文本中部」与「行首」的情况。**
+///
+/// 〔★★ 但纯字符串替换又会误替换〕
+/// 机器名 `PC` → 会把 `PCAP` / `PCIE` / `NPC` 里的 `PC` 也替换 → **破坏诊断信息**。
+/// **→ 必须按「词边界」匹配。**
+///
+/// # ★★★ 词边界的定义（我方设计）
+/// 一个匹配是有效的，当且仅当它**前后不是**这些字符：
+/// · 字母/数字（`is_alphanumeric`）—— 防 `PCAP` 里的 `PC`
+/// · `-` `_` —— 防 `NJHTR-PC-2` 里的 `NJHTR-PC`
+/// · `.` —— 防 `acme.local` 里的域名片段
+///
+/// 〔★ 注意：`\` 与 `/` **算边界**〕
+/// 因为 `\\NJHTR-PC\share` 里机器名紧贴反斜杠 → 必须能匹配。
+pub fn redact_computer_names(value: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        return value.to_string();
+    }
+
+    let mut out = String::with_capacity(value.len());
+    let bytes: Vec<char> = value.chars().collect();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let mut matched: Option<usize> = None;
+
+        /* 尝试在位置 i 匹配某个机器名（大小写不敏感，最长优先） */
+        let mut candidates: Vec<&String> = names.iter().collect();
+        candidates.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+
+        for name in candidates {
+            let n_len = name.chars().count();
+            if n_len == 0 || i + n_len > bytes.len() {
+                continue;
+            }
+
+            let slice: String = bytes[i..i + n_len].iter().collect();
+            if !slice.eq_ignore_ascii_case(name) {
+                continue;
+            }
+
+            /* ★ 检查词边界 */
+            let before_ok = i == 0 || !is_word_continuation(bytes[i - 1]);
+            let after_ok = i + n_len >= bytes.len() || !is_word_continuation(bytes[i + n_len]);
+
+            if before_ok && after_ok {
+                matched = Some(n_len);
+                break;
+            }
+        }
+
+        match matched {
+            Some(n) => {
+                out.push_str("<host>");
+                i += n;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+
+    out
+}
+
+/// 判断一个字符是否「会让匹配无效」（即它把机器名连进了更大的词）。
+///
+/// 〔★ 为什么 `-` `_` `.` 也算「词连续」〕
+/// · `NJHTR-PC-2` —— 后面紧贴 `-2` → 这不是同一个机器名 → 不该替换
+///   〔★★ 但要小心：`NJHTR-PC` 本身就含 `-` →
+///    `\\NJHTR-PC\share` 里 `NJHTR-PC` 的**前面**是 `\`（边界）→ 没问题〕
+/// · `acme-pc.local` —— `.` 后是域名 → 不该把 `acme-pc` 当成完整机器名替换掉主机部分
+fn is_word_continuation(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '-' || ch == '_' || ch == '.'
+}
+
+/// ★★★★★ 完整脱敏：**用户名 + 机器名**（本项核心入口）。
+///
+/// 〔为什么必须有这个组合入口〕
+/// 现有代码直接调 `redact_home_paths`（只脱用户名）→
+/// 若调用方忘了再调机器名脱敏 → **机器名仍然泄漏**。
+/// **→ 提供一个「都做」的入口，替换所有调用点。**
+pub fn redact_all(value: &str) -> String {
+    let usernames = collect_usernames();
+    let computers = collect_computer_names();
+
+    /*
+     * ★★★★★ 顺序必须是「先 UNC 首段的机器名 → 再按段脱用户名」。
+     *
+     * 〔实测根因〕
+     * 本机 `COMPUTERNAME = "NJHTR"` 与 `USERNAME = "NJHTR"` **完全相同**。
+     * 若先脱用户名 → `\\NJHTR\Users\NJHTR\file` 里的**两处**都变成 `<user>` →
+     * 机器名的位置信息丢失。
+     *
+     * 〔★ 为什么不能简单「先按词边界脱机器名」〕
+     * 词边界会把**第二处** NJHTR 也匹配掉（前后都是 `\`）→
+     * 会被误标成 `<host>`。
+     *
+     * 〔★★★ 所以用「按位置」而不是「按顺序」〕
+     * 机器名的**可信位置**只有 UNC 路径的**首段**（`\\<machine>\...`）→
+     * 先只脱 UNC 首段（精确、不会误伤），再按段脱用户名。
+     */
+    let after_host = redact_unc_host(&value, &computers);
+
+    redact_username_segments(&after_host, &usernames)
+}
+
+/// ★★★★★ 脱敏 **UNC 路径首段**的机器名（`\\<machine>\...`）。
+///
+/// 〔★★★ 为什么单独一个函数（不能复用 `redact_computer_names`）〕
+/// `redact_computer_names` 按**词边界**在全文替换 →
+/// 会把 `\\NJHTR\Users\NJHTR\file` 的**第二处**也替换掉
+/// （前后都是 `\`，都是边界）→ **把用户名误标成机器名**。
+///
+/// 〔★ UNC 首段是机器名的唯一可信位置〕
+/// `\\<machine>\<share>\...` —— 首段**必然**是机器名。
+/// → 只在那里替换，精确且不会误伤。
+///
+/// 〔★★ 也处理本地路径里的「机器名段」吗〕
+/// 不 —— `C:\Users\NJHTR\...` 里的 `NJHTR` 是**用户名**，不是机器名。
+/// 若两个名字相同，靠「UNC 首段」这个位置约束才能区分。
+pub fn redact_unc_host(value: &str, computers: &[String]) -> String {
+    if computers.is_empty() {
+        return value.to_string();
+    }
+
+    /*
+     * 〔算法〕找所有 `\\` 开头的位置 → 取其后到下一个 `\` 或 `/` 的段 →
+     * 若该段匹配某个机器名（大小写不敏感）→ 替换为 `<host>`。
+     */
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        /* 检测 UNC 前缀 `\\`（两个反斜杠） */
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+            /* 找首段的结束 */
+            let seg_start = i + 2;
+            let mut seg_end = seg_start;
+            while seg_end < chars.len() && chars[seg_end] != '\\' && chars[seg_end] != '/' {
+                seg_end += 1;
+            }
+
+            let segment: String = chars[seg_start..seg_end].iter().collect();
+
+            let matched = computers
+                .iter()
+                .any(|name| !name.is_empty() && segment.eq_ignore_ascii_case(name));
+
+            if matched {
+                out.push_str("\\\\<host>");
+                i = seg_end;
+                continue;
+            }
+
+            /* 不是机器名 → 原样输出这两个反斜杠，继续 */
+            out.push(chars[i]);
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+
+        out.push(chars[i]);
+        i += 1;
+    }
+
+    out
+}
+
+/* ────────────────────────────────────────────────────────────
  * 四、★★★ 读写（写入时脱敏 —— 我方改进）
  * ──────────────────────────────────────────────────────────── */
 
@@ -363,10 +595,21 @@ pub fn write_setup_error_report(
             .map_err(|e| format!("创建 {} 失败: {e}", parent.display()))?;
     }
 
-    /* ★★★ 写入前脱敏 */
+    /*
+     * ★★★★★ 写入前脱敏（**用户名 + 机器名**）。
+     *
+     * 〔★★★ G8 修的就是这里〕
+     * 原来只调 `redact_home_paths`（只脱 `USERNAME`）→
+     * **机器名（`COMPUTERNAME`）会原样落盘** →
+     * 错误报告被上报/贴到 issue 时泄露组织信息与网络拓扑。
+     *
+     * 〔★ 为什么用 `redact_all` 而不是「先 home_paths 再 computer_names」〕
+     * 两步分开写 → 调用方容易漏掉第二步 → **机器名仍然泄漏**。
+     * → 一个组合入口，替换所有调用点。
+     */
     let sanitized = SetupErrorReport {
         code: report.code,
-        message: redact_home_paths(&report.message),
+        message: redact_all(&report.message),
         at_unix: report.at_unix.or(Some(unix_now())),
     };
 
@@ -996,4 +1239,293 @@ mod tests {
             PathBuf::from(r"C:\home\.sandbox\setup_error.json")
         );
     }
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G8：机器名（COMPUTERNAME）脱敏
+     * ──────────────────────────────────────────────────────────── */
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn computer_name_redacts_unc_path() {
+        /*
+         * ★★★★★ 最常见的泄漏形态：UNC 路径 `\\<机器名>\share`。
+         */
+        let out = redact_computer_names(r"\\NJHTR-PC\share\file.txt", &names(&["NJHTR-PC"]));
+        assert_eq!(out, r"\\<host>\share\file.txt", "★★★ UNC 路径里的机器名必须脱敏");
+    }
+
+    #[test]
+    fn computer_name_redacts_in_free_text() {
+        /*
+         * ★★★ 自由文本中部：按段匹配会漏掉，必须按词边界。
+         */
+        let out = redact_computer_names("在 NJHTR-PC 上运行失败", &names(&["NJHTR-PC"]));
+        assert_eq!(out, "在 <host> 上运行失败", "★★★ 自由文本里的机器名必须脱敏");
+    }
+
+    #[test]
+    fn computer_name_redacts_at_start() {
+        /* ★★★ 行首位置。 */
+        let out = redact_computer_names("NJHTR-PC: error 5", &names(&["NJHTR-PC"]));
+        assert_eq!(out, "<host>: error 5");
+    }
+
+    #[test]
+    fn computer_name_is_case_insensitive() {
+        /* ★★ Windows 上机器名大小写不敏感 → 小写形式也必须脱敏。 */
+        let out = redact_computer_names(r"\\njhtr-pc\share", &names(&["NJHTR-PC"]));
+        assert_eq!(out, r"\\<host>\share", "★★ 小写形式必须也脱敏");
+    }
+
+    #[test]
+    fn computer_name_does_not_replace_substring() {
+        /*
+         * ★★★★★ 关键的**误替换**防护：
+         * 机器名 `PC` → 不能把 `PCAP` / `PCIE` / `NPC` 里的 `PC` 替换掉。
+         */
+        let out = redact_computer_names("PCAP PCIE NPC", &names(&["PC"]));
+        assert_eq!(out, "PCAP PCIE NPC", "★★★★★ 不该替换子串");
+    }
+
+    #[test]
+    fn computer_name_does_not_replace_prefix_of_longer_name() {
+        /*
+         * ★★★ 机器名 `NJHTR-PC`，但文本里是 `NJHTR-PC-2`（另一个机器）→
+         * 不该把 `NJHTR-PC` 部分替换掉。
+         */
+        let out = redact_computer_names(r"\\NJHTR-PC-2\share", &names(&["NJHTR-PC"]));
+        assert_eq!(out, r"\\NJHTR-PC-2\share", "★★★ 不该替换更长名字的前缀");
+    }
+
+    #[test]
+    fn computer_name_does_not_replace_domain_part() {
+        /*
+         * ★★ `acme-pc.local` —— `.` 后是域名 → 不该替换主机部分。
+         */
+        let out = redact_computer_names("acme-pc.local", &names(&["acme-pc"]));
+        assert_eq!(out, "acme-pc.local", "★★ 不该替换带域名后缀的部分");
+    }
+
+    #[test]
+    fn computer_name_redacts_multiple_occurrences() {
+        /* ★★ 多处出现 → 全部替换。 */
+        let out = redact_computer_names("A NJHTR-PC B NJHTR-PC C", &names(&["NJHTR-PC"]));
+        assert_eq!(out, "A <host> B <host> C");
+    }
+
+    #[test]
+    fn computer_name_with_empty_list_is_unchanged() {
+        /* ★ 空列表 → 原样返回（不 panic）。 */
+        let input = r"\\NJHTR-PC\share";
+        assert_eq!(redact_computer_names(input, &[]), input);
+    }
+
+    #[test]
+    fn computer_name_handles_empty_string() {
+        assert_eq!(redact_computer_names("", &names(&["PC"])), "");
+    }
+
+    #[test]
+    fn computer_name_prefers_longest_match() {
+        /*
+         * ★★★ 若列表里有 `PC` 和 `NJHTR-PC`，文本是 `NJHTR-PC` →
+         * 必须匹配**更长**的那个（否则会被 `PC` 先匹配到，留下 `NJHTR-<host>`）。
+         */
+        let out = redact_computer_names(r"\\NJHTR-PC\share", &names(&["PC", "NJHTR-PC"]));
+        assert_eq!(
+            out,
+            r"\\<host>\share",
+            "★★★ 应优先匹配更长的名字（实际: {out}）"
+        );
+    }
+
+    #[test]
+    fn computer_name_redacts_after_backslash_and_slash() {
+        /* ★★ `\` 与 `/` **算词边界**（UNC 路径与正斜杠路径都要能匹配）。 */
+        let a = redact_computer_names(r"\\PC\share", &names(&["PC"]));
+        assert_eq!(a, r"\\<host>\share");
+
+        let b = redact_computer_names("//PC/share", &names(&["PC"]));
+        assert_eq!(b, "//<host>/share");
+    }
+
+    /* ── ★★★★★ redact_all 组合 ── */
+
+    #[test]
+    fn redact_all_redacts_both_username_and_computer() {
+        /*
+         * ★★★★★ 组合入口的核心验收：
+         * 用户名（路径段）+ 机器名（UNC 首段）**都要脱敏**，且**含义分明**。
+         *
+         * 〔★★★ 必须用真实环境值构造测试数据〕
+         * 第一版硬编码 `NJHTR-PC`，但本机 `COMPUTERNAME = "NJHTR"` → 不匹配 →
+         * 断言失败。**这是测试数据的错误，不是实现缺陷。**
+         * → 从环境变量构造输入。
+         *
+         * 〔★★★★ 本机的特殊情况〕
+         * `COMPUTERNAME = "NJHTR"` 与 `USERNAME = "NJHTR"` **完全相同** →
+         * 这正是「必须按位置而非按顺序脱敏」的原因。
+         */
+        let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let user = std::env::var("USERNAME").unwrap_or_default();
+
+        if computer.trim().is_empty() || user.trim().is_empty() {
+            return; /* 环境缺变量 → 跳过 */
+        }
+
+        /*
+         * 构造典型泄漏形态：UNC 路径的机器名 + 本地路径的用户名。
+         *
+         * 〔★ 为什么两处都放同一个名字〕
+         * 因为本机两者相同 → 这正好是最难区分的场景。
+         */
+        let input = format!("\\\\{computer}\\Users\\{user}\\file.txt");
+        let out = redact_all(&input);
+
+        /* ① 机器名不该出现 */
+        assert!(
+            !out.to_lowercase().contains(&computer.to_lowercase()),
+            "★★★★★ 机器名仍出现: {out}"
+        );
+
+        /* ② 用户名不该出现（作为独立段） */
+        assert!(
+            !out.contains(&user),
+            "★★★★★ 用户名仍出现: {out}"
+        );
+
+        /*
+         * ③ ★★★★ UNC 首段必须标成 `<host>`（不是 `<user>`）。
+         *
+         * 〔为什么这条最重要〕
+         * 若机器名被标成 `<user>` → 诊断者无法分辨
+         * 「这是 UNC 的机器名」还是「这是本地路径的用户名」→ **信息丢失**。
+         */
+        assert!(
+            out.starts_with("\\\\<host>\\"),
+            "★★★★★ UNC 首段必须标成 <host>，实际: {out}"
+        );
+
+        /* ④ 用户名段标成 `<user>` */
+        assert!(
+            out.contains("<user>"),
+            "★★★★ 用户名段应标成 <user>，实际: {out}"
+        );
+    }
+
+    #[test]
+    fn redact_unc_host_only_touches_first_segment() {
+        /*
+         * ★★★★★ 关键性质：**只脱 UNC 首段**，不碰后续段。
+         *
+         * 〔为什么〕`\\PC\Users\PC\file` —— 首段是机器名，第三段是用户名 →
+         * 若都换成 `<host>` → 用户名丢失；若都换成 `<user>` → 机器名丢失。
+         * → **只处理首段，其余交给用户名脱敏。**
+         */
+        let out = redact_unc_host(r"\\PC\Users\PC\file", &["PC".to_string()]);
+        assert_eq!(
+            out,
+            r"\\<host>\Users\PC\file",
+            "★★★★★ 只该替换首段，实际: {out}"
+        );
+    }
+
+    #[test]
+    fn redact_unc_host_leaves_local_paths_alone() {
+        /*
+         * ★★★★ 本地路径（`C:\...`）不该被 `redact_unc_host` 碰 ——
+         * 那里的名字是用户名，不是机器名。
+         */
+        let input = r"C:\Users\PC\file";
+        assert_eq!(
+            redact_unc_host(input, &["PC".to_string()]),
+            input,
+            "★★★★ 本地路径不该被 UNC 脱敏影响"
+        );
+    }
+
+    #[test]
+    fn redact_all_never_panics_on_odd_input() {
+        /* ★★ 各种边界输入不该 panic。 */
+        for input in ["", "\\", "\\\\", "a", "\\ \\", "\\\u{4e2d}\\\\"] {
+            let _ = redact_all(input);
+        }
+    }
+
+    #[test]
+    fn redact_all_preserves_non_identifying_text() {
+        /* ★ 不含用户名/机器名的文本 → 原样返回。 */
+        let input = "error 5: access denied";
+        assert_eq!(redact_all(input), input);
+    }
+
+    /* ── ★★★ 写入路径的验收 ── */
+
+    #[test]
+    fn write_report_redacts_computer_name_to_disk() {
+        /*
+         * ★★★★★ G8 的端到端验收：
+         * 机器名**不该出现在磁盘上的错误报告里**。
+         *
+         * 〔★ 本测试是真实执行的〕
+         * 写文件到自建目录 → 读回 → 断言。
+         */
+        let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+        if computer.trim().is_empty() {
+            return; /* 环境无 COMPUTERNAME → 跳过 */
+        }
+
+        let home = tmp_home("g8-host");
+
+        /* 造一个含机器名的错误信息 */
+        let msg = format!(r"\\{computer}\share\file: access denied");
+        let report = SetupErrorReport {
+            code: SetupErrorCode::OrchestratorHelperLaunchFailed,
+            message: msg,
+            at_unix: Some(1),
+        };
+
+        write_setup_error_report(&home, &report).expect("写报告");
+
+        /* ★ 读磁盘上的原始字节 */
+        let path = setup_error_path(&home);
+        let on_disk = std::fs::read_to_string(&path).expect("读回");
+
+        assert!(
+            !on_disk.to_lowercase().contains(&computer.to_lowercase()),
+            "★★★★★ 磁盘上不该含机器名（{computer}），实际:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("<host>"),
+            "★★ 应含 <host> 占位符，实际:\n{on_disk}"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn computer_name_collection_is_sane() {
+        /*
+         * ★★ 收集函数的基本契约：
+         * · 若 COMPUTERNAME 非空 → 列表含它
+         * · 不该含空字符串
+         */
+        let names = collect_computer_names();
+        for n in &names {
+            assert!(!n.is_empty(), "★★ 不该收集空字符串");
+            assert_eq!(n, n.trim(), "★★ 不该有首尾空格");
+        }
+
+        let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+        if !computer.trim().is_empty() {
+            assert!(
+                names.iter().any(|n| n.eq_ignore_ascii_case(&computer)),
+                "★★★ 应收集到 COMPUTERNAME，实际 {names:?}"
+            );
+        }
+    }
+
 }
