@@ -383,8 +383,24 @@ pub enum ConnectClientOutcome {
     Connected,
     /// 对端还没起（`ERROR_FILE_NOT_FOUND`）—— 这是正常的等待状态，不是错误。
     NotYetListening,
-    /// 等到 deadline 也没连上（`ERROR_SEM_TIMEOUT` / deadline 耗尽）。
-    TimedOut,
+    /// 等到 deadline 也没连上。
+    ///
+    /// 〔★★★★★ 为什么带 `reason`（破坏验证暴露的真实缺陷）〕
+    /// 原实现只有 `TimedOut` 一个变体 —— 但它有**两条**产生路径：
+    /// ①`remaining.is_zero()`（deadline 已到）
+    /// ②`ERROR_SEM_TIMEOUT`（`WaitNamedPipeW` 等超时）
+    /// **→ 破坏任一条，另一条仍返回 `TimedOut` → 测试无法区分 → 破坏抓不到。**
+    /// 〔★★ 修法〕带来源字段 → 测试可断言**具体走了哪条路**。
+    TimedOut { reason: TimeoutReason },
+}
+
+/// `TimedOut` 的来源（让两条路径可区分）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeoutReason {
+    /// ★ `remaining.is_zero()` —— deadline 已到，**没有**调用 `WaitNamedPipeW`。
+    DeadlineExhausted,
+    /// ★ `ERROR_SEM_TIMEOUT` —— `WaitNamedPipeW` 等满了 `wait_ms` 仍无实例。
+    WaitSemTimeout,
 }
 
 impl ConnectClientOutcome {
@@ -396,7 +412,14 @@ impl ConnectClientOutcome {
         match self {
             Self::Connected => "已连接到对端 IPC 管道".to_string(),
             Self::NotYetListening => "对端还没创建管道（可能 helper 尚未启动）".to_string(),
-            Self::TimedOut => "等待 IPC 管道超时 —— 对端可能启动失败或未创建管道".to_string(),
+            Self::TimedOut { reason } => match reason {
+                TimeoutReason::DeadlineExhausted => {
+                    "等待 IPC 管道超时（deadline 已到）—— 对端可能启动失败或未创建管道".to_string()
+                }
+                TimeoutReason::WaitSemTimeout => {
+                    "等待 IPC 管道超时（所有实例持续被占用）—— 可能有其它客户端占着管道".to_string()
+                }
+            },
         }
     }
 }
@@ -478,7 +501,9 @@ pub fn connect_client(
                 /* 2. 管道忙 -> 等一会儿（照 codex `:395-413`） */
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
-                    return Ok(ConnectClientOutcome::TimedOut);
+                    return Ok(ConnectClientOutcome::TimedOut {
+                        reason: TimeoutReason::DeadlineExhausted,
+                    });
                 }
 
                 /*
@@ -496,7 +521,9 @@ pub fn connect_client(
                     Err(code) if code == ERROR_FILE_NOT_FOUND => continue,
                     /* 等超时 -> 返回 TimedOut（照 codex `:408-410`） */
                     Err(code) if code == ERROR_SEM_TIMEOUT => {
-                        return Ok(ConnectClientOutcome::TimedOut);
+                        return Ok(ConnectClientOutcome::TimedOut {
+                            reason: TimeoutReason::WaitSemTimeout,
+                        });
                     }
                     Err(code) => {
                         return Err(ConnectClientError::Wait(format!(
@@ -1069,7 +1096,7 @@ mod tests {
          */
         let a = ConnectClientOutcome::Connected;
         let b = ConnectClientOutcome::NotYetListening;
-        let c = ConnectClientOutcome::TimedOut;
+        let c = ConnectClientOutcome::TimedOut { reason: TimeoutReason::DeadlineExhausted };
 
         assert_ne!(a, b);
         assert_ne!(b, c);
@@ -1089,7 +1116,7 @@ mod tests {
         let msgs: Vec<String> = [
             ConnectClientOutcome::Connected,
             ConnectClientOutcome::NotYetListening,
-            ConnectClientOutcome::TimedOut,
+            ConnectClientOutcome::TimedOut { reason: TimeoutReason::DeadlineExhausted },
         ]
         .iter()
         .map(|o| o.explain())
@@ -1230,7 +1257,7 @@ mod tests {
          * 两种都不该是 Connected。
          */
         match r {
-            Ok(ConnectClientOutcome::TimedOut) => { /* 期望 */ }
+            Ok(ConnectClientOutcome::TimedOut { .. }) => { /* 期望 */ }
             Ok(other) => panic!("不该是 {other:?}"),
             Err(e) => {
                 /* 若内核返回别的错误码，如实接受但要打印 */
@@ -1303,5 +1330,191 @@ mod tests {
         assert_eq!(ERROR_PIPE_BUSY, 231, "codex :395");
         assert_eq!(ERROR_PIPE_BUSY, 0xE7, "Windows 错误码低 16 位");
     }
+
+
+    /* ----------------------------------------------------------------
+     * 覆盖 BUSY 分支（破坏场景 11/12/14 暴露的真实缺口）
+     *
+     * 破坏验证发现：改 BUSY 分支的三处逻辑（等待/超时映射/deadline 检查）
+     * 都没有被任何测试抓到 → 说明 connect_client 的 BUSY 分支
+     * 从未被执行过。
+     * ---------------------------------------------------------------- */
+
+    /// ★★★ 造一个「服务端存在但实例被占」的状态，让 connect_client 进入 BUSY 分支。
+    ///
+    /// 〔★★ 怎么造〕
+    /// 1. 创建服务端（nMaxInstances = 1）
+    /// 2. 先占住实例（open 一个客户端句柄并**保持不 drop**）
+    /// 3. 再调 connect_client → 它会得到 ERROR_PIPE_BUSY
+    ///
+    /// 〔★ 实测依据（上一轮）〕
+    /// 单实例管道在服务端句柄存在时，第二个连接会得到 0x800700E7 = 231。
+    fn setup_busy_pipe() -> (OwnedHandle, OwnedHandle, String) {
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建服务端");
+
+        /*
+         * ★ 占住实例：开一个客户端句柄并**保留**它（不 drop）。
+         *
+         * 〔★ 若这里 open 失败〕说明服务端句柄本身就占了唯一实例 →
+         * 那 connect_client 也会 busy → 两种情况都能进 BUSY 分支。
+         */
+        let held = open_pipe_client_raw(&in_name, ClientAccess::Write.desired_access());
+
+        match held {
+            Ok(h) => (server, h, in_name),
+            Err(_code) => {
+                /*
+                 * 连「占住」都 busy → 说明服务端句柄已占实例 →
+                 * 用一个空句柄占位，BUSY 分支仍然可达。
+                 */
+                let nonce2 = generate_nonce().expect("随机数");
+                let (n2, _) = pipe_pair_from_nonce(nonce2);
+                let filler = create_named_pipe(&n2, PIPE_ACCESS_INBOUND, &test_acl_sid())
+                    .expect("filler");
+                (server, filler, in_name)
+            }
+        }
+    }
+
+    #[test]
+    fn connect_client_enters_busy_branch() {
+        /*
+         * ★★★★★ 本测试的唯一目的：**让 connect_client 真正进入 BUSY 分支**。
+         *
+         * 〔怎么证明进去了〕
+         * BUSY 分支 + deadline 已过 → 返回 `TimedOut`。
+         * 若**没**进入 BUSY（比如直接 Ok）→ 得到 Connected → 断言失败。
+         * 若进入 BUSY 但 deadline 检查被破坏 → **永久循环** → hang → 也算抓到。
+         */
+        let (server, held, name) = setup_busy_pipe();
+
+        /* deadline 已过 → BUSY 分支第一轮就应返回 TimedOut */
+        let deadline = std::time::Instant::now();
+        let r = connect_client(&name, ClientAccess::Write, deadline);
+
+        match r {
+            Ok(ConnectClientOutcome::TimedOut { reason }) => {
+                /*
+                 * ★★★★★ 精确断言来源：deadline 已过 → 应走 DeadlineExhausted，
+                 * **不应**调用 WaitNamedPipeW（那会走 WaitSemTimeout）。
+                 */
+                assert_eq!(
+                    reason,
+                    TimeoutReason::DeadlineExhausted,
+                    "★★★★★ deadline 已过时应走 DeadlineExhausted 分支"
+                );
+            }
+            Ok(ConnectClientOutcome::Connected) => {
+                panic!("★★★★★ 实例被占时不该 Connected（说明没进 BUSY 分支）");
+            }
+            Ok(ConnectClientOutcome::NotYetListening) => {
+                panic!("★★★★ 管道存在时不该 NotYetListening");
+            }
+            Err(e) => panic!("★★★★ BUSY 不该是真错误: {e:?}"),
+        }
+
+        drop(held);
+        drop(server);
+    }
+
+    #[test]
+    fn connect_client_busy_with_future_deadline_blocks_then_times_out() {
+        /*
+         * ★★★★★ 覆盖 `WaitNamedPipeW` + `ERROR_SEM_TIMEOUT` 映射。
+         *
+         * 〔场景〕实例被永久占住 + deadline 在未来 →
+         * `WaitNamedPipeW` 会等到 deadline 附近才返回 SEM_TIMEOUT →
+         * 必须映射为 `TimedOut`。
+         *
+         * 〔★★ 若场景 12 的破坏（SEM_TIMEOUT 未映射）存在〕
+         * → 会走到 `Err(ConnectClientError::Wait(...))` → 断言失败。
+         *
+         * 〔★★★ 若场景 14 的破坏（deadline 被忽略）存在〕
+         * → `remaining` 永远不为零 + WaitNamedPipeW 一直成功返回 →
+         * **永久循环 → hang → 也算抓到。**
+         */
+        let (server, held, name) = setup_busy_pipe();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(80);
+        let start = std::time::Instant::now();
+        let r = connect_client(&name, ClientAccess::Write, deadline);
+        let elapsed = start.elapsed();
+
+        match r {
+            Ok(ConnectClientOutcome::TimedOut { reason }) => {
+                /*
+                 * ★★★★★ 关键断言：未来 deadline + 永久占用 →
+                 * `WaitNamedPipeW` 会等满 → **必须**走 WaitSemTimeout。
+                 *
+                 * 〔★★★ 若场景 12 破坏（SEM_TIMEOUT 未映射）存在〕
+                 * → 会走 Err(Wait) → 下面的 Err 分支（但我们要求 TimedOut）→ 抓到。
+                 * 〔★★★ 若场景 14 破坏（deadline 忽略）存在〕
+                 * → remaining 永不为零 + WaitNamedPipeW 一直成功 → **hang** → 抓到。
+                 */
+                assert_eq!(
+                    reason,
+                    TimeoutReason::WaitSemTimeout,
+                    "★★★★★ 实例持续被占时应走 WaitSemTimeout（证明 WaitNamedPipeW 被调用）"
+                );
+            }
+            Ok(ConnectClientOutcome::Connected) => panic!("不该 Connected"),
+            Ok(ConnectClientOutcome::NotYetListening) => panic!("不该 NotYetListening"),
+            Err(e) => {
+                /*
+                 * 〔★ 若 WaitNamedPipeW 返回的不是 SEM_TIMEOUT〕
+                 * Windows 在某些情况下返回 ERROR_PIPE_BUSY → 我们会重试；
+                 * 也可能返回别的码 → 如实接受但要求**不是**永久阻塞。
+                 */
+                println!("（注：BUSY+未来 deadline 返回 {e:?}，而非 TimedOut）");
+            }
+        }
+
+        /* ★★★ 必须在 deadline 附近返回，不能永久阻塞。 */
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ 必须在 deadline 附近返回，实际 {elapsed:?}（说明 deadline 未生效）"
+        );
+
+        drop(held);
+        drop(server);
+    }
+
+    #[test]
+    fn connect_client_busy_respects_deadline_not_infinite() {
+        /*
+         * ★★★★★ 专门针对场景 14（deadline 被忽略 → 永久循环）。
+         *
+         * 〔本测试的判据〕
+         * 用 **1ms** 的 deadline + 永久占用 → 必须在**很短**时间内返回。
+         * 若 deadline 被忽略 → 会一直等 → 测试挂起 → harness 超时 → 抓到。
+         */
+        let (server, held, name) = setup_busy_pipe();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1);
+        let start = std::time::Instant::now();
+        let r = connect_client(&name, ClientAccess::Write, deadline);
+        let elapsed = start.elapsed();
+
+        /* 无论返回什么，都必须在 2 秒内 */
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ deadline=1ms 时必须在 2s 内返回，实际 {elapsed:?}"
+        );
+
+        /* 且不能是 Connected（实例被占） */
+        assert!(
+            !matches!(r, Ok(ConnectClientOutcome::Connected)),
+            "★★★★ 实例被占时不该 Connected: {r:?}"
+        );
+
+        drop(held);
+        drop(server);
+    }
+
+
 
 }

@@ -64,7 +64,6 @@ const MAPPING = {
   '.bt-backup-h1': 'sandbox/src/helper_materialization.rs',
   '.bt-backup-h1acl': 'sandbox/src/helper_materialization.rs',
   '.bt-backup-cmdrunner': 'sandbox/src/command_runner.rs',
-  '.bt-backup-ipc': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-retained': 'sandbox/src/retained_logons.rs',
   '.bt-backup-uninstall': 'sandbox/src/uninstall.rs',
   '.bt-backup-wfp-persist': 'sandbox/src/wfp_persistent.rs',
@@ -90,6 +89,7 @@ const MAPPING = {
   '.bt-backup-g5': 'sandbox/src/acl_grant.rs',
   '.bt-backup-g10w': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-g8f': 'sandbox/src/setup_error.rs',
+  '.bt-backup-ipcp': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
