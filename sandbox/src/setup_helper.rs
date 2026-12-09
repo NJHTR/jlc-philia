@@ -507,6 +507,207 @@ impl LaunchVerdict {
     }
 }
 
+/* ────────────────────────────────────────────────────────────
+ * L3：★★★★★ G4 —— helper **内容哈希**校验
+ * ──────────────────────────────────────────────────────────── */
+
+/// 期望的 helper 哈希（编译时嵌入）。
+///
+/// 〔★★★★★ G4 要解决的问题〕
+/// 现有的 `LocationTrust` 只是**启发式**（按路径模式猜目录是否可写）→
+/// 它**完全不知道 helper 的内容有没有被改过**。
+///
+/// 〔★★★ 攻击场景〕
+/// `%LOCALAPPDATA%\app\jlc-sandbox.exe` 是用户可写的 →
+/// 攻击者替换成恶意 exe → 我方 `runas` 启动它 →
+/// **恶意程序以管理员权限运行**（用户在 UAC 弹窗上点了「是」）。
+///
+/// 〔★ 为什么不做 Authenticode 证书链校验〕
+/// G4 原文标注「**无在线证书链**」——
+/// `WinVerifyTrust` 需要证书链验证（可能联网取 CRL/OCSP）→
+/// · 离线环境会失败 → **误拒正常安装**
+/// · 自签名证书的开发者版本**没有可信链** → 一律失败
+/// **→ Authenticode 在本项目的分发形态下不可用。**
+///
+/// 〔★★★★ 本项采用的方案：SHA-256 哈希钉住〕
+/// 编译时把 helper 的哈希**嵌进主程序** →
+/// 运行时算 helper 的哈希 → **必须完全一致** →
+/// 任何字节改动都会被发现。
+///
+/// 〔★★ 为什么这个方案对「替换成恶意 exe」有效〕
+/// 攻击者要让我方接受他的 exe，必须让哈希**碰撞** SHA-256 →
+/// 计算上不可行。**→ 替换攻击被阻止。**
+///
+/// 〔★★★ 但必须诚实标注这个方案的**局限**〕
+/// 它只能防「helper 被换成**不同内容**的文件」——
+/// **防不了**：
+/// · 主程序本身被替换（那哈希常量也一起被换 → 校验自洽）
+/// · 攻击者有主程序的写权限 → 改常量 + 改 helper → 一起绕过
+/// **→ 哈希校验的信任根是「主程序 exe 的完整性」**，
+///   而主程序的完整性依赖**代码签名 / 安装包完整性**（本项之外）。
+/// **如实记录这个信任链的边界。**
+///
+/// 〔★ 格式〕小写十六进制，64 字符。
+pub fn expected_helper_sha256() -> &'static str {
+    /*
+     * 〔★★★ 为什么是占位符而不是真实哈希〕
+     * 真实哈希只能在**构建时**算出来（helper 是独立二进制）→
+     * 编译期无法知道 → 必须由 **build.rs 或打包脚本**注入。
+     *
+     * 〔本项的做法〕
+     * · 提供**校验机制**（算哈希 + 比对）→ 完整可测
+     * · 占位符明确标注「未注入」→ 校验时**报错而不是静默通过**
+     * **→ 这是「机制就绪 + 注入待接线」的诚实状态。**
+     */
+    "UNPINNED"
+}
+
+/// 哈希校验的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashVerdict {
+    /// 哈希一致 → 可信。
+    Match,
+    /// 哈希不一致 → **拒绝执行**。
+    Mismatch {
+        expected: String,
+        actual: String,
+    },
+    /// 期望哈希未注入（开发/未打包构建）→ 拒绝执行。
+    Unpinned,
+}
+
+impl HashVerdict {
+    pub fn is_trusted(&self) -> bool {
+        matches!(self, Self::Match)
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Match => "helper 哈希一致".to_string(),
+            Self::Mismatch { expected, actual } => format!(
+                "★★★★★ helper 哈希不匹配 —— 文件可能被篡改\n\
+                 期望: {expected}\n\
+                 实际: {actual}"
+            ),
+            Self::Unpinned => {
+                "★★★ 期望哈希未注入（未打包构建）—— 拒绝执行提权 helper".to_string()
+            }
+        }
+    }
+}
+
+/// ★★★★★ 校验 helper 的内容哈希。
+///
+/// # 参数
+/// - `helper_path`: helper 二进制路径
+/// - `expected`: 期望的小写十六进制 SHA-256（长度必须 64）
+///
+/// # 返回
+/// - `Ok(HashVerdict::Match)`：一致
+/// - `Ok(HashVerdict::Mismatch { .. })`：不一致
+/// - `Ok(HashVerdict::Unpinned)`：`expected` 是占位符
+/// - `Err`：读文件失败 / `expected` 格式非法
+///
+/// 〔★★★ 为什么「不一致」是 `Ok` 而不是 `Err`〕
+/// 「不一致」是**正常的判定结果**（不是「校验过程出错」）→
+/// 调用方需要区分这两种情况：
+/// · 不一致 → **拒绝执行 + 提示用户**
+/// · 读文件失败 → **重试/报告环境问题**
+pub fn verify_helper_hash(helper_path: &Path, expected: &str) -> Result<HashVerdict, String> {
+    /*
+     * ① 占位符 → Unpinned（不读文件）
+     *
+     * 〔★ 为什么不读〕没注入时读文件没意义 →
+     * 早返回省一次 I/O。
+     */
+    if expected == "UNPINNED" || expected.is_empty() {
+        return Ok(HashVerdict::Unpinned);
+    }
+
+    /* ② 格式校验（纯逻辑，早失败） */
+    if expected.len() != 64 {
+        return Err(format!(
+            "期望哈希长度应为 64（SHA-256 十六进制），实际 {}: {expected}",
+            expected.len()
+        ));
+    }
+    if !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("期望哈希含非十六进制字符: {expected}"));
+    }
+
+    /* ③ 算实际哈希 */
+    let actual = sha256_file_hex(helper_path)?;
+
+    /* ④ 比对（★ 大小写不敏感 —— 十六进制大小写等价） */
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(HashVerdict::Match)
+    } else {
+        Ok(HashVerdict::Mismatch {
+            expected: expected.to_string(),
+            actual,
+        })
+    }
+}
+
+/// 算文件的 SHA-256（小写十六进制）。
+///
+/// 〔★ 为什么分块读〕
+/// helper 可能有几十 MB → 一次性读进内存浪费；
+/// 分块（64KB）边读边喂 hasher。
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("打开 {} 失败: {e}", path.display()))?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("读 {} 失败: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+
+    let digest = hasher.finalize();
+
+    /* ★ 转小写十六进制 */
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// ★★★★★ 组合校验：**位置可信度 + 内容哈希**（本项的门禁入口）。
+///
+/// 〔★★★ 为什么必须组合〕
+/// · 只看位置 → **不知道内容有没有被改**（G4 的原缺口）
+/// · 只看哈希 → 不知道 helper 是不是在用户可写目录（若在，攻击者可以换文件，只是换不了哈希值 —— 但那也意味着他被挡住了）
+/// **→ 两者都要，且「位置可疑」应作为提示、「哈希不符」应作为硬拒绝。**
+///
+/// # 返回
+/// - `Ok(())`：哈希一致（位置可疑只是提示，不阻止）
+/// - `Err`：哈希不符 / 未注入 / 读失败 → **拒绝执行**
+pub fn gate_helper_launch(helper_path: &Path, expected: &str) -> Result<LocationTrust, String> {
+    /* ① ★★★★★ 先校验内容（硬门禁） */
+    let verdict = verify_helper_hash(helper_path, expected)?;
+
+    if !verdict.is_trusted() {
+        return Err(verdict.explain());
+    }
+
+    /* ② 再评估位置（软提示，不阻止） */
+    let dir = helper_path.parent().unwrap_or_else(|| Path::new(""));
+    Ok(classify_location_by_pattern(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,4 +1131,456 @@ mod tests {
         let v = judge_launch(0, Some(-1));
         assert_eq!(v, LaunchVerdict::HelperFailed { exit_code: -1 });
     }
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G4：helper 内容哈希校验
+     * ──────────────────────────────────────────────────────────── */
+
+    fn tmp_helper(tag: &str, content: &[u8]) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "jlc-s1-hash-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(format!("helper-{nanos}.exe"));
+        std::fs::write(&f, content).unwrap();
+        f
+    }
+
+    /// 已知内容的 SHA-256（用于断言）。
+    ///
+    /// 〔★ 怎么得到〕`sha256_file_hex` 自己算的 —— 但那是被测函数 →
+    /// 必须用**独立的**已知值验证。
+    /// → 用 `sha2` crate 直接算一遍（与被测函数不同的调用路径）。
+    fn sha256_of(content: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(content);
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
+
+    #[test]
+    fn sha256_of_empty_is_known_value() {
+        /*
+         * ★★★★★ 用**公开已知的** SHA-256 值验证实现正确。
+         *
+         * 〔为什么这条最重要〕
+         * 若哈希算法实现错了（比如用了 SHA-1、或字节序错）→
+         * 所有后续校验都是**假的通过**。
+         *
+         * 〔已知值〕空串的 SHA-256 =
+         * e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+         */
+        const EMPTY_SHA256: &str =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(sha256_of(b""), EMPTY_SHA256, "★★★★★ 空串哈希必须匹配已知值");
+
+        let f = tmp_helper("empty", b"");
+        assert_eq!(
+            sha256_file_hex(&f).expect("算哈希"),
+            EMPTY_SHA256,
+            "★★★★★ 文件哈希也应匹配"
+        );
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_of_abc_is_known_value() {
+        /* ★★★★★ 第二个已知值：`"abc"` 的 SHA-256。 */
+        const ABC_SHA256: &str =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_of(b"abc"), ABC_SHA256, "★★★★★ abc 哈希必须匹配");
+
+        let f = tmp_helper("abc", b"abc");
+        assert_eq!(sha256_file_hex(&f).expect("算哈希"), ABC_SHA256);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_file_hex_is_lowercase_64_chars() {
+        /* ★★ 格式：64 字符小写十六进制。 */
+        let f = tmp_helper("fmt", b"hello world");
+        let h = sha256_file_hex(&f).expect("算哈希");
+
+        assert_eq!(h.len(), 64, "★★ 必须是 64 字符");
+        assert!(
+            h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "★★ 必须全小写十六进制: {h}"
+        );
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_differs_for_different_content() {
+        /* ★★★ 不同内容 → 不同哈希（防「哈希恒定」的实现错误）。 */
+        let a = tmp_helper("a", b"content A");
+        let b = tmp_helper("b", b"content B");
+
+        let ha = sha256_file_hex(&a).expect("A");
+        let hb = sha256_file_hex(&b).expect("B");
+        assert_ne!(ha, hb, "★★★ 不同内容必须不同哈希");
+
+        let _ = std::fs::remove_dir_all(a.parent().unwrap());
+        let _ = std::fs::remove_dir_all(b.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_detects_single_byte_change() {
+        /*
+         * ★★★★★ 单字节改动必须被发现（这是哈希校验的核心保证）。
+         *
+         * 〔场景〕攻击者在 helper 里改一个字节（植入后门）→
+         * 哈希必须变。
+         */
+        let orig = tmp_helper("orig", b"AAAA");
+        let modified = tmp_helper("mod", b"AABA"); /* 第 3 字节变了 */
+
+        let ho = sha256_file_hex(&orig).expect("orig");
+        let hm = sha256_file_hex(&modified).expect("mod");
+        assert_ne!(ho, hm, "★★★★★ 单字节改动必须改变哈希");
+
+        let _ = std::fs::remove_dir_all(orig.parent().unwrap());
+        let _ = std::fs::remove_dir_all(modified.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_returns_match_for_correct_hash() {
+        /* ★★★★★ 正确哈希 → Match。 */
+        let content = b"the real helper binary";
+        let f = tmp_helper("match", content);
+        let expected = sha256_of(content);
+
+        let v = verify_helper_hash(&f, &expected).expect("校验");
+        assert_eq!(v, HashVerdict::Match, "★★★★★ 正确哈希应 Match");
+        assert!(v.is_trusted());
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_returns_mismatch_for_wrong_hash() {
+        /*
+         * ★★★★★ 错误哈希 → Mismatch（含期望与实际）。
+         *
+         * 〔这就是「helper 被替换」的检出点〕
+         */
+        let f = tmp_helper("mismatch", b"tampered");
+        let wrong = "0".repeat(64); /* 合法的 64 位十六进制，但不是真实哈希 */
+
+        let v = verify_helper_hash(&f, &wrong).expect("校验");
+        match &v {
+            HashVerdict::Mismatch { expected, actual } => {
+                assert_eq!(expected, &wrong);
+                assert_eq!(actual.len(), 64);
+                assert_ne!(actual, &wrong);
+            }
+            _ => panic!("★★★★★ 应为 Mismatch，实际 {v:?}"),
+        }
+        assert!(!v.is_trusted());
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_returns_unpinned_for_placeholder() {
+        /*
+         * ★★★★ 占位符 → Unpinned（**不静默通过**）。
+         *
+         * 〔为什么必须这样〕若占位符被当成「通过」→
+         * 未打包的构建会**完全没有校验** → 这正是 G4 要消除的缺口。
+         */
+        let f = tmp_helper("unpinned", b"x");
+
+        assert_eq!(
+            verify_helper_hash(&f, "UNPINNED").expect("校验"),
+            HashVerdict::Unpinned
+        );
+        assert_eq!(
+            verify_helper_hash(&f, "").expect("校验"),
+            HashVerdict::Unpinned
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_rejects_malformed_expected() {
+        /* ★★ 长度不是 64 → 报错（不是静默 Match/Mismatch）。 */
+        let f = tmp_helper("malformed", b"x");
+
+        assert!(
+            verify_helper_hash(&f, "abc").is_err(),
+            "★★ 长度 3 应报错"
+        );
+        assert!(
+            verify_helper_hash(&f, &"a".repeat(63)).is_err(),
+            "★★ 长度 63 应报错"
+        );
+        assert!(
+            verify_helper_hash(&f, &"a".repeat(65)).is_err(),
+            "★★ 长度 65 应报错"
+        );
+
+        /* 非十六进制字符 */
+        assert!(
+            verify_helper_hash(&f, &"z".repeat(64)).is_err(),
+            "★★ 非十六进制应报错"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_is_case_insensitive_on_hex() {
+        /*
+         * ★★ 十六进制大小写等价 → 大写形式也应 Match。
+         */
+        let content = b"case test";
+        let f = tmp_helper("case", content);
+        let lower = sha256_of(content);
+        let upper = lower.to_uppercase();
+
+        assert_eq!(
+            verify_helper_hash(&f, &upper).expect("校验"),
+            HashVerdict::Match,
+            "★★ 大写十六进制也应 Match"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn verify_reports_missing_file() {
+        /* ★★ 文件不存在 → Err（不是 Unpinned/Mismatch）。 */
+        let missing = std::env::temp_dir().join("jlc-s1-notexist-xyz.exe");
+        let _ = std::fs::remove_file(&missing);
+
+        let r = verify_helper_hash(&missing, &"a".repeat(64));
+        assert!(r.is_err(), "★★ 文件不存在应报错");
+        assert!(
+            r.unwrap_err().contains("打开"),
+            "★★ 错误应说明打开失败"
+        );
+    }
+
+    #[test]
+    fn expected_helper_sha256_is_placeholder_for_now() {
+        /*
+         * ★★★ 当前是占位符 —— **如实记录**（不是缺陷，是未注入）。
+         *
+         * 〔为什么不直接给真实哈希〕
+         * helper 是独立二进制 → 编译期无法知道它的哈希 →
+         * 必须由 build.rs / 打包脚本注入。
+         * **→ 机制就绪，注入待接线。**
+         */
+        assert_eq!(
+            expected_helper_sha256(),
+            "UNPINNED",
+            "★★★ 当前应为占位符（未注入）"
+        );
+    }
+
+    /* ── ★★★★★ gate_helper_launch 组合门禁 ── */
+
+    #[test]
+    fn gate_passes_when_hash_matches() {
+        /* ★★★ 哈希一致 → 通过（位置可信度只做提示）。 */
+        let content = b"good helper";
+        let f = tmp_helper("gate-ok", content);
+        let expected = sha256_of(content);
+
+        let r = gate_helper_launch(&f, &expected);
+        assert!(r.is_ok(), "★★★ 哈希一致应通过: {r:?}");
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn gate_blocks_when_hash_mismatches() {
+        /*
+         * ★★★★★ 哈希不符 → **硬拒绝**（这是 G4 的核心门禁）。
+         */
+        let f = tmp_helper("gate-bad", b"tampered helper");
+        let wrong = "f".repeat(64);
+
+        let r = gate_helper_launch(&f, &wrong);
+        assert!(r.is_err(), "★★★★★ 哈希不符必须拒绝");
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("篡改") || msg.contains("不匹配"),
+            "★★ 错误应说明可能被篡改: {msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn gate_blocks_when_unpinned() {
+        /*
+         * ★★★★★ 未注入 → **也拒绝**。
+         *
+         * 〔为什么〕若未注入就放行 → 未打包构建没有校验 →
+         * **正是 G4 要消除的缺口**。
+         */
+        let f = tmp_helper("gate-unpinned", b"x");
+
+        let r = gate_helper_launch(&f, "UNPINNED");
+        assert!(r.is_err(), "★★★★★ 未注入必须拒绝");
+        assert!(
+            r.unwrap_err().contains("未注入"),
+            "★★ 错误应说明未注入"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn gate_reports_location_trust_for_user_writable_dir() {
+        /*
+         * ★★★★ 组合门禁的**软提示**部分：
+         * 哈希通过但目录在用户可写区 → 返回 UserWritable（提示用户）。
+         */
+        let content = b"helper in appdata";
+
+        /* 造一个「appdata\local」形态的路径 */
+        let dir = std::env::temp_dir()
+            .join(format!("jlc-s1-appdata-{}", std::process::id()))
+            .join("AppData")
+            .join("Local");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("helper.exe");
+        std::fs::write(&f, content).unwrap();
+
+        let expected = sha256_of(content);
+        let trust = gate_helper_launch(&f, &expected).expect("哈希一致应通过");
+
+        assert!(
+            trust.needs_user_attention(),
+            "★★★ 用户可写目录应需提示，实际 {trust:?}"
+        );
+        assert!(trust.note().is_some(), "★★ 应有提示文案");
+
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
+    }
+
+
+    /* ── ★★★★★ 大文件跨块（破坏场景⑨ 暴露的覆盖缺口）── */
+
+    #[test]
+    fn sha256_file_hex_matches_single_shot_for_multichunk_file() {
+        /*
+         * ★★★★★ 破坏验证场景⑨ 暴露的**真实覆盖缺口**。
+         *
+         * 〔缺口〕
+         * `sha256_file_hex` 用 **64KB 分块** 读（`let mut buf = [0u8; 64 * 1024]`）→
+         * 但原来**所有测试文件都只有几字节** → 第一次 read 就拿到全部 →
+         * 「只读第一块」这个实现错误**完全不可观测**。
+         *
+         * 〔实测证据〕把 `hasher.update(&buf[..n]);` 后面加 `break;` 破坏后 →
+         * **69 个测试全过**（没抓到）。
+         *
+         * 〔本测试怎么补〕
+         * 造一个 **200KB** 文件（> 3 个 64KB 块）→
+         * 用**分块路径**（`sha256_file_hex`）和**单次路径**（`sha256_of`）分别算 →
+         * **必须一致**。若只读了第一块 → 两者不同 → 抓到。
+         */
+        const SIZE: usize = 200 * 1024; /* 200KB ≈ 4 个 64KB 块 */
+        let content: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+
+        let f = tmp_helper("big", &content);
+        let chunked = sha256_file_hex(&f).expect("分块算哈希");
+        let single = sha256_of(&content);
+
+        assert_eq!(
+            chunked,
+            single,
+            "★★★★★ 分块读必须与单次读一致（若只读第一块 → 不一致）"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_file_hex_detects_change_in_last_chunk() {
+        /*
+         * ★★★★★ 更**针对性**的测试：改动**最后一个块**里的一个字节 →
+         * 哈希必须变。
+         *
+         * 〔为什么这条最能抓「只读第一块」〕
+         * 若只读了第一块 → 最后一块的改动**完全不影响哈希** →
+         * 哈希不变 → 断言失败 → **精确抓到**。
+         */
+        const SIZE: usize = 200 * 1024;
+        let mut a: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+        let b = a.clone();
+
+        /* 改最后一个字节（必在最后一个块里） */
+        let last = a.len() - 1;
+        a[last] = a[last].wrapping_add(1);
+
+        let fa = tmp_helper("big-a", &a);
+        let fb = tmp_helper("big-b", &b);
+
+        let ha = sha256_file_hex(&fa).expect("A");
+        let hb = sha256_file_hex(&fb).expect("B");
+
+        assert_ne!(
+            ha,
+            hb,
+            "★★★★★ 最后一块的单字节改动必须被检出（若只读第一块 → 会漏）"
+        );
+
+        let _ = std::fs::remove_dir_all(fa.parent().unwrap());
+        let _ = std::fs::remove_dir_all(fb.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_file_hex_handles_exactly_one_chunk() {
+        /*
+         * ★★ 边界：恰好 64KB（一个块的整边界）。
+         *
+         * 〔为什么测〕分块循环在「恰好整块」时最容易差一个块。
+         */
+        const SIZE: usize = 64 * 1024;
+        let content: Vec<u8> = vec![7u8; SIZE];
+
+        let f = tmp_helper("exact-chunk", &content);
+        assert_eq!(
+            sha256_file_hex(&f).expect("算哈希"),
+            sha256_of(&content),
+            "★★ 恰好 64KB 也应正确"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_file_hex_handles_zero_and_one_chunk_plus_one() {
+        /*
+         * ★★ 边界：65537 字节（一个块 + 1 字节）→ 必须有第二块。
+         */
+        const SIZE: usize = 64 * 1024 + 1;
+        let content: Vec<u8> = vec![9u8; SIZE];
+
+        let f = tmp_helper("chunk-plus-one", &content);
+        assert_eq!(
+            sha256_file_hex(&f).expect("算哈希"),
+            sha256_of(&content),
+            "★★ 64KB+1 应正确（第二块只有 1 字节）"
+        );
+
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
 }
