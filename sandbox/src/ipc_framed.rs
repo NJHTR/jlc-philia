@@ -818,6 +818,101 @@ impl PeekBackend for PipePeekBackend {
     }
 }
 
+/* ────────────────────────────────────────────────────────────
+ * 七、★★★★★ G10-wire：把「等完整帧 → 读帧」钉成一个函数
+ * ──────────────────────────────────────────────────────────── */
+
+/// 读帧失败的原因（区分「超时」与「协议错误」）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadReadyError {
+    /// ★ 等不到完整帧 → 超时（对端没发 / 发了一半就停了）。
+    WaitTimeout { waited_ms: u64 },
+    /// 窥视失败（管道错误）。
+    Peek(String),
+    /// 帧头声明长度非法（超长）。
+    BadFrame(String),
+    /// 读帧失败（截断 / JSON / IO）。
+    Frame(String),
+}
+
+impl ReadReadyError {
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::WaitTimeout { .. })
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::WaitTimeout { waited_ms } => {
+                format!("等待完整 IPC 帧超时（{waited_ms} ms）—— 对端可能已崩溃或只写了一半")
+            }
+            Self::Peek(e) => format!("窥视管道失败: {e}"),
+            Self::BadFrame(e) => format!("帧头非法: {e}"),
+            Self::Frame(e) => format!("读帧失败: {e}"),
+        }
+    }
+}
+
+/// ★★★★★ 等「完整帧到达」后再读 —— **把两步钉在一起**。
+///
+/// 来源：codex `elevated/runner_client.rs:195-209`（`read_spawn_ready`）
+/// ```rust
+/// wait_for_complete_frame(&self.pipe_read, Instant::now() + TIMEOUT)   // ① 先等
+///     .context("wait for runner spawn_ready")?;
+/// let msg = read_frame(&mut self.pipe_read)?                          // ② 再读
+///     .ok_or_else(|| anyhow!("runner pipe closed before spawn_ready"))?;
+/// ```
+///
+/// # ★★★★★ 为什么必须提供一个**组合**函数（G10-wire 的核心）
+/// 原来 `wait_for_complete_frame` 和 `read_frame` 是**两个独立函数** →
+/// 调用方完全可以只用 `read_frame` →
+/// **对端只写一半时永久阻塞**（这正是 `wait_for_complete_frame` 要消除的问题）。
+///
+/// **→ 把两步钉成一个函数：调用方**无法**跳过等待。**
+///
+/// 〔★★ 这是「用 API 形状防止误用」的做法〕
+/// 与 A10 的 `HelperLookup`（结构上禁止 PATH 兜底）是同一个思路。
+///
+/// # 参数
+/// - `backend`: 窥视后端（真实用 `PipePeekBackend`）
+/// - `reader`: 读端（真实用同一个管道的读端 File）
+/// - `deadline`: 绝对截止时间
+/// - `max_frame_len`: 单帧上限
+///
+/// # ★★★ 为什么 backend 和 reader 要分开传
+/// `PeekNamedPipe` 需要**句柄**；`read_frame` 需要 `Read` ——
+/// 二者指向**同一个管道**，但类型不同（`HANDLE` vs `File`）→
+/// 用两个参数表达「同一个管道的两种视图」。
+///
+/// 〔★ 若传成两个不同管道 → 窥视看到的和读到的不是一回事 →
+/// 这正是 codex `runner_client.rs` 里 `pipe_read` 同时用于两者的原因。〕
+pub fn read_frame_when_ready<R: Read, T: for<'de> Deserialize<'de>>(
+    backend: &mut dyn PeekBackend,
+    reader: R,
+    deadline: std::time::Instant,
+    max_frame_len: usize,
+) -> Result<Option<T>, ReadReadyError> {
+    /* ① ★★★★★ 先等完整帧（不能跳过这一步） */
+    match wait_for_complete_frame(backend, deadline, max_frame_len) {
+        Ok(WaitOutcome::Complete) => { /* 可以安全读了 */ }
+        Ok(WaitOutcome::TimedOut { waited_ms }) => {
+            return Err(ReadReadyError::WaitTimeout { waited_ms });
+        }
+        Err(e) => {
+            /*
+             * ★★★ 区分「窥视失败」与「帧头非法」——
+             * 前者是环境问题（可重试），后者是协议问题（对端有 bug）。
+             */
+            if e.starts_with("帧声明长度") {
+                return Err(ReadReadyError::BadFrame(e));
+            }
+            return Err(ReadReadyError::Peek(e));
+        }
+    }
+
+    /* ② 再读（此时保证不会因为帧不完整而阻塞） */
+    read_frame(reader).map_err(|e| ReadReadyError::Frame(format!("{e:?}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1656,6 +1751,249 @@ mod tests {
 
         assert_eq!(read, 0, "★★ 空管道读到 0 字节");
         assert_eq!(avail, 0, "★★ 空管道可用 0 字节");
+    }
+
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G10-wire：read_frame_when_ready（等帧 + 读帧钉在一起）
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn when_ready_reads_frame_after_wait() {
+        /*
+         * ★★★★★ 核心：先等完整帧 → 再读 → 得到消息。
+         *
+         * 〔用 Mock peek + 内存 reader〕
+         * Mock 声明「完整帧已到」→ read_frame 从内存读到。
+         */
+        use std::io::Write;
+
+        /* 造一个完整帧 */
+        let msg = RunnerEvent::Exit {
+            payload: ExitPayload { exit_code: 0, timed_out: false },
+        };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &msg).expect("写帧");
+
+        let frame_len = buf.len() - 4;
+        let mut backend = MockPeek::new(vec![(4, buf.len() as u32, frame_len as u32)]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, buf.as_slice(), deadline, MAX_FRAME_LEN);
+
+        assert!(r.is_ok(), "★★★★★ 应成功读到: {r:?}");
+        assert!(r.unwrap().is_some(), "★★ 应有消息");
+        assert_eq!(backend.calls, 1, "★★ 只该窥视一次");
+    }
+
+    #[test]
+    fn when_ready_returns_timeout_when_frame_incomplete() {
+        /*
+         * ★★★★★ 关键的**安全属性**：
+         * 帧不完整 → **超时返回**，而不是去 read_frame（那会永久阻塞）。
+         *
+         * 〔怎么证明「没去读」〕
+         * 用一个**空 reader** —— 若代码真去读了，read_frame 会返回 Ok(None)（EOF）→
+         * 结果会是 Ok(None) 而不是 Err(WaitTimeout)。
+         */
+        /* Mock：头读满（声明 100 字节）但只有 4 字节可用 → 不完整 */
+        let mut backend = MockPeek::new(vec![(4, 4, 100)]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &[][..], deadline, MAX_FRAME_LEN);
+
+        match r {
+            Err(ReadReadyError::WaitTimeout { .. }) => { /* ★ 期望 */ }
+            other => panic!("★★★★★ 应 WaitTimeout（不能去读帧），实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn when_ready_propagates_peek_error() {
+        /* ★★ 窥视失败 → 立即报错，不尝试读帧。 */
+        let mut backend = MockPeek::failing();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &[][..], deadline, MAX_FRAME_LEN);
+
+        match r {
+            Err(ReadReadyError::Peek(_)) => { /* ★ 期望 */ }
+            other => panic!("★★ 应 Peek 错误，实际 {other:?}"),
+        }
+        assert_eq!(backend.calls, 1, "★★ 只窥视一次");
+    }
+
+    #[test]
+    fn when_ready_reports_bad_frame_not_peek_error() {
+        /*
+         * ★★★ 帧头非法（超长）→ 必须是 `BadFrame`，**不是** `Peek`。
+         *
+         * 〔为什么区分〕
+         * · `Peek` = 环境问题（管道坏了）→ 可重试
+         * · `BadFrame` = 协议问题（对端有 bug）→ 不该重试
+         */
+        let huge = MAX_FRAME_LEN + 1;
+        let mut backend = MockPeek::new(vec![(4, (4 + huge) as u32, huge as u32)]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &[][..], deadline, MAX_FRAME_LEN);
+
+        match r {
+            Err(ReadReadyError::BadFrame(_)) => { /* ★ 期望 */ }
+            other => panic!("★★★ 应 BadFrame，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn when_ready_reports_frame_error_for_truncated_stream() {
+        /*
+         * ★★★ 窥视说「完整」，但 reader 里数据不足 → Frame 错误。
+         *
+         * 〔真实场景〕窥视与读取之间**对端关闭了管道** →
+         * 窥视时数据在，读的时候没了 → 截断。
+         */
+        /* Mock 说完整（声明 100 字节），但只给 4 字节的 reader */
+        let mut backend = MockPeek::new(vec![(4, 4 + 100, 100)]);
+
+        let mut partial = Vec::new();
+        partial.extend_from_slice(&100u32.to_le_bytes()); /* 只有头 */
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, partial.as_slice(), deadline, MAX_FRAME_LEN);
+
+        match r {
+            Err(ReadReadyError::Frame(_)) => { /* ★ 期望 */ }
+            other => panic!("★★★ 应 Frame 错误（截断），实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn when_ready_returns_none_on_clean_eof() {
+        /*
+         * ★★★ 边界：窥视说完整，但 reader 立刻 EOF → `Ok(None)`（正常结束）。
+         *
+         * 〔Mock 声明 0 长度帧 → 完整；reader 空 → EOF〕
+         */
+        let mut backend = MockPeek::new(vec![(4, 4, 0)]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &[][..], deadline, MAX_FRAME_LEN);
+
+        /* ★ 空 reader → read_frame 返回 Ok(None) */
+        assert_eq!(r, Ok(None), "★★ 干净 EOF 应 Ok(None)");
+    }
+
+    #[test]
+    fn read_ready_error_kinds_are_distinct() {
+        /* ★★★ 四类错误必须能区分（调用方据此决定重试与否）。 */
+        let errs = [
+            ReadReadyError::WaitTimeout { waited_ms: 100 },
+            ReadReadyError::Peek("p".to_string()),
+            ReadReadyError::BadFrame("b".to_string()),
+            ReadReadyError::Frame("f".to_string()),
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 4, "★★★ 四类解释必须互不相同");
+
+        /* ★ 只有 WaitTimeout 算超时 */
+        assert!(errs[0].is_timeout());
+        for e in &errs[1..] {
+            assert!(!e.is_timeout(), "★★ {:?} 不该算超时", e);
+        }
+    }
+
+    #[test]
+    fn timeout_explanation_mentions_both_causes() {
+        /*
+         * ★★ 超时解释必须说明**两种可能原因**：
+         * 对端崩溃 / 只写了一半。
+         */
+        let msg = ReadReadyError::WaitTimeout { waited_ms: 500 }.explain();
+        assert!(msg.contains("500"), "★ 应含等待时长: {msg}");
+        assert!(msg.contains("崩溃"), "★★ 应提到对端可能崩溃: {msg}");
+        assert!(msg.contains("一半"), "★★ 应提到只写了一半: {msg}");
+    }
+
+    /* ── ★★★★★ 真实管道端到端（本项最重要的测试）── */
+
+    #[test]
+    fn real_pipe_end_to_end_read_when_ready() {
+        /*
+         * ★★★★★ 真实执行：
+         * 写一个完整帧到匿名管道 → `read_frame_when_ready` 应读到。
+         *
+         * 〔这是 G10-wire 的端到端验收〕
+         * 窥视后端用真实的 `PeekNamedPipe`；reader 用同一个管道的读端。
+         */
+        use std::io::Write;
+
+        let (mut read_end, mut write_end) = make_pipe();
+
+        /* 写入一个完整的 RunnerEvent 帧 */
+        let msg = RunnerEvent::Exit {
+            payload: ExitPayload { exit_code: 7, timed_out: false },
+        };
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &msg).expect("编码帧");
+        write_end.write_all(&frame).expect("写管道");
+        write_end.flush().expect("flush");
+
+        let mut backend = unsafe { PipePeekBackend::new(pipe_handle(&read_end)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &mut read_end, deadline, MAX_FRAME_LEN);
+
+        assert!(r.is_ok(), "★★★★★ 真实管道端到端应成功: {r:?}");
+        let got = r.unwrap().expect("应有消息");
+        assert_eq!(got, msg, "★★★★★ 读到的消息应与写入的一致");
+    }
+
+    #[test]
+    fn real_pipe_end_to_end_timeout_for_header_only() {
+        /*
+         * ★★★★★ 真实执行：只写长度头（不写 payload）→
+         * `read_frame_when_ready` 必须**超时**，而不是永久阻塞。
+         *
+         * 〔这就是 G10-wire 要解决的原始问题〕
+         */
+        use std::io::Write;
+
+        let (read_end, mut write_end) = make_pipe();
+
+        /* 只写头：声明 200 字节 payload，一个都不写 */
+        write_end.write_all(&200u32.to_le_bytes()).expect("写头");
+        write_end.flush().expect("flush");
+
+        let mut backend = unsafe { PipePeekBackend::new(pipe_handle(&read_end)) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(80);
+
+        let mut reader = read_end;
+        let start = std::time::Instant::now();
+        let r: Result<Option<RunnerEvent>, ReadReadyError> =
+            read_frame_when_ready(&mut backend, &mut reader, deadline, MAX_FRAME_LEN);
+        let elapsed = start.elapsed();
+
+        match r {
+            Err(ReadReadyError::WaitTimeout { .. }) => { /* ★ 期望 */ }
+            other => panic!("★★★★★ 只有头时 must 超时，实际 {other:?}"),
+        }
+
+        /*
+         * ★★★ 关键：必须在 deadline 附近返回，**不能是永久阻塞**。
+         * 给 2 秒余量（CI 抖动）。若真的永久阻塞 → 测试会挂到 harness 超时。
+         */
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ 必须在 deadline 附近返回，实际 {elapsed:?}"
+        );
     }
 
 }

@@ -77,6 +77,7 @@ const MAPPING = {
   '.bt-backup-g10': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-g4': 'sandbox/src/setup_helper.rs',
   '.bt-backup-g5': 'sandbox/src/acl_grant.rs',
+  '.bt-backup-g10w': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
