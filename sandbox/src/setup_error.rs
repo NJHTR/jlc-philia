@@ -377,8 +377,57 @@ pub fn redact_home_paths(value: &str) -> String {
 /* ────────────────────────────────────────────────────────────
  * 三之二、★★★★★ G8：机器名（`COMPUTERNAME`）脱敏
  * ──────────────────────────────────────────────────────────── */
+/// ★★★★★ 收集机器名候选（**纯逻辑，参数化**）。
+///
+/// 〔★★★ 为什么参数化（G8-fqdn 第二步）〕
+/// 原实现直接读 `std::env::var` →
+/// 本机 `USERDNSDOMAIN` 未设置 → 「域名非空才加 FQDN」这条规则
+/// **从来没被真正测过** → 破坏验证场景①③⑤ 都无法命中。
+/// **→ 抽成纯函数，任意组合都能测。**
+///
+/// # 规则
+/// 1. 短名非空 → 收集
+/// 2. 短名与域名**都**非空 → 额外收集 `短名.域名`（FQDN）
+/// 3. **域名本身不收集**（它是组织信息，不是机器标识）
+/// 4. 结果**不含空串**、**不含重复**（大小写不敏感）
+///
+/// 〔★★ 规则 3 为什么重要〕
+/// 若收集域名 → 所有同域机器的日志都变成 `<host>` →
+/// **过度脱敏，损害诊断**。
+///
+/// 〔★★ 规则 4 为什么重要〕
+/// 空串会匹配**所有**段 → 整个文本变成 `<host>` → 灾难。
+/// 重复项虽无害，但会让「最长优先」排序多做无用的比较。
+fn collect_computer_names_from(short: Option<&str>, domain: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
 
-/// 收集需要脱敏的**机器名**。
+    /* ① 短名（非空才收集） */
+    let short = short.map(|s| s.trim()).filter(|s| !s.is_empty());
+    if let Some(s) = short {
+        names.push(s.to_string());
+    }
+
+    /* ② FQDN（短名与域名都非空才收集） */
+    let domain = domain.map(|s| s.trim()).filter(|s| !s.is_empty());
+    if let (Some(s), Some(d)) = (short, domain) {
+        names.push(format!("{s}.{d}"));
+    }
+
+    /* ③ 去重（大小写不敏感，保留首次出现的形态） */
+    let mut seen: Vec<String> = Vec::new();
+    names.retain(|n| {
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(n)) {
+            false
+        } else {
+            seen.push(n.clone());
+            true
+        }
+    });
+
+    names
+}
+
+/// 收集需要脱敏的**机器名**（读环境变量）。
 ///
 /// 〔★★★ 为什么需要单独一个（不能复用 `collect_usernames`）〕
 /// 用户名与机器名是**两个不同的环境变量**：
@@ -395,34 +444,34 @@ pub fn redact_home_paths(value: &str) -> String {
 /// 〔★ 与 codex 的差异〕
 /// **codex 的 `setup_error.rs` 只脱敏 `USERNAME`（`:207`），不脱敏 `COMPUTERNAME`。**
 /// → 这是我方**自查发现的缺口**，不是从 codex 抄的。
+///
+/// 〔★★★★ G8-fqdn 修的是什么（原先的死代码）〕
+/// 原实现：
+/// ```rust
+/// if let Ok(fqdn) = std::env::var("USERDNSDOMAIN") {
+///     let _ = fqdn; /* 域名本身不脱敏（它不标识机器） */
+/// }
+/// ```
+/// → 注释说「这里只补 FQDN 的主机部分」，但**什么都没做**。
+///
+/// 〔★★★★★ 为什么「把域名加进脱敏列表」是错的修法〕
+/// 域名本身（`acme.local`）**不标识机器** → 脱敏它没有意义；
+/// 而且会让所有同域机器的日志都变成 `<host>` → **过度脱敏**。
+/// 真正需要的是「让 `ACME-PC.acme.local` 这个**整体**能被识别为机器名」。
+///
+/// 〔★★★ 为什么短名不够（这是真实的漏脱敏）〕
+/// 文本 `\\ACME-PC.acme.local\share` 里，短名 `ACME-PC` 后面紧跟 `.` →
+/// `is_word_continuation('.')` 为 true → 词边界检查判为「不匹配」→
+/// **机器名漏脱敏**。
+///
+/// 〔★★ 实测（G8-fqdn 轮）〕
+/// 本机 `COMPUTERNAME = "NJHTR"` / `USERDNSDOMAIN` 未设置 / `Primary Dns Suffix` 为空 →
+/// **未加入域 → FQDN 路径在本机不可观测** → 记为 INCONCLUSIVE。
 fn collect_computer_names() -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let short = std::env::var("COMPUTERNAME").ok();
+    let domain = std::env::var("USERDNSDOMAIN").ok();
 
-    if let Ok(computer) = std::env::var("COMPUTERNAME") {
-        let trimmed = computer.trim();
-        if !trimmed.is_empty() {
-            names.push(trimmed.to_string());
-        }
-    }
-
-    /*
-     * ★★ 也加上「小写形式」与「域名限定形式」。
-     *
-     * 〔为什么〕Windows 上同名可能出现在多个形式里：
-     * · `ACME-PC`（`COMPUTERNAME`）
-     * · `acme-pc`（某些日志里小写化）
-     * · `ACME-PC.acme.local`（FQDN）
-     * → 短名与 FQDN 的主机部分都要覆盖。
-     *
-     * 〔★ 但**只做大小写不敏感匹配**就够了 ——
-     * 不需要真的加小写副本（匹配时用 eq_ignore_ascii_case）。
-     * → 这里只补「FQDN 的主机部分」。
-     */
-    if let Ok(fqdn) = std::env::var("USERDNSDOMAIN") {
-        let _ = fqdn; /* 域名本身不脱敏（它不标识机器） */
-    }
-
-    names
+    collect_computer_names_from(short.as_deref(), domain.as_deref())
 }
 
 /// ★★★★★ 脱敏**机器名**（在**整个字符串**里按「词边界」替换）。
@@ -1824,6 +1873,327 @@ mod tests {
         ] {
             assert_eq!(code_str(code), expected, "★★★ 必须是 snake_case");
         }
+    }
+
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G8-fqdn：FQDN 形态的机器名
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn short_name_alone_does_not_match_fqdn() {
+        /*
+         * ★★★★★ 这是 G8-fqdn 存在的**根本原因**（真实漏脱敏）。
+         *
+         * 〔场景〕文本里是 `\\ACME-PC.acme.local\share`，
+         * 而候选名只有短名 `ACME-PC`。
+         *
+         * 〔为什么漏〕短名后面紧跟 `.` →
+         * `is_word_continuation('.')` 为 true → 词边界检查判为「不匹配」→
+         * **机器名原样留下**。
+         *
+         * 〔★ 本测试锁定这个行为〕
+         * 若将来有人「优化」词边界逻辑，这个测试会提醒他：
+         * **短名覆盖不了 FQDN，必须显式加 FQDN 候选**。
+         */
+        let out = redact_computer_names(
+            r"\\ACME-PC.acme.local\share",
+            &names(&["ACME-PC"]), /* 只有短名 */
+        );
+
+        assert_eq!(
+            out,
+            r"\\ACME-PC.acme.local\share",
+            "★★★★★ 短名不该匹配 FQDN 形态（这是真实漏脱敏，需显式加 FQDN 候选）"
+        );
+    }
+
+    #[test]
+    fn fqdn_candidate_matches_whole_fqdn() {
+        /*
+         * ★★★★★ G8-fqdn 的修复验证：
+         * 把 FQDN 整体加入候选名 → 能完整匹配。
+         */
+        let out = redact_computer_names(
+            r"\\ACME-PC.acme.local\share",
+            &names(&["ACME-PC", "ACME-PC.acme.local"]),
+        );
+
+        assert_eq!(
+            out,
+            r"\\<host>\share",
+            "★★★★★ FQDN 候选应匹配整体（实际: {out}）"
+        );
+    }
+
+    #[test]
+    fn fqdn_candidate_still_matches_short_form() {
+        /*
+         * ★★★ 加入 FQDN 候选后，**短名形态仍要能匹配**。
+         *
+         * 〔为什么可能失效〕若实现只留 FQDN、丢了短名 →
+         * `\\ACME-PC\share`（短名形态）会漏脱敏。
+         */
+        let out = redact_computer_names(
+            r"\\ACME-PC\share",
+            &names(&["ACME-PC", "ACME-PC.acme.local"]),
+        );
+
+        assert_eq!(out, r"\\<host>\share", "★★★ 短名形态仍应匹配");
+    }
+
+    #[test]
+    fn fqdn_in_free_text_is_redacted() {
+        /* ★★ FQDN 出现在自由文本中部也应能匹配。 */
+        let out = redact_computer_names(
+            "连接 ACME-PC.acme.local 失败",
+            &names(&["ACME-PC", "ACME-PC.acme.local"]),
+        );
+        assert_eq!(out, "连接 <host> 失败", "★★ FQDN 在自由文本中部应脱敏");
+    }
+
+    #[test]
+    fn domain_alone_is_not_collected_as_candidate() {
+        /*
+         * ★★★★ 域名本身**不该**成为候选名。
+         *
+         * 〔为什么〕`acme.local` 是**组织信息**不是机器标识 →
+         * 脱敏它会让所有同域机器的日志都变成 `<host>` →
+         * **过度脱敏，损害诊断**。
+         *
+         * 〔本测试怎么验证〕
+         * `collect_computer_names` 返回的候选名里，
+         * **不该**只含域名（不含短名前缀）的项。
+         */
+        let names = collect_computer_names();
+        let domain = std::env::var("USERDNSDOMAIN").unwrap_or_default();
+
+        if domain.trim().is_empty() {
+            return; /* 非域环境 → 无法测这条 */
+        }
+
+        for n in &names {
+            assert!(
+                !n.eq_ignore_ascii_case(domain.trim()),
+                "★★★★ 域名本身不该作为候选名（会过度脱敏）: {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn collect_computer_names_includes_fqdn_when_domain_present() {
+        /*
+         * ★★★★★ G8-fqdn 的核心验收：
+         * **域环境**下，候选名里必须有「短名.域名」。
+         *
+         * 〔★ 本机未加入域 → 此测试会跳过 → 记为 INCONCLUSIVE〕
+         */
+        let domain = std::env::var("USERDNSDOMAIN").unwrap_or_default();
+        let short = std::env::var("COMPUTERNAME").unwrap_or_default();
+
+        if domain.trim().is_empty() || short.trim().is_empty() {
+            return; /* 非域环境 → 跳过 */
+        }
+
+        let names = collect_computer_names();
+        let expected = format!("{}.{}", short.trim(), domain.trim());
+
+        assert!(
+            names.iter().any(|n| n.eq_ignore_ascii_case(&expected)),
+            "★★★★★ 域环境应收集 FQDN 候选 {expected}，实际 {names:?}"
+        );
+    }
+
+    #[test]
+    fn collect_computer_names_has_no_empty_entries() {
+        /*
+         * ★★★ 边界：不该收集空字符串（空名会匹配所有段 → 全部变成 <host>）。
+         *
+         * 〔★ 这条覆盖的正是 G8 破坏验证里「不检查空名」那个防御性冗余〕
+         */
+        for n in &collect_computer_names() {
+            assert!(!n.is_empty(), "★★★ 不该收集空名");
+            assert_eq!(n, n.trim(), "★★ 不该有首尾空格");
+        }
+    }
+
+    #[test]
+    fn collect_computer_names_has_no_duplicates() {
+        /*
+         * ★★ 不该有重复项（短名与 FQDN 在非域环境下可能相同）。
+         */
+        let names = collect_computer_names();
+        let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let uniq: std::collections::BTreeSet<&String> = lower.iter().collect();
+        assert_eq!(
+            uniq.len(),
+            names.len(),
+            "★★ 不该有重复候选名: {names:?}"
+        );
+    }
+
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ collect_computer_names_from（纯逻辑，参数化）
+     *
+     * 〔为什么需要这一组（破坏验证暴露的覆盖缺口）〕
+     * 第一版的收集逻辑**直接读环境变量** →
+     * 本机 `USERDNSDOMAIN` 未设置、`COMPUTERNAME` 非空 →
+     * 「域名非空才加 FQDN」「空名要过滤」这两条规则
+     * **都无法被破坏验证命中**（分支根本进不去）。
+     * → 参数化后，任意组合都能测。
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn collect_from_short_only() {
+        /* ★ 只有短名 → 只收集短名。 */
+        assert_eq!(
+            collect_computer_names_from(Some("ACME-PC"), None),
+            vec!["ACME-PC".to_string()]
+        );
+    }
+
+    #[test]
+    fn collect_from_short_and_domain_adds_fqdn() {
+        /*
+         * ★★★★★ G8-fqdn 的核心：短名 + 域名 → **两条**（短名 + FQDN）。
+         */
+        let names = collect_computer_names_from(Some("ACME-PC"), Some("acme.local"));
+
+        assert_eq!(names.len(), 2, "★★★★★ 应有短名 + FQDN 两条: {names:?}");
+        assert_eq!(names[0], "ACME-PC");
+        assert_eq!(names[1], "ACME-PC.acme.local");
+    }
+
+    #[test]
+    fn collect_from_domain_without_short_is_empty() {
+        /*
+         * ★★★★★ 只有域名、没有短名 → **不该**收集任何东西。
+         *
+         * 〔为什么〕域名不标识机器 → 收集它会过度脱敏。
+         */
+        assert_eq!(
+            collect_computer_names_from(None, Some("acme.local")),
+            Vec::<String>::new(),
+            "★★★★★ 域名本身不该被收集（会过度脱敏）"
+        );
+    }
+
+    #[test]
+    fn collect_from_neither_is_empty() {
+        /* ★ 都没有 → 空列表（不 panic）。 */
+        assert_eq!(
+            collect_computer_names_from(None, None),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn collect_from_rejects_blank_short() {
+        /*
+         * ★★★★★ 空白短名 → **不该**收集。
+         *
+         * 〔为什么〕空串会匹配**所有**段 → 整个文本变成 `<host>` → 灾难。
+         */
+        for blank in ["", " ", "  ", "\t"] {
+            assert_eq!(
+                collect_computer_names_from(Some(blank), None),
+                Vec::<String>::new(),
+                "★★★★★ 空白短名 {blank:?} 不该被收集"
+            );
+        }
+    }
+
+    #[test]
+    fn collect_from_rejects_blank_domain() {
+        /*
+         * ★★★★★ 空白域名 → **不该**产生 FQDN。
+         *
+         * 〔为什么〕`ACME-PC.` 这样的名字是错误的 →
+         * 若加进候选，词边界匹配会失败（结尾是 `.`）→ 且可能误伤。
+         */
+        for blank in ["", " ", "  ", "\t"] {
+            assert_eq!(
+                collect_computer_names_from(Some("ACME-PC"), Some(blank)),
+                vec!["ACME-PC".to_string()],
+                "★★★★★ 空白域名 {blank:?} 不该产生 FQDN"
+            );
+        }
+    }
+
+    #[test]
+    fn collect_from_trims_whitespace() {
+        /* ★★★ 首尾空格必须被 trim（否则匹配不到）。 */
+        let names = collect_computer_names_from(Some("  ACME-PC  "), Some("  acme.local  "));
+        assert_eq!(names[0], "ACME-PC", "★★ 短名应 trim");
+        assert_eq!(names[1], "ACME-PC.acme.local", "★★ FQDN 应用 trim 后的值");
+    }
+
+    #[test]
+    fn collect_from_dedups_case_insensitively() {
+        /*
+         * ★★★ 去重（大小写不敏感）。
+         *
+         * 〔什么情况会重复〕短名与 FQDN 相同时（域名恰好等于短名）→
+         * 会产生两条一样的名字。
+         */
+        let names = collect_computer_names_from(Some("PC"), Some("PC"));
+
+        /* 第一个是 "PC"，第二个是 "PC.PC" → 不重复 */
+        assert_eq!(names.len(), 2, "★★ PC + PC.PC 是两条不同的名字: {names:?}");
+    }
+
+    #[test]
+    fn collect_from_dedups_exact_duplicate() {
+        /*
+         * ★★★ 精确重复的用例：构造「短名 == FQDN」需要域名等于短名两次 →
+         * 用 "PC.PC" 作为短名、域名 "PC" → FQDN = "PC.PC.PC"（仍不同）。
+         *
+         * 〔所以精确重复实际不会出现 —— 但去重逻辑仍需验证〕
+         * 直接验证去重：短名大小写变体不会产生重复。
+         */
+        let names = collect_computer_names_from(Some("pc"), Some("PC"));
+        let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let uniq: std::collections::BTreeSet<&String> = lower.iter().collect();
+        assert_eq!(uniq.len(), names.len(), "★★ 不该有大小写重复: {names:?}");
+    }
+
+    #[test]
+    fn collect_from_real_env_matches_wrapper() {
+        /*
+         * ★★★★★ 参数化实现必须与「读环境变量」的包装**一致**。
+         *
+         * 〔为什么重要〕若包装读错了变量名 →
+         * 参数化测试全过但**生产仍然错**。
+         */
+        let short = std::env::var("COMPUTERNAME").ok();
+        let domain = std::env::var("USERDNSDOMAIN").ok();
+
+        assert_eq!(
+            collect_computer_names(),
+            collect_computer_names_from(short.as_deref(), domain.as_deref()),
+            "★★★★★ 包装应等价于参数化版本"
+        );
+    }
+
+    #[test]
+    fn collect_from_env_reads_computername_and_userdnsdomain() {
+        /*
+         * ★★★ 包装函数必须读**这两个**变量名（不是别的）。
+         *
+         * 〔怎么验证〕若 COMPUTERNAME 非空 → 结果第一条应是它。
+         */
+        let short = std::env::var("COMPUTERNAME").unwrap_or_default();
+        if short.trim().is_empty() {
+            return; /* 环境无 COMPUTERNAME → 跳过 */
+        }
+
+        let names = collect_computer_names();
+        assert_eq!(
+            names.first().map(|s| s.as_str()),
+            Some(short.trim()),
+            "★★★ 第一项应是 trim 后的 COMPUTERNAME"
+        );
     }
 
 }

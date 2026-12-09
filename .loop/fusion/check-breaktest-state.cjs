@@ -1,5 +1,16 @@
 const fs = require('fs');
 const path = require('path');
+/*
+ * ★★★★★ 运行模式（本轮修复）。
+ *
+ * 〔为什么要区分〕实测发现：破坏测试**正在运行**时调用本脚本 →
+ * 它把源文件强行恢复 → 正在跑的测试读到正常代码 → **结果完全不可信**。
+ *
+ * 〔修法〕默认**只报告**，恢复需要显式 `--repair`。
+ * **「静默修改源文件」不该是默认行为。**
+ */
+const REPAIR = process.argv.includes('--repair');
+
 
 /*
  * ★★★ 破坏验证的**中断状态检查器**。
@@ -78,6 +89,7 @@ const MAPPING = {
   '.bt-backup-g4': 'sandbox/src/setup_helper.rs',
   '.bt-backup-g5': 'sandbox/src/acl_grant.rs',
   '.bt-backup-g10w': 'sandbox/src/ipc_framed.rs',
+  '.bt-backup-g8f': 'sandbox/src/setup_error.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
@@ -101,6 +113,7 @@ function main() {
   }
 
   let recovered = 0;
+let leftForManual = 0;
   let unknown = 0;
 
   for (const b of backups) {
@@ -127,23 +140,69 @@ function main() {
       fs.unlinkSync(bakPath);
       try { fs.unlinkSync(bakPath + '.active'); } catch (e) {}
     } else {
-      console.log(`⚠⚠ ${b}: 源文件 ${src} **与 backup 不一致** → 从 backup 恢复`);
-      fs.writeFileSync(src, bak, 'utf8');
-      fs.unlinkSync(bakPath);
-      try { fs.unlinkSync(bakPath + '.active'); } catch (e) {}
-      recovered++;
+      /*
+       * ★★★★★ 本轮修复：默认**只报告**，恢复需要 `--repair`。
+       *
+       * 〔为什么〕实测：破坏测试**正在运行**时调用本脚本 →
+       * 它把源文件强行恢复 → 正在跑的测试读到正常代码 →
+       * **结果完全不可信**（破坏可能「没被捕获」，其实是破坏被抹掉了）。
+       *
+       * 〔★★ 更危险的地方〕这个失败是**静默的** ——
+       * 结果看起来是「通过/不通过」但实际无意义。
+       *
+       * 〔★ 正确做法〕
+       * · 核验脚本在「构建产物检查」里调用 → 那时破坏测试一定已结束
+       * · 若真残留，**报告出来让人工决定**，比静默修改安全
+       * · 破坏测试**自己**的 finally 已恢复源文件 → 残留是罕见情况
+       * **→「静默修改源文件」不该是默认行为。**
+       */
+      if (REPAIR) {
+        console.log(`⚠⚠ ${b}: 源文件 ${src} **与 backup 不一致** → (--repair) 从 backup 恢复`);
+        fs.writeFileSync(src, bak, 'utf8');
+        fs.unlinkSync(bakPath);
+        try { fs.unlinkSync(bakPath + '.active'); } catch (e) {}
+        recovered++;
+      } else {
+        console.log(`❌ ${b}: 源文件 ${src} **与 backup 不一致** → 疑似中断残留`);
+        console.log(`   → 未修改任何文件（只报告）。`);
+        console.log(`   → 若确认**没有**破坏测试在运行，用 --repair 恢复：`);
+        console.log(`      node .loop/fusion/check-breaktest-state.cjs --repair`);
+        recovered++;
+        leftForManual++;
+      }
     }
   }
 
+  /*
+   * ★★★ 本轮第二个修复：删除 `.active` 标记也必须受 `--repair` 控制。
+   *
+   * 〔为什么〕第一版无条件删除 →
+   * **正在运行的破坏测试**失去标记 → 它自己的 finally 清理会失效 →
+   * 下一轮检查可能把「残留的备份」当垃圾处理。
+   *
+   * 〔★ 这与「静默恢复源文件」是同一类问题〕
+   * **默认模式不该对任何文件做修改。**
+   */
   for (const m of markers) {
-    console.log(`⚠ ${m}: 中断标记残留 → 清理`);
-    try { fs.unlinkSync(path.join(FUSION, m)); } catch (e) {}
+    if (REPAIR) {
+      console.log(`⚠ ${m}: 中断标记残留 → (--repair) 清理`);
+      try { fs.unlinkSync(path.join(FUSION, m)); } catch (e) {}
+    } else {
+      console.log(`❌ ${m}: 中断标记残留 —— **未删除**（只报告）`);
+      console.log(`   → 若确认没有破坏测试在运行：--repair`);
+      leftForManual++;
+    }
   }
 
   /* 最终校验：源文件是否还有编译错误（不做完整构建，太慢） */
   console.log('\n=== 结论 ===');
+  if (leftForManual > 0) {
+    console.log(`❌ ${leftForManual} 个源文件疑似中断残留 —— **未修改任何文件**`);
+    console.log(`   → 若确认没有破坏测试在运行：--repair`);
+    return 1;
+  }
   if (recovered > 0) {
-    console.log(`⚠ 恢复了 ${recovered} 个源文件 —— **请重跑对应的破坏验证**`);
+    console.log(`⚠ 恢复了 ${recovered} 个源文件（--repair）—— **请重跑对应的破坏验证**`);
     return 1;
   }
   if (unknown > 0) {
