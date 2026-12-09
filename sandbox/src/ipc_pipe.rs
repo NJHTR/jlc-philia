@@ -1543,6 +1543,153 @@ pub fn orchestrate(
     })
 }
 
+/* ----------------------------------------------------------------
+ * 六、IPC-client 第七阶段：业务闭环（握手 + 会话）
+ * ---------------------------------------------------------------- */
+
+/// 握手失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandshakeError {
+    /// 建管道 / 启动 / 连接失败（来自 [`orchestrate`]）。
+    Orchestration(OrchestrationError),
+    /// 发请求失败。
+    Send(SessionIoError),
+    /// 读 ready 超时。
+    ReadyTimeout { waited_ms: u64 },
+    /// 对端在 ready 之前关闭了管道。
+    ClosedBeforeReady,
+    /// 对端发来的第一条消息**不是** `SpawnReady`。
+    UnexpectedFirstMessage(String),
+}
+
+impl From<OrchestrationError> for HandshakeError {
+    fn from(e: OrchestrationError) -> Self {
+        Self::Orchestration(e)
+    }
+}
+
+impl HandshakeError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Orchestration(e) => e.explain(),
+            Self::Send(e) => format!("发送握手请求失败: {}", e.explain()),
+            Self::ReadyTimeout { waited_ms } => {
+                format!("等待 helper 就绪超时（{waited_ms} ms）—— helper 可能启动失败或未读取管道")
+            }
+            Self::ClosedBeforeReady => {
+                "helper 在报告就绪之前关闭了管道 —— 可能启动即崩溃".to_string()
+            }
+            Self::UnexpectedFirstMessage(m) => {
+                format!("期望 helper 先发 SpawnReady，实际收到: {m}")
+            }
+        }
+    }
+}
+
+/// ★★★★★ 完整的 helper 握手：建管道 -> 启动 -> 连接 -> **发请求 -> 读 ready**。
+///
+/// 来源：codex `elevated/runner_client.rs:456-484`（`spawn_runner_transport` 的启动闭包）
+/// ```rust
+/// let startup_result = (|| -> Result<()> {
+///     connect_pipe_with_timeout(h_pipe_in,  expected_runner_pid, "pipe-in")?;   // ①连接
+///     connect_pipe_with_timeout(h_pipe_out, expected_runner_pid, "pipe-out")?;  // ②连接
+///     transport.send_spawn_request(spawn_request)?;                             // ③发请求
+///     transport.read_spawn_ready()?;                                            // ④读 ready
+///     Ok(())
+/// })();
+/// if let Err(err) = startup_result {
+///     TerminateProcess(pi.hProcess, 1);    // ★ 失败终止
+///     return Err(err);
+/// }
+/// ```
+///
+/// 〔★★★★★ 为什么「先连接两条管道，再发请求」〕
+/// 连接的顺序是 codex 的 `:462-463`；
+/// 若在连接**之前**发请求 -> 数据写进管道缓冲区但**对端还没连上** ->
+/// 在某些时序下会丢失 / 阻塞 -> **必须先握手再发消息**。
+///
+/// 〔★★★ 失败必须 terminate（`orchestrate` 已处理连接失败；本函数处理「发请求/读 ready」失败）〕
+/// 否则 helper 已在跑且等管道 -> **孤儿进程**。
+///
+/// # 返回
+/// - `Ok(IpcSession)`：握手完成，可以开始业务收发
+/// - `Err(HandshakeError)`：任一阶段失败（**已终止 helper**）
+pub fn handshake(
+    spawner: &mut dyn HelperSpawner,
+    allowed_sid: &str,
+    request: &crate::ipc_framed::ParentCommand,
+    connect_deadline: std::time::Instant,
+    ready_deadline: std::time::Instant,
+) -> Result<IpcSession, HandshakeError> {
+    /* ①②③ 建管道 + 启动 + 连接（orchestrate 负责） */
+    let mut session = orchestrate(spawner, allowed_sid, connect_deadline)?;
+
+    /*
+     * ④⑤ 发请求 + 读 ready。
+     *
+     * 〔★★ 用闭包包起来 -> 失败时统一 terminate〕
+     */
+    let startup = (|| -> Result<(), HandshakeError> {
+        /* 发请求（照 codex `:464`） */
+        session.send(request).map_err(HandshakeError::Send)?;
+
+        /* 读 ready（照 codex `:465`，即 `read_spawn_ready`） */
+        let got: Option<crate::ipc_framed::RunnerEvent> =
+            session.recv(ready_deadline).map_err(|e| match e {
+                SessionIoError::ReadTimeout { waited_ms } => {
+                    HandshakeError::ReadyTimeout { waited_ms }
+                }
+                other => HandshakeError::Send(other),
+            })?;
+
+        match got {
+            /*
+             * 〔★★★ 对端在 ready 之前关闭 -> 明确区分（照 codex `:202` 的 ok_or_else）〕
+             * codex 用 `"runner pipe closed before spawn_ready"` 这个消息。
+             */
+            None => Err(HandshakeError::ClosedBeforeReady),
+            Some(crate::ipc_framed::RunnerEvent::SpawnReady { .. }) => Ok(()),
+            Some(crate::ipc_framed::RunnerEvent::Error { payload }) => {
+                /*
+                 * 〔★★ 对端报告错误 -> 转成「首条消息不是 ready」但保留其内容〕
+                 */
+                Err(HandshakeError::UnexpectedFirstMessage(format!(
+                    "Error{{stage={:?}, message={}, code={:?}}}",
+                    payload.stage, payload.message, payload.windows_error_code
+                )))
+            }
+            Some(other) => Err(HandshakeError::UnexpectedFirstMessage(format!("{other:?}"))),
+        }
+    })();
+
+    if let Err(e) = startup {
+        /*
+         * ★★★★ 失败终止（照 codex `:470`）
+         *
+         * 〔★★ 为什么必须〕helper 已启动且在等管道 -> 不终止就成孤儿进程。
+         */
+        let _ = session.terminate_helper(spawner);
+        return Err(e);
+    }
+
+    Ok(session)
+}
+
+impl IpcSession {
+    /// ★★★★ 终止 helper（返回 spawner 去执行 —— 会话不持有 spawner）。
+    ///
+    /// 〔★★ 为什么放在会话上而不是直接调 spawner〕
+    /// 会话知道 helper 的 PID；spawner 知道句柄 -> 需要协作。
+    /// 〔★★★ 实际上 `orchestrate` 已经把句柄 `take` 到会话里 ->
+    /// 会话可以直接 `TerminateProcess`，**不需要 spawner**。
+    /// 这里保留 `spawner` 参数是为了让 mock 能记录 terminate 调用（可观测）。
+    pub fn terminate_helper(&self, spawner: &mut dyn HelperSpawner)
+        -> Result<(), String>
+    {
+        spawner.terminate(self.helper_pid)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2811,6 +2958,8 @@ mod tests {
         last_out: String,
         /// 持有的客户端句柄（保持连接）。
         held: Vec<OwnedHandle>,
+        /// ★ 是否在 spawn 里起一个「假 helper」线程：读一条请求并回 SpawnReady。
+        ready_on_spawn: bool,
     }
 
     impl MockSpawner {
@@ -2823,7 +2972,14 @@ mod tests {
                 last_in: String::new(),
                 last_out: String::new(),
                 held: Vec::new(),
+                ready_on_spawn: false,
             }
+        }
+
+        /// ★ 让 mock 在 spawn 里起一个假 helper（读请求 + 回 SpawnReady）。
+        fn with_ready(mut self) -> Self {
+            self.ready_on_spawn = true;
+            self
         }
     }
 
@@ -2851,6 +3007,87 @@ mod tests {
                     (Ok(a), Ok(b)) => {
                         self.held.push(a);
                         self.held.push(b);
+
+                        /*
+                         * ★★★★★ 若需要「假 helper」-> 起一个线程：
+                         * 读一条请求 -> 回 SpawnReady。
+                         *
+                         * 〔★★ 用**独立的句柄副本**〕
+                         * 不能把 held 里的句柄 move 进线程（后面测试还要用）->
+                         * 用 `CreateFileW` 再开一份客户端句柄。
+                         */
+                        if self.ready_on_spawn {
+                            use std::os::windows::io::AsRawHandle;
+
+                            /*
+                             * ★★★★★ 必须用 `DuplicateHandle` **复制**句柄。
+                             *
+                             * 〔★★★ 为什么不能重新 `CreateFileW`〕
+                             * `create_named_pipe` 用 `nMaxInstances = 1` ->
+                             * mock 已经占用了唯一实例 ->
+                             * 再 `CreateFileW` 会得到 `ERROR_PIPE_BUSY` -> **失败**。
+                             *
+                             * 〔★★★★ 为什么必须复制（不能直接 move held）〕
+                             * held 里的句柄后面测试还要用 -> move 进去会导致「已移动」。
+                             * `DuplicateHandle` 得到**独立句柄**（同一管道对象）->
+                             * 线程关闭它不影响 held。
+                             */
+                            let dupe = |h: std::os::windows::raw::HANDLE| -> Option<OwnedHandle> {
+                                use windows::Win32::Foundation::{HANDLE, CloseHandle};
+                                use windows::Win32::System::Threading::GetCurrentProcess;
+
+                                let mut out = HANDLE::default();
+                                let ok = unsafe {
+                                    windows::Win32::Foundation::DuplicateHandle(
+                                        GetCurrentProcess(),
+                                        HANDLE(h as *mut std::ffi::c_void),
+                                        GetCurrentProcess(),
+                                        &mut out,
+                                        0,
+                                        windows::Win32::Foundation::BOOL(0),
+                                        windows::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+                                    )
+                                };
+                                if ok.is_err() {
+                                    return None;
+                                }
+                                Some(unsafe { OwnedHandle::from_raw_handle(out.0 as _) })
+                            };
+
+                            let r0 = self.held[0].as_raw_handle();
+                            let r1 = self.held[1].as_raw_handle();
+
+                            if let (Some(d0), Some(d1)) = (dupe(r0), dupe(r1)) {
+                                std::thread::spawn(move || {
+                                    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+                                    let rr = d0.as_raw_handle();
+                                    let ww = d1.as_raw_handle();
+                                    let mut rf = std::mem::ManuallyDrop::new(unsafe {
+                                        <std::fs::File as FromRawHandle>::from_raw_handle(rr as _)
+                                    });
+                                    let mut wf = std::mem::ManuallyDrop::new(unsafe {
+                                        <std::fs::File as FromRawHandle>::from_raw_handle(ww as _)
+                                    });
+
+                                    /* 读请求 */
+                                    let _req: Option<crate::ipc_framed::ParentCommand> =
+                                        crate::ipc_framed::read_frame(&mut *rf).ok().flatten();
+
+                                    /* 回 SpawnReady */
+                                    let ev = crate::ipc_framed::RunnerEvent::SpawnReady {
+                                        payload: crate::ipc_framed::SpawnReady {
+                                            process_id: std::process::id(),
+                                        },
+                                    };
+                                    let _ = crate::ipc_framed::write_frame(&mut *wf, &ev);
+
+                                    /* 保持副本存活到写完 */
+                                    drop(d0);
+                                    drop(d1);
+                                });
+                            }
+                        }
                     }
                     _ => {
                         /*
@@ -3405,6 +3642,106 @@ mod tests {
             Ok(Some(code)) => assert_eq!(code, 3, "★★★ 应返回退出码 3"),
             other => panic!("★★★★ INFINITE 应等到退出，实际 {other:?}"),
         }
+    }
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第七阶段：业务闭环（handshake）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn handshake_error_explanations_are_distinct() {
+        /* 五类握手错误必须能区分。 */
+        let errs = [
+            HandshakeError::Orchestration(OrchestrationError::Spawn("s".to_string())),
+            HandshakeError::Send(SessionIoError::Write("w".to_string())),
+            HandshakeError::ReadyTimeout { waited_ms: 1 },
+            HandshakeError::ClosedBeforeReady,
+            HandshakeError::UnexpectedFirstMessage("m".to_string()),
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 5, "五类解释必须不同: {msgs:?}");
+
+        assert!(msgs[1].contains("握手请求"), "{}", msgs[1]);
+        assert!(msgs[2].contains("就绪超时"), "{}", msgs[2]);
+        assert!(msgs[3].contains("关闭"), "{}", msgs[3]);
+        assert!(msgs[4].contains("SpawnReady"), "{}", msgs[4]);
+    }
+
+    #[test]
+    fn handshake_propagates_orchestration_error() {
+        /*
+         * ★★★ orchestrate 失败 -> 直接传播，**不该** terminate（helper 没起来）。
+         */
+        let mut s = MockSpawner::new(None, false);
+
+        let req = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r = handshake(&mut s, &test_acl_sid(), &req, dl, dl);
+
+        match r {
+            Err(HandshakeError::Orchestration(_)) => { /* 期望 */ }
+            other => panic!("应 Orchestration 错误，实际 {other:?}"),
+        }
+        assert_eq!(s.terminate_calls, 0, "★★ orchestrate 失败时不该 terminate");
+    }
+
+    #[test]
+    fn real_handshake_succeeds_with_ready() {
+        /*
+         * ★★★★★ 业务闭环的成功路径：
+         * orchestrate（mock 真连管道）-> send 请求 -> 假 helper 回 SpawnReady -> 成功。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true).with_ready();
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let req = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+
+        let r = handshake(&mut s, &test_acl_sid(), &req, dl, dl);
+
+        assert!(r.is_ok(), "★★★★★ 握手应成功: {r:?}");
+        let sess = r.unwrap();
+        assert_eq!(sess.helper_pid, pid, "★ 会话应记录 PID");
+        assert_eq!(s.terminate_calls, 0, "★★ 成功时不该 terminate");
+    }
+
+    #[test]
+    fn real_handshake_times_out_without_ready() {
+        /*
+         * ★★★★★ 假 helper **不回** ready -> 必须 `ReadyTimeout`，
+         * 且**必须 terminate**（防孤儿进程）。
+         *
+         * 〔★★ 怎么造〕mock 连接管道但不起 fake helper（ready_on_spawn=false）->
+         * handshake 发请求后等 ready -> 超时。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true); /* 不 with_ready */
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let short_ready = std::time::Instant::now() + std::time::Duration::from_millis(80);
+        let req = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+
+        let r = handshake(&mut s, &test_acl_sid(), &req, dl, short_ready);
+
+        match r {
+            Err(HandshakeError::ReadyTimeout { .. }) => { /* ★ 期望 */ }
+            other => panic!("★★★★ 应 ReadyTimeout，实际 {other:?}"),
+        }
+
+        assert_eq!(
+            s.terminate_calls,
+            1,
+            "★★★★★ ready 超时必须 terminate helper（否则孤儿进程）"
+        );
     }
 
 }

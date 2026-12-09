@@ -94,6 +94,7 @@ const MAPPING = {
   '.bt-backup-ipc4': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ipc5': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ipc6': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-ipc7': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
