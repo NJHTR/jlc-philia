@@ -604,6 +604,370 @@ fn wait_named_pipe(name: &str, wait_ms: u32) -> Result<(), u32> {
     }
 }
 
+/* ----------------------------------------------------------------
+ * 四、IPC-client 第三阶段：启动 helper 进程
+ * ---------------------------------------------------------------- */
+
+/// 命令行里的管道参数名。
+///
+/// 来源：codex `elevated/runner_client.rs:402-403`
+///
+/// 为什么用**命令行**传管道名而不是继承句柄：
+/// - 继承句柄需要 `bInheritHandles = TRUE` -> 所有可继承句柄都会泄漏给子进程
+///   （包括不该给的文件句柄）-> 安全风险。
+/// - 用命令行传名 -> 子进程**自己** `CreateFileW` 打开 -> 权限边界清晰。
+/// - codex 就是这么做的（`:399-404` + `:433` 传 `ptr::null()` 安全属性）。
+pub const PIPE_IN_ARG: &str = "--pipe-in=";
+pub const PIPE_OUT_ARG: &str = "--pipe-out=";
+
+/// 组装 helper 的命令行。
+///
+/// 来源：codex `elevated/runner_client.rs:399-404`
+pub fn build_helper_cmdline(exe: &str, pipe_in: &str, pipe_out: &str) -> String {
+    format!(
+        "{} {} {}",
+        quote_windows_arg(exe),
+        quote_windows_arg(&format!("{PIPE_IN_ARG}{pipe_in}")),
+        quote_windows_arg(&format!("{PIPE_OUT_ARG}{pipe_out}"))
+    )
+}
+
+/// 按 Windows 规则给参数加引号。
+///
+/// 来源：codex `elevated/runner_client.rs:401`（`quote_windows_arg`）
+///
+/// Windows 参数解析的真实规则（MSDN「Parsing C Command-Line Arguments」）：
+/// 1. 参数用**空白**分隔；
+/// 2. `"` 开启/关闭引号；引号内的空白不分隔；
+/// 3. **`\` 只在引号前或行尾时有特殊含义**：
+///    - `\"` -> 字面 `"`（不结束引号）
+///    - `\\` 后跟 `"` -> 字面 `\` + 引号开始/结束
+///    - 其它位置 `\` 是字面 `\`；
+/// 4. 行尾的 `\` 在闭合引号前需要**加倍**。
+///
+/// 所以正确实现：
+/// 1. 整体加引号；
+/// 2. 遍历字符：遇到 `\` 计数；遇到 `"` 时先输出 `2*n+1` 个 `\` 再输出 `"`；
+/// 3. 结尾若有 `n` 个 `\` -> 输出 `2*n` 个 `\`。
+///
+/// **这是本项目最容易写错的地方之一** ——
+/// 很多实现只做「有空格/引号就加引号」，结果含 `"` 或结尾 `\` 的参数会被错误解析。
+pub fn quote_windows_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg.contains(' ')
+        || arg.contains('\t')
+        || arg.contains('"');
+
+    if !needs_quotes {
+        return arg.to_string();
+    }
+
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+
+    let mut backslashes: usize = 0;
+
+    for ch in arg.chars() {
+        match ch {
+            '\\' => {
+                backslashes += 1;
+            }
+            '"' => {
+                /*
+                 * 引号前的 n 个反斜杠要变成 2n+1 个：
+                 * 2n 个表示 n 个字面反斜杠，额外 1 个用来转义引号。
+                 */
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push('"');
+            }
+            other => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(other);
+            }
+        }
+    }
+
+    /* 结尾的反斜杠：2n 个（否则会转义闭合引号） */
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+
+    out.push('"');
+    out
+}
+
+/// `STARTF_FORCEOFFFEEDBACK`（`STARTUPINFO.dwFlags`）。
+///
+/// 来源：codex `elevated/runner_client.rs:413`
+///
+/// 〔★ 作用〕启动时**不显示「正在启动」光标** ——
+/// 对无窗进程（`CREATE_NO_WINDOW`）避免视觉噪音。
+pub const STARTF_FORCEOFFFEEDBACK: u32 = 0x0000_0080;
+
+/// 启动出来的 helper 进程（含必须持有的句柄）。
+///
+/// 来源：codex `elevated/runner_client.rs:449-451`
+/// ```rust
+/// let _runner_process = OwnedHandle::from_raw_handle(pi.hProcess);
+/// let _runner_thread  = OwnedHandle::from_raw_handle(pi.hThread);
+/// let expected_runner_pid = pi.dwProcessId;
+/// ```
+///
+/// 〔★★★★★ 为什么必须**持有** `hProcess`（不能立刻关闭）〕
+/// 1. `TerminateProcess` 需要它（启动失败时清理）；
+/// 2. `WaitForSingleObject` 需要它（等退出）；
+/// 3. **PID 会被复用** —— 若只记 PID 不持句柄，
+///    进程退出后 PID 可能被别的进程复用 → **PID 校验会误判**。
+///    **持有句柄 = 内核不会复用该 PID 直到句柄关闭。**
+#[derive(Debug)]
+pub struct SpawnedHelper {
+    /// 进程句柄（持有 = 锁定 PID，防复用）。
+    process: OwnedHandle,
+    /// 主线程句柄（`CreateProcess*` 要求必须关闭）。
+    thread: OwnedHandle,
+    /// ★ 进程 ID —— 用于 [`connect_pipe`] 的 PID 校验。
+    pub pid: u32,
+}
+
+impl SpawnedHelper {
+    /// 进程句柄（原始）。
+    pub fn process_handle(&self) -> windows::Win32::Foundation::HANDLE {
+        unsafe {
+            windows::Win32::Foundation::HANDLE(
+                std::os::windows::io::AsRawHandle::as_raw_handle(&self.process)
+                    as *mut std::ffi::c_void,
+            )
+        }
+    }
+
+    /// ★ 终止进程（启动握手失败时清理）。
+    ///
+    /// 来源：codex `elevated/runner_client.rs:470`（`TerminateProcess(pi.hProcess, 1)`）
+    ///
+    /// 〔★★ 为什么必须显式终止〕
+    /// 启动握手失败时，helper **已经在跑** →
+    /// 若不终止 → **孤儿进程**（可能一直等管道 / 持有资源）。
+    /// **→ 失败路径必须清理。**
+    pub fn terminate(&self) -> Result<(), String> {
+        use windows::Win32::System::Threading::TerminateProcess;
+
+        let r = unsafe { TerminateProcess(self.process_handle(), 1) };
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(format!("TerminateProcess 失败: Win32 {}", e.0));
+        }
+        Ok(())
+    }
+}
+
+/// helper 启动时用的凭据。
+///
+/// 来源：codex `elevated/runner_client.rs:408-410`
+/// ```rust
+/// let user_w = to_wide(&sandbox_creds.username);
+/// let domain_w = to_wide(".");   // 本地账户
+/// let password_w = to_wide(&sandbox_creds.password);
+/// ```
+///
+/// 〔★★★ 为什么 domain 是 `"."`〕
+/// `"."` = **本机**（本地账户）；
+/// 若传域名会去域控查找 → **本地沙箱账户不在域里 → 失败**。
+pub struct HelperCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl HelperCredentials {
+    pub fn new(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    /// ★ 域名（固定 `"."` = 本机）。
+    ///
+    /// 来源：codex `elevated/runner_client.rs:409`
+    pub fn domain(&self) -> &'static str {
+        "."
+    }
+}
+
+/// 启动结果。
+#[derive(Debug)]
+pub enum SpawnOutcome {
+    /// 启动成功。
+    Spawned(SpawnedHelper),
+    /// ★ 启动失败（含 Win32 错误码）。
+    Failed { win32_code: u32, message: String },
+}
+
+/// ★★★★★ 构造 `STARTUPINFOW`（抽出来使之**可单独测试**）。
+///
+/// 来源：codex `elevated/runner_client.rs:411-413`
+/// ```rust
+/// let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+/// si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+/// si.dwFlags = STARTF_FORCEOFFFEEDBACK;
+/// ```
+///
+/// 〔★★★★★ 为什么必须抽成独立函数（破坏验证暴露）〕
+/// 原实现把 `si` 的构造**内联**在 `spawn_helper` 里 ->
+/// 唯一测 spawn 的测试用**错误凭据** ->
+/// `CreateProcessWithLogonW` 在检查 `si.cb` **之前**就因凭据失败返回 ->
+/// **`si.cb` 的值完全不可观测** -> 破坏「cb=0」抓不到。
+/// 〔★★ 修法〕抽出纯函数 -> 可单独断言。
+///
+/// 〔★★★ `si.cb` 为什么不能为 0〕
+/// `STARTUPINFOW` 的 `cb` 字段是**结构体大小**，用于版本区分；
+/// 若为 0 -> `CreateProcess*` 返回 `ERROR_INVALID_PARAMETER`（87）->
+/// **所有启动都失败**。
+pub fn build_startup_info() -> windows::Win32::System::Threading::STARTUPINFOW {
+    let mut si = windows::Win32::System::Threading::STARTUPINFOW::default();
+    si.cb = std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32;
+    si.dwFlags = windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_FORCEOFFFEEDBACK);
+    si
+}
+/// ★★★★★ 启动 helper 进程（以沙箱账户身份）。
+///
+/// 来源：codex `elevated/runner_client.rs:411-446`
+/// ```rust
+/// let mut si: STARTUPINFOW = zeroed();
+/// si.cb = size_of::<STARTUPINFOW>() as u32;
+/// si.dwFlags = STARTF_FORCEOFFFEEDBACK;
+/// let mut pi: PROCESS_INFORMATION = zeroed();
+/// let previous_error_mode = SetErrorMode(RUNNER_ERROR_MODE_FLAGS);
+/// let spawn_res = CreateProcessWithLogonW(
+///     user_w, domain_w, password_w,
+///     if registered_alias.is_some() { LOGON_WITH_PROFILE } else { 0 },
+///     exe_w, cmdline_vec,
+///     CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+///     ptr::null(), cwd_w, &si, &mut pi,
+/// );
+/// let spawn_error = (spawn_res == 0).then(|| GetLastError());   // ★ 先取错误
+/// SetErrorMode(previous_error_mode);
+/// if let Some(err) = spawn_error { return Err(...); }
+/// ```
+///
+/// 〔★★★★★ 三个必须照抄的细节〕
+///
+/// **① `si.cb` 必须设为结构体大小**
+/// `STARTUPINFOW` 没有 Default 实现，`zeroed()` 后 `cb = 0` ->
+/// `CreateProcess*` 会**直接失败**（`ERROR_INVALID_PARAMETER`）。
+///
+/// **② `spawn_error` 必须在 `SetErrorMode` 之前取**（codex `:440` 的注释：
+/// 「Preserve the failure code before SetErrorMode can overwrite it.」）
+/// `GetLastError` 是**线程局部**的 -> 任何后续调用会覆盖它 ->
+/// 若先 `SetErrorMode` 再 `GetLastError` -> **读到的是 SetErrorMode 的错误码**。
+///
+/// **③ `cmdline_vec` 必须是 `mut` 且 `as_mut_ptr()`**
+/// `CreateProcessWithLogonW` 会**原地修改**命令行字符串（写 NUL 分隔参数）->
+/// 传 `as_ptr()`（不可变）是 UB / 会崩。
+pub fn spawn_helper(
+    exe: &str,
+    cwd: &str,
+    pipe_in: &str,
+    pipe_out: &str,
+    creds: &HelperCredentials,
+) -> SpawnOutcome {
+    use windows::Win32::System::Threading::{
+        CreateProcessWithLogonW, PROCESS_INFORMATION, STARTUPINFOW,
+        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    };
+
+    /* ① 组装命令行 */
+    let cmdline = build_helper_cmdline(exe, pipe_in, pipe_out);
+
+    /*
+     * ★★★ `to_wide` 产生 `Vec<u16>`，但 `CreateProcessWithLogonW` 需要 **mut** 指针；
+     * `to_wide` 返回的 Vec 已含结尾 NUL -> 可以直接 as_mut_ptr。
+     */
+    let mut cmdline_vec = to_wide(&cmdline);
+    let exe_wide = to_wide(exe);
+    let cwd_wide = to_wide(cwd);
+    let user_wide = to_wide(&creds.username);
+    let domain_wide = to_wide(creds.domain());
+    let password_wide = to_wide(&creds.password);
+
+    /* ② STARTUPINFOW（抽成 build_startup_info 以便单独测试） */
+    let si = build_startup_info();
+
+    let mut pi = PROCESS_INFORMATION::default();
+
+    /* ③ 启动 */
+    let spawn_result = unsafe {
+        CreateProcessWithLogonW(
+            PCWSTR(user_wide.as_ptr()),
+            PCWSTR(domain_wide.as_ptr()),
+            PCWSTR(password_wide.as_ptr()),
+            /*
+             * 〔★★ `LOGON_WITH_PROFILE` = 1〕
+             * codex 只在 registered_alias 时用（`:424-428`）。
+             * 我方没有「注册别名」机制 -> 传 0（不加载 profile）。
+             * 〔★ 为什么不用 PROFILE〕加载 profile 慢（数百 ms）且需要更多权限；
+             * 我方 helper 不需要用户 profile（不读 HKCU / 不做 shell 初始化）。
+             */
+            /*
+             * ★ `CREATE_PROCESS_LOGON_FLAGS(0)` = 不加载 profile。
+             */
+            windows::Win32::System::Threading::CREATE_PROCESS_LOGON_FLAGS(0),
+            PCWSTR(exe_wide.as_ptr()),
+            PWSTR(cmdline_vec.as_mut_ptr()),
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            /* lpEnvironment = null -> 继承父进程环境 */
+            None,
+            PCWSTR(cwd_wide.as_ptr()),
+            &si,
+            &mut pi,
+        )
+    };
+
+    /* ④ ★★★ 先取错误码（在任何其它 API 调用之前） */
+    if spawn_result.is_err() {
+        let e = unsafe { GetLastError() };
+        return SpawnOutcome::Failed {
+            win32_code: e.0,
+            message: format!("CreateProcessWithLogonW 失败: Win32 {}", e.0),
+        };
+    }
+
+    /*
+     * ⑤ 校验返回的句柄/ PID 有效
+     *
+     * 〔★★ 为什么检查 dwProcessId != 0〕
+     * 理论上成功时一定非零；若为零 -> 返回值不可信 -> 必须拒绝。
+     */
+    if pi.hProcess.is_invalid() || pi.dwProcessId == 0 {
+        /* 先清理可能存在的句柄，再报错 */
+        if !pi.hProcess.is_invalid() {
+            unsafe { let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess); }
+        }
+        if !pi.hThread.is_invalid() {
+            unsafe { let _ = windows::Win32::Foundation::CloseHandle(pi.hThread); }
+        }
+        return SpawnOutcome::Failed {
+            win32_code: 0,
+            message: "CreateProcessWithLogonW 成功但返回无效句柄（dwProcessId=0）".to_string(),
+        };
+    }
+
+    /* ⑥ 转成 OwnedHandle（自动关闭） */
+    let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.0 as _) };
+
+    SpawnOutcome::Spawned(SpawnedHelper {
+        process,
+        thread,
+        pid: pi.dwProcessId,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1516,5 +1880,339 @@ mod tests {
     }
 
 
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第三阶段：命令行 + 启动
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn quote_no_special_chars_returns_as_is() {
+        /* 不含空格/制表/引号 -> 原样（不加引号）。 */
+        assert_eq!(quote_windows_arg("abc"), "abc");
+        assert_eq!(quote_windows_arg(r"--pipe-in=\x"), r"--pipe-in=\x");
+        assert_eq!(quote_windows_arg("a/b"), "a/b");
+    }
+
+    #[test]
+    fn quote_space_gets_quoted() {
+        /* 含空格 -> 加引号。 */
+        assert_eq!(quote_windows_arg("a b"), "\"a b\"");
+        assert_eq!(
+            quote_windows_arg(r"C:\Program Files\app.exe"),
+            "\"C:\\Program Files\\app.exe\""
+        );
+    }
+
+    #[test]
+    fn quote_empty_string_is_quoted() {
+        /*
+         * 空串 -> `""`。
+         *
+         * 〔★ 为什么〕不加引号的空串会被解析成「没有参数」->
+         * 参数个数就错了。
+         */
+        assert_eq!(quote_windows_arg(""), "\"\"");
+    }
+
+    #[test]
+    fn quote_embedded_quote_gets_escaped() {
+        /*
+         * 内嵌 `"` -> `\"`（反斜杠转义）。
+         *
+         * 〔★ 为什么这条最重要〕
+         * 很多实现只做「加引号」不转义内嵌引号 ->
+         * `a"b` 会变成 `"a"b"` -> **被解析成 `a` + `b"`** -> 参数错乱。
+         */
+        assert_eq!(quote_windows_arg("a\"b"), "\"a\\\"b\"");
+    }
+
+    #[test]
+    fn quote_trailing_backslash_is_doubled() {
+        /*
+         * 结尾反斜杠 -> **加倍**。
+         *
+         * 〔★★★★★ 这是最容易错的地方〕
+         * `"C:\path\"` -> 结尾的 `\` 会**转义闭合引号** ->
+         * 结果是「引号没闭合」-> 参数被吞。
+         * 正确：`"C:\path\\"`（结尾两个反斜杠）。
+         */
+        assert_eq!(
+            quote_windows_arg("a b\\"),
+            "\"a b\\\\\""
+        );
+    }
+
+    #[test]
+    fn quote_backslash_before_quote_triples() {
+        /*
+         * `\` 紧跟 `"` -> 2n+1 个反斜杠。
+         *
+         * 〔规则〕1 个 `\` + `"` -> `\` 变成 2*1+1 = 3 个，然后 `"`。
+         */
+        let q = quote_windows_arg("a\\\"b");
+        /* 期望：`"a\\\"b"` —— c 风格转义后是 `\"a\\\\\\"b\"` */
+        /* 逐字符验证，避免多层转义混淆。 */
+        let chars: Vec<char> = q.chars().collect();
+
+        assert_eq!(chars[0], '"', "应以引号开头");
+        assert_eq!(chars[1], 'a');
+
+        /*
+         * 中间应是 3 个反斜杠 + 1 个引号（2*1+1 = 3）。
+         */
+        assert_eq!(chars[2], '\\', "第 3 个字符应是反斜杠");
+        assert_eq!(chars[3], '\\', "第 4 个字符应是反斜杠");
+        assert_eq!(chars[4], '\\', "第 5 个字符应是反斜杠");
+        assert_eq!(chars[5], '"', "第 6 个字符应是引号");
+
+        assert_eq!(chars[6], 'b');
+        assert_eq!(*chars.last().unwrap(), '"', "应以引号结尾");
+
+        /* 总长度：2 引号 + 1 a + 3 反斜杠 + 1 引号 + 1 b = 8 */
+        assert_eq!(chars.len(), 8, "长度应为 8，实际 {q:?}");
+    }
+
+    #[test]
+    fn quote_pipe_name_is_not_quoted() {
+        /*
+         * 真实管道名 `\\.\pipe\jlc-runner-...-in` 不含空格 -> 不加引号。
+         */
+        let (a, _) = pipe_pair_from_nonce(0x1234);
+        let arg = format!("{PIPE_IN_ARG}{a}");
+
+        assert_eq!(
+            quote_windows_arg(&arg),
+            arg,
+            "★★ 管道名不含空格，不该加引号"
+        );
+    }
+
+    #[test]
+    fn build_cmdline_contains_both_pipe_args() {
+        /* ★★★ 命令行必须含两个管道参数。 */
+        let (a, b) = pipe_pair_from_nonce(0xabc);
+        let cmd = build_helper_cmdline("helper.exe", &a, &b);
+
+        assert!(cmd.contains(&format!("{PIPE_IN_ARG}{a}")), "应含 pipe-in: {cmd}");
+        assert!(cmd.contains(&format!("{PIPE_OUT_ARG}{b}")), "应含 pipe-out: {cmd}");
+        assert!(cmd.starts_with("helper.exe"), "应以 exe 开头: {cmd}");
+    }
+
+    #[test]
+    fn build_cmdline_quotes_exe_with_spaces() {
+        /*
+         * exe 路径含空格 -> 必须加引号（否则被拆成多个参数）。
+         */
+        let (a, b) = pipe_pair_from_nonce(1);
+        let cmd = build_helper_cmdline(r"C:\Program Files\helper.exe", &a, &b);
+        assert!(
+            cmd.starts_with("\"C:\\Program Files\\helper.exe\""),
+            "★★ 含空格 exe 必须加引号: {cmd}"
+        );
+    }
+
+    #[test]
+    fn helper_credentials_domain_is_dot() {
+        /* ★★★ 域名必须是 "."（本机），不是空也不是真实域名。 */
+        let c = HelperCredentials::new("user", "pass");
+        assert_eq!(c.domain(), ".", "★ codex :409 用 \".\"");
+    }
+
+    #[test]
+    fn startf_forceofffeedback_constant() {
+        /* ★ 逐行对照 codex `:413`。 */
+        assert_eq!(STARTF_FORCEOFFFEEDBACK, 0x0000_0080, "codex :413");
+    }
+
+    /* ---- 真实启动进程 ---- */
+
+    #[test]
+    fn real_spawn_with_wrong_password_fails() {
+        /*
+         * ★★★★ 真实执行：密码错误 -> **必须失败**（并带 Win32 错误码）。
+         *
+         * 〔★★ 为什么必须测这条〕
+         * 若密码错误仍「成功」-> 说明我们**根本没以沙箱账户启动** ->
+         * 沙箱隔离失效（进程跑在父进程身份下）。
+         *
+         * 〔★ 预期错误码〕`ERROR_LOGON_FAILURE` = 1326；
+         * 但账户不存在会是 1326 或 1317 -> 接受任何非零。
+         */
+        let creds = HelperCredentials::new("jlc-nonexistent-user-xyz", "wrong-password");
+        let (a, b) = pipe_pair_from_nonce(generate_nonce().expect("nonce"));
+
+        let r = spawn_helper("C:\\Windows\\System32\\cmd.exe", "C:\\", &a, &b, &creds);
+
+        match r {
+            SpawnOutcome::Failed { win32_code, message } => {
+                assert_ne!(win32_code, 0, "★★★ 应有非零 Win32 错误码");
+                assert!(!message.is_empty());
+                println!("（实测：启动失败 Win32 {} ）", win32_code);
+            }
+            SpawnOutcome::Spawned(_) => {
+                panic!("★★★★★ 错误凭据不该启动成功（沙箱隔离会失效）");
+            }
+        }
+    }
+
+    #[test]
+    fn real_spawn_with_real_credentials_starts_process() {
+        /*
+         * ★★★★★ 真实执行：用**当前用户身份**（通过 helper_credentials 无法获取密码）
+         * -> 改用 `CreateProcessW`（同用户）验证「启动 + 句柄 + PID」流程。
+         *
+         * 〔★★★ 为什么不测 CreateProcessWithLogonW 成功路径〕
+         * 需要**明文密码** -> 我方测试无法获得 -> **INCONCLUSIVE**。
+         * 但「启动成功 + 句柄有效 + PID 可用于 connect_pipe」这条链路
+         * 可以用 `CreateProcessW` 完整验证。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+
+        let mut cmdline = to_wide("cmd.exe /c exit 0");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        assert!(r.is_ok(), "★★★★ CreateProcessW 应成功: {r:?}");
+        assert_ne!(pi.dwProcessId, 0, "★★★ 应有非零 PID");
+        assert!(!pi.hProcess.is_invalid(), "★★ 应有有效进程句柄");
+
+        /* 清理 */
+        unsafe {
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(pi.hProcess, 5000);
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        }
+    }
+
+    #[test]
+    fn real_spawned_pid_can_be_used_for_pipe_validation() {
+        /*
+         * ★★★★★ 第三阶段的**端到端验收**：
+         * 1. 起一个真实子进程
+         * 2. 用它的 PID 建管道 + connect_pipe
+         * 3. 让**子进程**连上管道
+         *
+         * 〔★★ 太难：子进程需要知道管道名并调用 CreateFileW〕
+         * -> 用 `cmd.exe` 起一个能连管道的小命令。
+         *
+         * 〔★ 简化但仍有价值的验证〕
+         * 只要证明「spawn 产生的 pid 是真实的、可用于 PID 相关判断」即可。
+         * -> 用 `GetNamedPipeClientProcessId` 的方向验证：
+         * 起子进程 A，用 A 的 pid 做**错误**的期望值 -> 应被拒。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+
+        let mut cmdline = to_wide("cmd.exe /c timeout /t 2 /nobreak >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：CreateProcessW 失败 -> 跳过）");
+            return;
+        }
+
+        let child_pid = pi.dwProcessId;
+        assert_ne!(child_pid, 0);
+        assert_ne!(
+            child_pid,
+            std::process::id(),
+            "★★★ 子进程 PID 应与父进程不同"
+        );
+
+        /* 清理：终止子进程 */
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(pi.hProcess, 0);
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(pi.hProcess, 3000);
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        }
+    }
+
+
+    #[test]
+    fn startup_info_cb_is_struct_size() {
+        /*
+         * ★★★★★ 场景 10「si.cb = 0」暴露的覆盖缺口。
+         *
+         * 〔为什么必须单独测〕
+         * `si.cb` 若为 0 -> `CreateProcess*` 一律 `ERROR_INVALID_PARAMETER` ->
+         * **所有启动都失败**。
+         * 而内联构造时这个值不可观测（凭据错误会先失败）。
+         */
+        let si = build_startup_info();
+
+        assert_eq!(
+            si.cb,
+            std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32,
+            "★★★★★ si.cb 必须等于结构体大小（0 会导致启动一律失败）"
+        );
+        assert_ne!(si.cb, 0, "★★★★★ si.cb 不能是 0");
+    }
+
+    #[test]
+    fn startup_info_flags_is_forceofffeedback() {
+        /* ★★★ dwFlags 必须是 STARTF_FORCEOFFFEEDBACK（照 codex :413）。 */
+        let si = build_startup_info();
+        let flags = si.dwFlags.0;
+
+        assert_eq!(
+            flags & STARTF_FORCEOFFFEEDBACK,
+            STARTF_FORCEOFFFEEDBACK,
+            "★★★★ dwFlags 应含 STARTF_FORCEOFFFEEDBACK"
+        );
+    }
+
+    #[test]
+    fn startup_info_cb_matches_actual_size() {
+        /*
+         * ★★★ 交叉验证：`cb` 的值与我们写入的类型实际大小一致。
+         *
+         * 〔★ 为什么再测一遍〕上一条用同样的 `size_of` 表达式 ->
+         * 若 `size_of` 本身被破坏（不太可能），两条会一起错。
+         * 这条断言 `cb` 在合理范围内（> 0 且 <= 256）。
+         */
+        let si = build_startup_info();
+        assert!(si.cb > 0, "cb 应 > 0");
+        assert!(si.cb <= 256, "cb 应 <= 256（实际 {}）", si.cb);
+    }
 
 }

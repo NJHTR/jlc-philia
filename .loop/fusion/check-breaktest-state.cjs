@@ -90,6 +90,7 @@ const MAPPING = {
   '.bt-backup-g10w': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-g8f': 'sandbox/src/setup_error.rs',
   '.bt-backup-ipcp': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-ipc3': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
