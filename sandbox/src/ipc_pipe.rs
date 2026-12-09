@@ -1095,6 +1095,147 @@ impl std::fmt::Debug for IpcSession {
     }
 }
 
+/// 会话收发失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionIoError {
+    /// 写帧失败（序列化 / 管道写）。
+    Write(String),
+    /// 读帧超时（对端没发 / 发了一半）。
+    ReadTimeout { waited_ms: u64 },
+    /// 窥视管道失败。
+    Peek(String),
+    /// 帧头非法。
+    BadFrame(String),
+    /// 读帧失败（截断 / JSON）。
+    Read(String),
+}
+
+impl SessionIoError {
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::ReadTimeout { .. })
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Write(e) => format!("写帧失败: {e}"),
+            Self::ReadTimeout { waited_ms } => {
+                format!("读帧超时（{waited_ms} ms）—— 对端可能崩溃或只写了一半")
+            }
+            Self::Peek(e) => format!("窥视管道失败: {e}"),
+            Self::BadFrame(e) => format!("帧头非法: {e}"),
+            Self::Read(e) => format!("读帧失败: {e}"),
+        }
+    }
+}
+
+impl From<crate::ipc_framed::ReadReadyError> for SessionIoError {
+    fn from(e: crate::ipc_framed::ReadReadyError) -> Self {
+        use crate::ipc_framed::ReadReadyError as R;
+        match e {
+            R::WaitTimeout { waited_ms } => Self::ReadTimeout { waited_ms },
+            R::Peek(s) => Self::Peek(s),
+            R::BadFrame(s) => Self::BadFrame(s),
+            R::Frame(s) => Self::Read(s),
+        }
+    }
+}
+
+impl IpcSession {
+    /// 窥视后端（读管道）。
+    ///
+    /// 〔★★★ 为什么要每次新建〕
+    /// `PipePeekBackend` 只持有句柄（无状态）->
+    /// 每次新建代价极低，且避免在 `IpcSession` 里存一个「自引用」般的结构。
+    fn peek_backend(&self) -> crate::ipc_framed::PipePeekBackend {
+        use std::os::windows::io::AsRawHandle;
+        let h = unsafe {
+            windows::Win32::Foundation::HANDLE(
+                self.read_pipe.as_raw_handle() as *mut std::ffi::c_void,
+            )
+        };
+        unsafe { crate::ipc_framed::PipePeekBackend::new(h) }
+    }
+
+    /// ★★★★★ 发一条消息（写帧）。
+    ///
+    /// 来源：codex `elevated/runner_client.rs:185-193`（`send_spawn_request`）
+    /// ```rust
+    /// write_frame(&mut self.pipe_write, &spawn_request)
+    /// ```
+    ///
+    /// 〔★ 为什么用 `&self.write_pipe`（不可变借用）〕
+    /// `write_frame` 接受 `W: Write` ->
+    /// `&File` 实现了 `Write`（通过 `&File` 的 impl）->
+    /// 不需要 `&mut self`。
+    /// **但为了让 API 明确表达「写会推进流状态」-> 仍用 `&mut self`。**
+    pub fn send<T: serde::Serialize>(&mut self, msg: &T) -> Result<(), SessionIoError> {
+        use std::os::windows::io::AsRawHandle;
+
+        /*
+         * 〔★★ `File` 不能直接从裸句柄「借用」为本模块的 Write〕
+         * 用 `ManuallyDrop<File>` 包一层 -> 写完后不关闭句柄。
+         */
+        let raw = self.write_pipe.as_raw_handle();
+        let mut file = std::mem::ManuallyDrop::new(unsafe {
+            <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(raw as _)
+        });
+
+        crate::ipc_framed::write_frame(&mut *file, msg)
+            .map_err(|e| SessionIoError::Write(format!("{e:?}")))
+    }
+
+    /// ★★★★★ 收一条消息（先等完整帧 -> 再读）。
+    ///
+    /// 来源：codex `elevated/runner_client.rs:195-210`（`read_spawn_ready`）
+    /// ```rust
+    /// wait_for_complete_frame(&self.pipe_read, Instant::now() + TIMEOUT)?;
+    /// let msg = read_frame(&mut self.pipe_read)?.ok_or_else(...)?;
+    /// ```
+    ///
+    /// 〔★★★★ 为什么必须用 `read_frame_when_ready` 而不是直接 `read_frame`〕
+    /// 对端可能只写了一半 ->
+    /// `read_frame` 会**永久阻塞** ->
+    /// `read_frame_when_ready` 先等完整帧，超时就返回错误。
+    ///
+    /// # 返回
+    /// - `Ok(Some(msg))`：收到一条
+    /// - `Ok(None)`：对端干净关闭（EOF）
+    /// - `Err(SessionIoError::ReadTimeout)`：超时
+    pub fn recv<T: for<'de> serde::Deserialize<'de>>(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<Option<T>, SessionIoError> {
+        use std::os::windows::io::AsRawHandle;
+
+        let mut backend = self.peek_backend();
+
+        /*
+         * 〔★★★ 同样用 `ManuallyDrop<File>` 借出读端〕
+         * 因为 `read_frame_when_ready` 需要 `R: Read`（按值）。
+         */
+        let raw = self.read_pipe.as_raw_handle();
+        let file = std::mem::ManuallyDrop::new(unsafe {
+            <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(raw as _)
+        });
+
+        /*
+         * 〔★ 为什么用 `&*file` 而不是 `file`〕
+         * `File` 实现了 `Read`；`&File` 也实现了 `Read` ->
+         * 传 `&*file` 可以避免移动出 `ManuallyDrop`。
+         */
+        let borrowed: &std::fs::File = &file;
+
+        crate::ipc_framed::read_frame_when_ready(
+            &mut backend,
+            borrowed,
+            deadline,
+            crate::ipc_framed::MAX_FRAME_LEN,
+        )
+        .map_err(SessionIoError::from)
+    }
+}
+
+
 /// ★★★★★ 完整编排：建管道 -> 启动 -> 连接 -> 返回会话。
 ///
 /// 来源：codex `elevated/runner_client.rs:351-467`
@@ -2653,6 +2794,159 @@ mod tests {
             s.last_out
         );
         assert_ne!(s.last_in, s.last_out, "★★★ 两个管道名必须不同");
+    }
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第五阶段：收发帧
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn session_io_errors_are_distinct() {
+        /* 五类错误必须能区分，且各说明阶段。 */
+        let errs = [
+            SessionIoError::Write("w".to_string()),
+            SessionIoError::ReadTimeout { waited_ms: 1 },
+            SessionIoError::Peek("p".to_string()),
+            SessionIoError::BadFrame("b".to_string()),
+            SessionIoError::Read("r".to_string()),
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 5, "五类解释必须不同: {msgs:?}");
+
+        assert!(msgs[0].contains("写帧"), "{}", msgs[0]);
+        assert!(msgs[1].contains("超时"), "{}", msgs[1]);
+        assert!(msgs[2].contains("窥视"), "{}", msgs[2]);
+        assert!(msgs[3].contains("帧头"), "{}", msgs[3]);
+        assert!(msgs[4].contains("读帧"), "{}", msgs[4]);
+
+        /* 只有 ReadTimeout 算超时。 */
+        assert!(errs[1].is_timeout());
+        for e in &errs[..1] {
+            assert!(!e.is_timeout());
+        }
+        for e in &errs[2..] {
+            assert!(!e.is_timeout());
+        }
+    }
+
+    #[test]
+    fn session_io_error_from_read_ready_error() {
+        /* ★★★ 从 ReadReadyError 的转换必须保留分类（不合并成同一个）。 */
+        use crate::ipc_framed::ReadReadyError as R;
+
+        assert_eq!(
+            SessionIoError::from(R::WaitTimeout { waited_ms: 7 }),
+            SessionIoError::ReadTimeout { waited_ms: 7 }
+        );
+        assert_eq!(
+            SessionIoError::from(R::Peek("x".to_string())),
+            SessionIoError::Peek("x".to_string())
+        );
+        assert_eq!(
+            SessionIoError::from(R::BadFrame("y".to_string())),
+            SessionIoError::BadFrame("y".to_string())
+        );
+        assert_eq!(
+            SessionIoError::from(R::Frame("z".to_string())),
+            SessionIoError::Read("z".to_string())
+        );
+    }
+
+    #[test]
+    fn real_session_send_and_recv_roundtrip() {
+        /*
+         * ★★★★★ 端到端验收：
+         * 1. orchestrate 建会话（mock 真连管道）
+         * 2. `session.send()` 写一条 -> 从 mock 持有的客户端句柄读出来验证
+         * 3. 从 mock 的另一个客户端句柄写一条 -> `session.recv()` 读出来验证
+         *
+         * 〔★★ 这验证了「我方写」与「我方读」两条管道**方向都正确**〕
+         * 若方向搞反 -> send 写不进去 / recv 读不到。
+         */
+        use std::io::{Read, Write};
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut sess = orchestrate(&mut s, &test_acl_sid(), deadline).expect("编排应成功");
+
+        /*
+         * mock 的 held[0] = pipe_in 的客户端（读端：读我方写的）
+         * mock 的 held[1] = pipe_out 的客户端（写端：写我方读的）
+         */
+        assert_eq!(s.held.len(), 2, "★ mock 应持有两个客户端句柄");
+
+        /* ① 我方 send -> mock 读 */
+        let msg = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+        sess.send(&msg).expect("send 应成功");
+
+        /* 从 held[0] 的副本读（不能 move 出 held） */
+        let r0 = s.held[0].as_raw_handle();
+        let mut reader = std::mem::ManuallyDrop::new(unsafe {
+            <std::fs::File as FromRawHandle>::from_raw_handle(r0 as _)
+        });
+        let got: crate::ipc_framed::ParentCommand =
+            crate::ipc_framed::read_frame(&mut *reader)
+                .expect("mock 读帧")
+                .expect("应有消息");
+
+        assert_eq!(got, msg, "★★★★★ 我方 send 的消息应能被对端读到");
+
+        /* ② mock 写 -> 我方 recv */
+        let msg2 = crate::ipc_framed::RunnerEvent::Error {
+            payload: crate::ipc_framed::ErrorPayload {
+                stage: crate::ipc_framed::ErrorStage::ReadSpawnRequest,
+                message: "roundtrip".to_string(),
+                windows_error_code: Some(5),
+            },
+        };
+
+        let w1 = s.held[1].as_raw_handle();
+        let mut writer = std::mem::ManuallyDrop::new(unsafe {
+            <std::fs::File as FromRawHandle>::from_raw_handle(w1 as _)
+        });
+        crate::ipc_framed::write_frame(&mut *writer, &msg2).expect("mock 写帧");
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let back: Option<crate::ipc_framed::RunnerEvent> =
+            sess.recv(dl).expect("recv 应成功");
+
+        assert_eq!(back, Some(msg2), "★★★★★ 对端写的消息应能被我方 recv 读到");
+    }
+
+    #[test]
+    fn real_session_recv_times_out_when_nothing_sent() {
+        /*
+         * ★★★★ 对端不发 -> recv 必须**超时返回**（不是永久阻塞）。
+         *
+         * 〔★ 这是 read_frame_when_ready 的价值〕
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true);
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut sess = orchestrate(&mut s, &test_acl_sid(), dl).expect("编排应成功");
+
+        let short = std::time::Instant::now() + std::time::Duration::from_millis(60);
+        let start = std::time::Instant::now();
+        let r: Result<Option<crate::ipc_framed::RunnerEvent>, SessionIoError> = sess.recv(short);
+        let elapsed = start.elapsed();
+
+        match r {
+            Err(SessionIoError::ReadTimeout { .. }) => { /* ★ 期望 */ }
+            other => panic!("★★★★ 应 ReadTimeout，实际 {other:?}"),
+        }
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ 必须在 deadline 附近返回，实际 {elapsed:?}"
+        );
     }
 
 }

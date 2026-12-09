@@ -92,6 +92,7 @@ const MAPPING = {
   '.bt-backup-ipcp': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ipc3': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ipc4': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-ipc5': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',
 };
 
