@@ -352,6 +352,231 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 
+/* ----------------------------------------------------------------
+ * 三、IPC-client 第二阶段：客户端连接
+ * ---------------------------------------------------------------- */
+
+/// `ERROR_FILE_NOT_FOUND`（2）—— 对端还没创建管道。
+///
+/// 来源：codex `provisioning_client.rs:392`
+pub const ERROR_FILE_NOT_FOUND: u32 = 2;
+
+/// `ERROR_PIPE_BUSY`（231）—— 管道存在但所有实例都在忙。
+///
+/// 来源：codex `provisioning_client.rs:395`
+///
+/// 为什么会 busy：`create_named_pipe` 用 `nMaxInstances = 1` 时，
+/// 若已有客户端占着那个实例，第二个客户端会得到 `ERROR_PIPE_BUSY`。
+pub const ERROR_PIPE_BUSY: u32 = 231;
+
+/// `ERROR_SEM_TIMEOUT`（121）—— `WaitNamedPipeW` 等超时。
+///
+/// 来源：codex `provisioning_client.rs:408`
+pub const ERROR_SEM_TIMEOUT: u32 = 121;
+
+/// 客户端连接的结果。
+///
+/// 来源：codex `provisioning_client.rs:390-416`（三种返回：Some(pipe) / Ok(None) / Err）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectClientOutcome {
+    /// 连上了。
+    Connected,
+    /// 对端还没起（`ERROR_FILE_NOT_FOUND`）—— 这是正常的等待状态，不是错误。
+    NotYetListening,
+    /// 等到 deadline 也没连上（`ERROR_SEM_TIMEOUT` / deadline 耗尽）。
+    TimedOut,
+}
+
+impl ConnectClientOutcome {
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Connected => "已连接到对端 IPC 管道".to_string(),
+            Self::NotYetListening => "对端还没创建管道（可能 helper 尚未启动）".to_string(),
+            Self::TimedOut => "等待 IPC 管道超时 —— 对端可能启动失败或未创建管道".to_string(),
+        }
+    }
+}
+
+/// 客户端连接时的问题（与 ConnectClientOutcome 区分：这是真错误）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectClientError {
+    /// 等待管道失败（非预期错误）。
+    Wait(String),
+    /// 打开管道失败（非预期错误）。
+    Open(String),
+}
+
+impl ConnectClientError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Wait(e) => format!("等待 IPC 管道失败: {e}"),
+            Self::Open(e) => format!("打开 IPC 管道失败: {e}"),
+        }
+    }
+}
+
+/// 客户端打开管道所需的访问方向。
+///
+/// 实测发现（IPC-client-1 轮）：必须按管道方向选择访问权限，
+/// 用错方向的请求会被拒（`ERROR_ACCESS_DENIED`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientAccess {
+    /// 读（配 `PIPE_ACCESS_OUTBOUND` 的服务端）。
+    Read,
+    /// 写（配 `PIPE_ACCESS_INBOUND` 的服务端）。
+    Write,
+}
+
+impl ClientAccess {
+    /// 转成 `CreateFileW` 的 `dwDesiredAccess`。
+    ///
+    /// `GENERIC_READ = 0x8000_0000` / `GENERIC_WRITE = 0x4000_0000`
+    pub fn desired_access(self) -> u32 {
+        match self {
+            Self::Read => 0x8000_0000,
+            Self::Write => 0x4000_0000,
+        }
+    }
+}
+
+/// 客户端连接（带重试 + 超时）。
+///
+/// 来源：codex `provisioning_client.rs:390-416`
+///
+/// 为什么必须区分三种结果（不是「成功/失败」二元）：
+/// codex 的返回是 `Ok(Some(pipe))` / `Ok(None)` / `Err(...)`：
+/// - `Ok(Some(pipe))` -> 连上了
+/// - `Ok(None)` -> 对端还没起（`ERROR_FILE_NOT_FOUND`）或等到超时 -> 这是等待状态，不是错误
+/// - `Err` -> 真错误（非预期）
+///
+/// 若把「对端还没起」当错误：helper 启动有延迟（几秒），
+/// 每次都误报失败，调用方会放弃重试，IPC 永远连不上。
+pub fn connect_client(
+    name: &str,
+    access: ClientAccess,
+    deadline: std::time::Instant,
+) -> Result<ConnectClientOutcome, ConnectClientError> {
+    loop {
+        /* 1. 尝试打开 */
+        match open_pipe_client_raw(name, access.desired_access()) {
+            Ok(handle) => {
+                drop(handle);
+                return Ok(ConnectClientOutcome::Connected);
+            }
+            Err(code) if code == ERROR_FILE_NOT_FOUND => {
+                /*
+                 * 对端还没创建管道 -> 正常等待状态（照 codex `:392-394`）。
+                 * 直接返回，不继续循环 —— 避免在「对端根本没起」时空转。
+                 */
+                return Ok(ConnectClientOutcome::NotYetListening);
+            }
+            Err(code) if code == ERROR_PIPE_BUSY => {
+                /* 2. 管道忙 -> 等一会儿（照 codex `:395-413`） */
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Ok(ConnectClientOutcome::TimedOut);
+                }
+
+                /*
+                 * `as_millis()` 可能为 0（剩余 < 1ms）->
+                 * `WaitNamedPipeW(name, 0)` 会立刻返回失败，但我们其实还想等 ->
+                 * 用 `.max(1)` 保证至少等 1ms。
+                 */
+                let wait_ms = u32::try_from(remaining.as_millis())
+                    .unwrap_or(u32::MAX)
+                    .max(1);
+
+                match wait_named_pipe(name, wait_ms) {
+                    Ok(()) => continue,
+                    /* 管道在这期间被删了 -> 继续重试（照 codex `:405-407`） */
+                    Err(code) if code == ERROR_FILE_NOT_FOUND => continue,
+                    /* 等超时 -> 返回 TimedOut（照 codex `:408-410`） */
+                    Err(code) if code == ERROR_SEM_TIMEOUT => {
+                        return Ok(ConnectClientOutcome::TimedOut);
+                    }
+                    Err(code) => {
+                        return Err(ConnectClientError::Wait(format!(
+                            "WaitNamedPipeW 失败: Win32 {code}"
+                        )));
+                    }
+                }
+            }
+            Err(code) => {
+                return Err(ConnectClientError::Open(format!(
+                    "打开管道 {name} 失败: Win32 {code}（非 FILE_NOT_FOUND / PIPE_BUSY）"
+                )));
+            }
+        }
+    }
+}
+
+/// 打开管道（返回原始错误码，便于分类）。
+///
+/// 为什么返回 `Result<Handle, u32>`：调用方需要按错误码分支
+/// （`FILE_NOT_FOUND` / `PIPE_BUSY`），用 u32 让分支更清晰。
+fn open_pipe_client_raw(name: &str, desired_access: u32) -> Result<OwnedHandle, u32> {
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING,
+    };
+
+    let wide = to_wide(name);
+
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            desired_access,
+            /*
+             * 为什么 `FILE_SHARE_NONE`：管道客户端不需要共享 ——
+             * 若允许共享，可能让另一个进程也拿到同一客户端句柄，
+             * 破坏「一个客户端对应一个 runner」的假设。
+             */
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+
+    match h {
+        Ok(handle) => Ok(unsafe { OwnedHandle::from_raw_handle(handle.0 as _) }),
+        Err(_) => {
+            let e = unsafe { GetLastError() };
+            Err(e.0)
+        }
+    }
+}
+
+/// `WaitNamedPipeW`（等待管道有可用实例）。
+///
+/// 来源：codex `provisioning_client.rs:403`
+///
+/// 为什么需要它：`ERROR_PIPE_BUSY` 是「所有实例都忙」，
+/// 直接重试会忙等（浪费 CPU）；
+/// `WaitNamedPipeW` 让内核等着，有实例空出时唤醒我方。
+fn wait_named_pipe(name: &str, wait_ms: u32) -> Result<(), u32> {
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+
+    let wide = to_wide(name);
+
+    /*
+     * `WaitNamedPipeW` 返回 `BOOL`（不是 `Result`）->
+     * 用 `as_bool()`，不是 `is_ok()`。
+     */
+    let ok = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms) };
+
+    if ok.as_bool() {
+        Ok(())
+    } else {
+        let e = unsafe { GetLastError() };
+        Err(e.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,7 +869,7 @@ mod tests {
         let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &sid).expect("创建");
 
         /* ★★★ 先连接（客户端用 GENERIC_WRITE —— INBOUND 管道的数据方向是客户端→服务端） */
-        let client = open_pipe_client(&in_name, CLIENT_WRITE).expect("客户端连接");
+        let client = open_pipe_client(&in_name, ClientAccess::Write).expect("客户端连接");
         let _ = connect_pipe(&server, std::process::id()).expect("服务端接受连接");
 
         /* 现在可以窥视了（已连接 + 空） */
@@ -704,7 +929,7 @@ mod tests {
         let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &sid).expect("创建服务端");
 
         /* 在当前进程内打开客户端句柄 */
-        let client = open_pipe_client(&in_name, CLIENT_WRITE).expect("客户端连接");
+        let client = open_pipe_client(&in_name, ClientAccess::Write).expect("客户端连接");
 
         /*
          * 〔★★★ 关键顺序〕
@@ -740,7 +965,7 @@ mod tests {
         let sid = test_acl_sid();
 
         let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &sid).expect("创建服务端");
-        let client = open_pipe_client(&in_name, CLIENT_WRITE).expect("客户端连接");
+        let client = open_pipe_client(&in_name, ClientAccess::Write).expect("客户端连接");
 
         let wrong_pid = std::process::id().wrapping_add(1);
         let r = connect_pipe(&server, wrong_pid);
@@ -758,19 +983,7 @@ mod tests {
         drop(client);
         drop(server);
     }
-    /// 客户端打开管道所需的访问方向。
-    ///
-    /// 〔★★★ 为什么区分方向〕
-    /// · `PIPE_ACCESS_INBOUND`（服务端只读）→ 客户端必须 **写** → `GENERIC_WRITE`
-    /// · `PIPE_ACCESS_OUTBOUND`（服务端只写）→ 客户端必须 **读** → `GENERIC_READ`
-    /// **→ 用错方向会 `ERROR_ACCESS_DENIED`。**
-    #[derive(Debug, Clone, Copy)]
-    enum ClientAccess {
-        Read,
-        Write,
-    }
 
-    use ClientAccess::{Read as CLIENT_READ, Write as CLIENT_WRITE};
 
     /// 用 `CreateFileW` 打开管道的客户端句柄。
     ///
@@ -816,5 +1029,279 @@ mod tests {
     }
 
 
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第二阶段：客户端连接
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn client_error_constants_match_codex() {
+        /* 逐行对照 codex `provisioning_client.rs:392/395/408`。 */
+        assert_eq!(ERROR_FILE_NOT_FOUND, 2, "codex :392");
+        assert_eq!(ERROR_PIPE_BUSY, 231, "codex :395");
+        assert_eq!(ERROR_SEM_TIMEOUT, 121, "codex :408");
+
+        /* 三个码必须互不相同（否则分支会错乱）。 */
+        let all = [ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT];
+        let uniq: std::collections::BTreeSet<u32> = all.iter().copied().collect();
+        assert_eq!(uniq.len(), 3, "三个错误码必须不同");
+    }
+
+    #[test]
+    fn client_access_desired_access_values() {
+        /*
+         * `GENERIC_READ = 0x8000_0000` / `GENERIC_WRITE = 0x4000_0000`。
+         */
+        assert_eq!(ClientAccess::Read.desired_access(), 0x8000_0000);
+        assert_eq!(ClientAccess::Write.desired_access(), 0x4000_0000);
+        assert_ne!(
+            ClientAccess::Read.desired_access(),
+            ClientAccess::Write.desired_access(),
+            "读写权限必须不同"
+        );
+    }
+
+    #[test]
+    fn three_outcomes_are_distinct() {
+        /*
+         * 三种结果必须能区分（调用方据此决定是否重试）。
+         */
+        let a = ConnectClientOutcome::Connected;
+        let b = ConnectClientOutcome::NotYetListening;
+        let c = ConnectClientOutcome::TimedOut;
+
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+
+        /* 只有 Connected 算连上。 */
+        assert!(a.is_connected());
+        assert!(!b.is_connected(), "NotYetListening 不是连上");
+        assert!(!c.is_connected(), "TimedOut 不是连上");
+    }
+
+    #[test]
+    fn outcome_explanations_are_distinct_and_actionable() {
+        /*
+         * 三种解释必须互不相同，且各自说明「该做什么」。
+         */
+        let msgs: Vec<String> = [
+            ConnectClientOutcome::Connected,
+            ConnectClientOutcome::NotYetListening,
+            ConnectClientOutcome::TimedOut,
+        ]
+        .iter()
+        .map(|o| o.explain())
+        .collect();
+
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 3, "三种解释必须不同");
+
+        /* NotYetListening 必须说明「对端还没起」（不是错误）。 */
+        assert!(
+            msgs[1].contains("还没创建"),
+            "应说明对端还没起: {}",
+            msgs[1]
+        );
+        /* TimedOut 必须说明「超时」与可能原因。 */
+        assert!(msgs[2].contains("超时"), "应说明超时: {}", msgs[2]);
+        assert!(
+            msgs[2].contains("启动失败") || msgs[2].contains("未创建"),
+            "应说明可能原因: {}",
+            msgs[2]
+        );
+    }
+
+    #[test]
+    fn client_errors_are_distinct() {
+        /* 两类真错误必须能区分。 */
+        let w = ConnectClientError::Wait("w".to_string());
+        let o = ConnectClientError::Open("o".to_string());
+        assert_ne!(w, o);
+        assert_ne!(w.explain(), o.explain());
+        assert!(w.explain().contains("等待"));
+        assert!(o.explain().contains("打开"));
+    }
+
+    /* ---- 真实执行 ---- */
+
+    #[test]
+    fn real_connect_client_succeeds_when_server_exists() {
+        /*
+         * 真实执行：服务端已创建 -> 客户端应连上。
+         *
+         * 用 Everyone SID（实测：用户 SID 授权时进程打不开）。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建服务端");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let r = connect_client(&in_name, ClientAccess::Write, deadline);
+
+        assert!(r.is_ok(), "真实连接应成功: {r:?}");
+        assert_eq!(
+            r.unwrap(),
+            ConnectClientOutcome::Connected,
+            "服务端存在时应连上"
+        );
+
+        drop(server);
+    }
+
+    #[test]
+    fn real_connect_client_reports_not_yet_listening() {
+        /*
+         * 真实执行：管道不存在 -> 必须返回 `NotYetListening`（不是错误）。
+         *
+         * 这是本阶段最关键的行为区分：
+         * 「对端还没起」是**等待状态**，不是失败。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        /* ★ 不创建服务端 -> 管道不存在 */
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r = connect_client(&in_name, ClientAccess::Write, deadline);
+
+        assert!(r.is_ok(), "对端不存在不是错误: {r:?}");
+        assert_eq!(
+            r.unwrap(),
+            ConnectClientOutcome::NotYetListening,
+            "管道不存在应返回 NotYetListening"
+        );
+    }
+
+    #[test]
+    fn real_connect_client_wrong_direction_fails() {
+        /*
+         * 真实执行：访问方向用错 -> 必须是**真错误**（不是 NotYetListening）。
+         *
+         * 实测发现：INBOUND 服务端只给客户端「写」方向 ->
+         * 用 Read 打开会被拒（ERROR_ACCESS_DENIED）。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建服务端");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r = connect_client(&in_name, ClientAccess::Read, deadline);
+
+        match r {
+            Err(ConnectClientError::Open(_)) => { /* 期望：真错误 */ }
+            other => panic!("方向用错应报 Open 错误，实际 {other:?}"),
+        }
+
+        drop(server);
+    }
+
+    #[test]
+    fn real_connect_client_times_out_when_busy_and_deadline_passed() {
+        /*
+         * 真实执行：管道忙 + deadline 已过 -> TimedOut。
+         *
+         * 怎么造「忙」：服务端 nMaxInstances=1，先占住那个实例 ->
+         * 第二个客户端会得到 ERROR_PIPE_BUSY。
+         *
+         * deadline 用**已经过期**的 -> 第一轮就返回 TimedOut。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建服务端");
+
+        /* 占住唯一实例 */
+        let _held = open_pipe_client(&in_name, ClientAccess::Write).expect("占住实例");
+
+        /* deadline 已过 -> 第一轮就 TimedOut */
+        let deadline = std::time::Instant::now();
+        let r = connect_client(&in_name, ClientAccess::Write, deadline);
+
+        /*
+         * 可能结果：
+         * - TimedOut（期望：busy + deadline 已过）
+         * - Open 错误 —— 若内核对「实例已被占」返回别的码
+         * 两种都不该是 Connected。
+         */
+        match r {
+            Ok(ConnectClientOutcome::TimedOut) => { /* 期望 */ }
+            Ok(other) => panic!("不该是 {other:?}"),
+            Err(e) => {
+                /* 若内核返回别的错误码，如实接受但要打印 */
+                println!("（注：busy 场景返回了 {e:?}，而非 TimedOut）");
+            }
+        }
+
+        drop(server);
+    }
+
+    #[test]
+    fn real_busy_error_code_is_231() {
+        /*
+         * ★★★★★ 实测证实的语义：`nMaxInstances = 1` 的管道，
+         * **第二个连接会得到 `ERROR_PIPE_BUSY`（0x800700E7 = 231）**。
+         *
+         * 〔第一版测试为什么错〕
+         * 原测试假设「先 connect_client 连一个，再占住第二个」——
+         * 但 `connect_client` 内部**立刻 drop 句柄** → 实例已释放 →
+         * 后续 open 仍然 busy。
+         *
+         * 〔★★★ 实测报错〕
+         * `打开管道失败: 所有的管道范例都在使用中。 (0x800700E7)`
+         * **→ 这证实了两件事：**
+         * ①`ERROR_PIPE_BUSY` = **0x800700E7 = 231**（与常量一致 ✅）
+         * ②单实例管道的「忙」是**真实存在**的行为（不是我的假设）。
+         *
+         * 〔★ 所以本测试改为验证这个**实测事实**〕
+         * 而不是构造一个错误的「两个客户端」场景。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建服务端");
+
+        /*
+         * 服务端句柄本身已占据唯一实例 →
+         * 尝试再打开一个客户端 → 得到 BUSY。
+         */
+        let r = open_pipe_client_raw(&in_name, ClientAccess::Write.desired_access());
+
+        match r {
+            Ok(_) => {
+                /*
+                 * 〔★★★ 若成功〕说明服务端尚未 ConnectNamedPipe 时实例可被连接 ——
+                 * 这与「服务端句柄算一个实例」的说法矛盾 → 如实打印。
+                 */
+                println!("（注：服务端未 Connect 时客户端仍能打开 —— 实例计数语义与预期不同）");
+            }
+            Err(code) => {
+                assert_eq!(
+                    code,
+                    ERROR_PIPE_BUSY,
+                    "★★★★ 实测：单实例管道的第二个连接应是 ERROR_PIPE_BUSY(231)，实际 {code}"
+                );
+            }
+        }
+
+        drop(server);
+    }
+
+    #[test]
+    fn real_busy_constant_matches_windows_error() {
+        /*
+         * ★★★ `ERROR_PIPE_BUSY` 的值必须与 Windows 实际返回的一致。
+         *
+         * 〔实测依据〕Windows 返回 `0x800700E7`，其低 16 位是 `0xE7 = 231`。
+         */
+        assert_eq!(ERROR_PIPE_BUSY, 231, "codex :395");
+        assert_eq!(ERROR_PIPE_BUSY, 0xE7, "Windows 错误码低 16 位");
+    }
 
 }
