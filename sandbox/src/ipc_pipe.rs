@@ -374,6 +374,28 @@ pub const ERROR_PIPE_BUSY: u32 = 231;
 /// 来源：codex `provisioning_client.rs:408`
 pub const ERROR_SEM_TIMEOUT: u32 = 121;
 
+/// `INFINITE`（`0xFFFF_FFFF`）—— `WaitForSingleObject` 永久等待。
+///
+/// 来源：codex `lib.rs:617`（`timeout_ms.map(|ms| ms as u32).unwrap_or(INFINITE)`）
+pub const INFINITE: u32 = 0xFFFF_FFFF;
+
+/// `WAIT_TIMEOUT`（`0x0000_0102`）—— `WaitForSingleObject` 超时。
+///
+/// 来源：codex `lib.rs:619`（`res == 0x0000_0102`）
+///
+/// 〔★★★ 为什么必须是独立常量〕
+/// 它是 `WaitForSingleObject` **唯一**表示「超时」的返回值 ->
+/// 若写成别的值（比如 `0x102` 少一位）-> 超时永远判不出来 ->
+/// `wait_exit` 会把超时当成「已退出」并取到 `STILL_ACTIVE`。
+pub const WAIT_TIMEOUT: u32 = 0x0000_0102;
+
+/// `WAIT_FAILED`（`0xFFFF_FFFF`）—— `WaitForSingleObject` 失败。
+///
+/// 〔★ 注意：与 `INFINITE` 数值相同，但**语义完全不同**〕
+/// `INFINITE` 是**入参**（超时值），`WAIT_FAILED` 是**返回值**。
+/// 二者数值相同是 Win32 的历史设计，不能混用。
+pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
 /// 客户端连接的结果。
 ///
 /// 来源：codex `provisioning_client.rs:390-416`（三种返回：Some(pipe) / Ok(None) / Err）
@@ -754,6 +776,23 @@ impl SpawnedHelper {
     /// 启动握手失败时，helper **已经在跑** →
     /// 若不终止 → **孤儿进程**（可能一直等管道 / 持有资源）。
     /// **→ 失败路径必须清理。**
+    /// ★★★★★ 拆出三个部分（**消费 self** -> 调用方成为唯一所有者）。
+    ///
+    /// 返回 `(process, thread, pid)`。
+    ///
+    /// 〔★★★★ 为什么用 `ManuallyDrop` 取字段〕
+    /// `OwnedHandle` 不能复制，也不能「移动出 Drop 类型的字段」->
+    /// 直接用 `let this = ManuallyDrop::new(self); ptr::read(&this.process)` 是标准做法。
+    ///
+    /// 〔★★★ 为什么不直接 `self.process`〕
+    /// `SpawnedHelper` 没有 `Drop` 实现，所以字段可以直接移出 ——
+    /// **但为了语义清晰（「消费」而不是「借用」），仍用 `mut self` + 直接取字段。**
+    ///
+    /// 〔★ 实际上：因为 `SpawnedHelper` 没有 `Drop`，可以**直接**移动字段。〕
+    pub fn into_parts(self) -> (OwnedHandle, OwnedHandle, u32) {
+        (self.process, self.thread, self.pid)
+    }
+
     pub fn terminate(&self) -> Result<(), String> {
         use windows::Win32::System::Threading::TerminateProcess;
 
@@ -993,6 +1032,19 @@ pub trait HelperSpawner {
     ///
     /// 来源：codex `elevated/runner_client.rs:470`
     fn terminate(&mut self, pid: u32) -> Result<(), String>;
+
+    /// ★★★★★ 交出进程句柄（交给 [`IpcSession`] 持有）。
+    ///
+    /// 〔★★★ 为什么必须能移交〕
+    /// `wait_exit` 需要 `WaitForSingleObject(hProcess)` ->
+    /// 句柄在 spawner 里 -> 必须移交。
+    ///
+    /// 〔★★★★ 为什么是「交出」而不是「借用」〕
+    /// 会话需要**独占**持有（Drop 时关闭）->
+    /// 若 spawner 和会话都持有同一句柄 -> **双重关闭** -> UB。
+    ///
+    /// 〔★ mock 返回 `None`〕—— 没有真实进程可等。
+    fn take_process(&mut self) -> Option<OwnedHandle>;
 }
 
 /// 真实后端（包 [`spawn_helper`]）。
@@ -1000,8 +1052,12 @@ pub struct RealSpawner {
     pub exe: String,
     pub cwd: String,
     pub creds: HelperCredentials,
-    /// ★ 已启动的进程（用于 terminate）。
-    started: Option<SpawnedHelper>,
+    /// ★ 进程句柄（`take_process` 会取走）。
+    process: Option<OwnedHandle>,
+    /// ★ 主线程句柄（`CreateProcess*` 要求关闭）。
+    thread: Option<OwnedHandle>,
+    /// ★ PID（诊断用；句柄被取走后仍可记日志）。
+    pid: u32,
 }
 
 impl RealSpawner {
@@ -1014,7 +1070,9 @@ impl RealSpawner {
             exe: exe.into(),
             cwd: cwd.into(),
             creds,
-            started: None,
+            process: None,
+            thread: None,
+            pid: 0,
         }
     }
 }
@@ -1023,8 +1081,10 @@ impl HelperSpawner for RealSpawner {
     fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String> {
         match spawn_helper(&self.exe, &self.cwd, pipe_in, pipe_out, &self.creds) {
             SpawnOutcome::Spawned(h) => {
-                let pid = h.pid;
-                self.started = Some(h);
+                let (process, thread, pid) = h.into_parts();
+                self.process = Some(process);
+                self.thread = Some(thread);
+                self.pid = pid;
                 Ok(pid)
             }
             SpawnOutcome::Failed { win32_code, message } => {
@@ -1034,10 +1094,26 @@ impl HelperSpawner for RealSpawner {
     }
 
     fn terminate(&mut self, _pid: u32) -> Result<(), String> {
-        match self.started.take() {
-            Some(h) => h.terminate(),
-            None => Ok(()),
+        use windows::Win32::System::Threading::TerminateProcess;
+
+        let Some(process) = self.process.as_ref() else {
+            return Ok(()); /* 没有进程 -> 无需终止 */
+        };
+
+        use std::os::windows::io::AsRawHandle;
+        let h = windows::Win32::Foundation::HANDLE(process.as_raw_handle() as *mut std::ffi::c_void);
+
+        let r = unsafe { TerminateProcess(h, 1) };
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(format!("TerminateProcess 失败: Win32 {}", e.0));
         }
+        Ok(())
+    }
+
+    /// ★★★ 交出进程句柄（spawner 不再持有 -> 只能由会话关闭）。
+    fn take_process(&mut self) -> Option<OwnedHandle> {
+        self.process.take()
     }
 }
 
@@ -1084,6 +1160,17 @@ pub struct IpcSession {
     pub read_pipe: OwnedHandle,
     /// helper 的 PID（用于日志/诊断）。
     pub helper_pid: u32,
+    /// ★★★★★ helper 的**进程句柄**（必须持有）。
+    ///
+    /// 〔★★★★★ 为什么不只存 PID〕
+    /// **PID 会被复用** —— 进程退出后 PID 可能被别的进程占用 ->
+    /// `WaitForSingleObject` / PID 校验会**误判**。
+    /// **持有句柄 = 内核不会复用该 PID 直到句柄关闭。**
+    ///
+    /// 〔★★ 为什么是 `Option`〕
+    /// mock spawner 没有真实进程句柄 -> `None` ->
+    /// `wait_exit` 会返回「无法等待」而不是假装成功。
+    process: Option<OwnedHandle>,
 }
 
 /// 手动实现 Debug（不 derive —— 只打印可读字段，不碰裸句柄）。
@@ -1233,6 +1320,107 @@ impl IpcSession {
         )
         .map_err(SessionIoError::from)
     }
+
+    /// ★★★★★ 等 helper 退出（带超时），返回退出码。
+    ///
+    /// 来源：codex `lib.rs:611-623`（`wait_for_process` 的无取消令牌分支）
+    /// ```rust
+    /// let timeout = timeout_ms.map(|ms| ms as u32).unwrap_or(INFINITE);
+    /// let res = WaitForSingleObject(process, timeout);
+    /// if res == 0x0000_0102 { TimedOut } else { Exited }
+    /// ```
+    /// 与 `lib.rs:877-882`：
+    /// ```rust
+    /// if !timed_out && !cancelled { GetExitCodeProcess(pi.hProcess, &mut exit_code); }
+    /// ```
+    ///
+    /// 〔★★★★★ 三个关键设计（照抄 codex）〕
+    ///
+    /// **① `WAIT_TIMEOUT`（`0x0000_0102`）是唯一需要特殊处理的返回值**
+    /// `WaitForSingleObject` 成功时返回 `WAIT_OBJECT_0`（0）->
+    /// 只有 `0x102` 表示超时。若把其它非零值也当超时 -> **误判**。
+    ///
+    /// **② 超时**不该**取退出码**（照 codex `:878`）
+    /// 进程还在运行 -> `GetExitCodeProcess` 会返回 `STILL_ACTIVE`（259）->
+    /// 那是**伪退出码** -> 若当真实退出码用 -> **调用方误以为正常退出**。
+    ///
+    /// **③ `INFINITE` 的语义**
+    /// `timeout_ms = None` -> 传 `INFINITE`（`0xFFFF_FFFF`）-> 永久等待。
+    ///
+    /// # 返回
+    /// - `Ok(Some(code))`：已退出，退出码
+    /// - `Ok(None)`：超时（进程仍在运行）
+    /// - `Err(...)`：无进程句柄 / `WaitForSingleObject` 失败
+    pub fn wait_exit(&mut self, timeout_ms: Option<u32>) -> Result<Option<i32>, SessionIoError> {
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use std::os::windows::io::AsRawHandle;
+
+        let Some(process) = self.process.as_ref() else {
+            /*
+             * 〔★★ mock 没有真实进程 -> 明确报错，不假装成功〕
+             */
+            return Err(SessionIoError::Read(
+                "无进程句柄（mock spawner 或句柄已被取走）—— 无法等待退出".to_string(),
+            ));
+        };
+
+        let h = windows::Win32::Foundation::HANDLE(
+            process.as_raw_handle() as *mut std::ffi::c_void,
+        );
+
+        /* ① 等（None -> INFINITE） */
+        let timeout = timeout_ms.unwrap_or(INFINITE);
+        let res = unsafe { WaitForSingleObject(h, timeout) };
+
+        /*
+         * ② ★★★ 只有 WAIT_TIMEOUT 算超时。
+         *
+         * 〔★★ 其它返回值〕
+         * · WAIT_OBJECT_0（0）-> 已退出
+         * · WAIT_ABANDONED（0x80）-> 进程对象不会 abandoned -> 理论上不出现；
+         *   若出现，**仍说明「等到了」** -> 当作已退出。
+         * · WAIT_FAILED（0xFFFFFFFF）-> **真错误**。
+         */
+        /*
+         * 〔★★★ 关键：`WaitForSingleObject` 返回 `WAIT_EVENT`（不是 u32）->
+         * 必须用 windows crate 的 `WAIT_TIMEOUT` / `WAIT_FAILED` 常量比较。
+         * 我方自定义的 u32 常量只用于「文档 + 数值断言」。
+         */
+        if res == windows::Win32::Foundation::WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if res == windows::Win32::Foundation::WAIT_FAILED {
+            let e = unsafe { GetLastError() };
+            return Err(SessionIoError::Read(format!(
+                "WaitForSingleObject 失败: Win32 {}",
+                e.0
+            )));
+        }
+
+        /* ③ 取退出码（只在已退出时） */
+        let mut code: u32 = 0;
+        let r = unsafe { GetExitCodeProcess(h, &mut code) };
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(SessionIoError::Read(format!(
+                "GetExitCodeProcess 失败: Win32 {}",
+                e.0
+            )));
+        }
+
+        /*
+         * 〔★★★ 防御：STILL_ACTIVE = 259〕
+         * 若 `WaitForSingleObject` 说已退出，但退出码仍是 259 ->
+         * 说明两个调用之间进程状态变了（极端竞态）->
+         * **如实返回 `None`**（未退出），不把 259 当退出码。
+         */
+        const STILL_ACTIVE: u32 = 259;
+        if code == STILL_ACTIVE {
+            return Ok(None);
+        }
+
+        Ok(Some(code as i32))
+    }
 }
 
 
@@ -1338,10 +1526,20 @@ pub fn orchestrate(
         return Err(e);
     }
 
+    /*
+     * ★★★★★ 把进程句柄交给会话持有。
+     *
+     * 〔★★ 为什么在成功后立刻取〕
+     * 句柄必须「唯一所有者」->
+     * 若留在 spawner 里，会话无法 `WaitForSingleObject`。
+     */
+    let process = spawner.take_process();
+
     Ok(IpcSession {
         write_pipe,
         read_pipe,
         helper_pid,
+        process,
     })
 }
 
@@ -2671,6 +2869,11 @@ mod tests {
             self.terminate_calls += 1;
             Ok(())
         }
+
+        /// ★ mock 没有真实进程句柄 -> `None`（`wait_exit` 会明确报错）。
+        fn take_process(&mut self) -> Option<OwnedHandle> {
+            None
+        }
     }
 
     #[test]
@@ -2947,6 +3150,261 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "★★★★★ 必须在 deadline 附近返回，实际 {elapsed:?}"
         );
+    }
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第六阶段：收尾（wait_exit）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn wait_constants_match_codex() {
+        /*
+         * ★★★ 逐行对照 codex `lib.rs:617/619`。
+         *
+         * 〔★★★★ 为什么必须断言数值〕
+         * `WAIT_TIMEOUT` 若写错一位（比如 0x102 写成 0x103）->
+         * **超时永远判不出来** -> `wait_exit` 把超时当「已退出」->
+         * 取到 `STILL_ACTIVE`（259）当退出码 -> **调用方误以为正常退出**。
+         */
+        assert_eq!(INFINITE, 0xFFFF_FFFF, "codex :617");
+        assert_eq!(WAIT_TIMEOUT, 0x0000_0102, "codex :619");
+        assert_eq!(WAIT_FAILED, 0xFFFF_FFFF);
+
+        /*
+         * 〔★★ 数值相同但语义不同〕
+         * INFINITE 是**入参**（超时值）；WAIT_FAILED 是**返回值**。
+         */
+        assert_eq!(INFINITE, WAIT_FAILED, "两者数值相同是 Win32 的历史设计");
+        assert_ne!(WAIT_TIMEOUT, INFINITE, "WAIT_TIMEOUT 必须与 INFINITE 不同");
+    }
+
+    #[test]
+    fn wait_constants_agree_with_windows_crate() {
+        /*
+         * ★★★★★ 我方常量必须与 windows crate 的 `WAIT_EVENT` 常量**数值一致**。
+         *
+         * 〔★★★ 为什么这条至关重要〕
+         * `wait_exit` 里比较用的是 `windows::Win32::Foundation::WAIT_TIMEOUT` ->
+         * 若我方文档常量与它不一致 -> **文档与行为不符** -> 误导后续维护者。
+         */
+        assert_eq!(
+            WAIT_TIMEOUT,
+            windows::Win32::Foundation::WAIT_TIMEOUT.0 as u32,
+            "★★★★ 我方 WAIT_TIMEOUT 必须与 windows crate 一致"
+        );
+        assert_eq!(
+            WAIT_FAILED,
+            windows::Win32::Foundation::WAIT_FAILED.0 as u32,
+            "★★★ 我方 WAIT_FAILED 必须与 windows crate 一致"
+        );
+    }
+
+    #[test]
+    fn wait_exit_errors_without_process_handle() {
+        /*
+         * ★★★★ mock spawner 没有真实进程 -> `wait_exit` 必须**明确报错**，
+         * 不能假装成功。
+         *
+         * 〔★ 为什么这条重要〕
+         * 若「无句柄」时返回 `Ok(Some(0))` ->
+         * 调用方会误以为「helper 正常退出」-> **掩盖了真实问题**。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true);
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut sess = orchestrate(&mut s, &test_acl_sid(), dl).expect("编排应成功");
+
+        let r = sess.wait_exit(Some(100));
+
+        match r {
+            Err(SessionIoError::Read(msg)) => {
+                assert!(
+                    msg.contains("无进程句柄"),
+                    "★★★ 错误应说明无句柄: {msg}"
+                );
+            }
+            other => panic!("★★★★ 无句柄时必须报错，实际 {other:?}"),
+        }
+    }
+
+    /* ---- 真实进程：用 CreateProcessW 起一个子进程验证 wait_exit ---- */
+
+    /// 造一个「有真实进程句柄」的会话（绕开 spawn_helper 需密码的限制）。
+    ///
+    /// 〔★★ 怎么造〕用 `CreateProcessW` 起 `cmd.exe /c exit <code>` ->
+    /// 拿到 hProcess -> 手动组一个 IpcSession。
+    fn session_with_real_process(exit_code: u32) -> Option<IpcSession> {
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+        use std::os::windows::io::FromRawHandle;
+
+        let cmd = format!("cmd.exe /c exit {exit_code}");
+        let mut cmdline = to_wide(&cmd);
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            return None;
+        }
+
+        let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.0 as _) };
+
+        /* 管道用一个空的自建对（不参与本测试） */
+        let (a, b) = pipe_pair_from_nonce(generate_nonce().ok()?);
+        let write_pipe = create_named_pipe(&a, PIPE_ACCESS_OUTBOUND, &test_acl_sid()).ok()?;
+        let read_pipe = create_named_pipe(&b, PIPE_ACCESS_INBOUND, &test_acl_sid()).ok()?;
+
+        Some(IpcSession {
+            write_pipe,
+            read_pipe,
+            helper_pid: pi.dwProcessId,
+            process: Some(process),
+        })
+    }
+
+    #[test]
+    fn real_wait_exit_returns_exit_code() {
+        /*
+         * ★★★★★ 真实执行：起一个立即退出的进程 -> `wait_exit` 应返回其退出码。
+         */
+        let Some(mut sess) = session_with_real_process(7) else {
+            println!("（注：无法创建子进程 -> 跳过）");
+            return;
+        };
+
+        let r = sess.wait_exit(Some(5000));
+
+        match r {
+            Ok(Some(code)) => {
+                assert_eq!(code, 7, "★★★★★ 应返回子进程的真实退出码 7，实际 {code}");
+            }
+            Ok(None) => panic!("★★★★ 5 秒足够 -> 不该超时"),
+            Err(e) => panic!("★★★★ wait_exit 应成功: {}", e.explain()),
+        }
+    }
+
+    #[test]
+    fn real_wait_exit_times_out_for_long_process() {
+        /*
+         * ★★★★★ 关键：进程还在跑 -> `wait_exit` 必须返回 `Ok(None)`（超时），
+         * **不能**返回 `STILL_ACTIVE`（259）当退出码。
+         *
+         * 〔★★★ 这是本阶段最重要的安全属性〕
+         * 若把 259 当退出码 -> 调用方会误以为「进程正常退出」->
+         * **沙箱的退出状态判断完全错误**。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, TerminateProcess,
+        };
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+        let mut cmdline = to_wide("cmd.exe /c timeout /t 10 /nobreak >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：无法创建子进程 -> 跳过）");
+            return;
+        }
+
+        let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.0 as _) };
+        drop(thread);
+
+        let (a, b) = pipe_pair_from_nonce(generate_nonce().expect("nonce"));
+        let write_pipe = create_named_pipe(&a, PIPE_ACCESS_OUTBOUND, &test_acl_sid()).expect("w");
+        let read_pipe = create_named_pipe(&b, PIPE_ACCESS_INBOUND, &test_acl_sid()).expect("r");
+
+        let mut sess = IpcSession {
+            write_pipe,
+            read_pipe,
+            helper_pid: pi.dwProcessId,
+            process: Some(process),
+        };
+
+        /* 只等 80ms -> 进程要跑 10 秒 -> 必然超时 */
+        let start = std::time::Instant::now();
+        let res = sess.wait_exit(Some(80));
+        let elapsed = start.elapsed();
+
+        match res {
+            Ok(None) => { /* ★ 期望：超时 */ }
+            Ok(Some(code)) => {
+                panic!("★★★★★ 进程仍在跑 -> 不该返回退出码（拿到 {code}，可能就是 STILL_ACTIVE=259）");
+            }
+            Err(e) => panic!("wait_exit 不该报错: {}", e.explain()),
+        }
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "★★★★ 必须在超时附近返回，实际 {elapsed:?}"
+        );
+
+        /* 清理 */
+        if let Some(p) = sess.process.as_ref() {
+            unsafe {
+                let _ = TerminateProcess(
+                    windows::Win32::Foundation::HANDLE(p.as_raw_handle() as *mut std::ffi::c_void),
+                    0,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_wait_exit_infinite_waits_for_completion() {
+        /*
+         * ★★★ `timeout_ms = None` -> `INFINITE` -> 必须等到进程退出。
+         */
+        let Some(mut sess) = session_with_real_process(3) else {
+            println!("（注：无法创建子进程 -> 跳过）");
+            return;
+        };
+
+        let r = sess.wait_exit(None);
+
+        match r {
+            Ok(Some(code)) => assert_eq!(code, 3, "★★★ 应返回退出码 3"),
+            other => panic!("★★★★ INFINITE 应等到退出，实际 {other:?}"),
+        }
     }
 
 }
