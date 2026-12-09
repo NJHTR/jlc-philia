@@ -821,6 +821,196 @@ pub fn combine_precheck(
         }
     }
 
+/* ────────────────────────────────────────────────────────────
+ * ★★★★★ G5：提权创建的目录 —— 真实用户必须保留 **WRITE_DAC**
+ * ──────────────────────────────────────────────────────────── */
+
+/// `WRITE_DAC`（`0x0004_0000`）—— 允许修改对象的安全描述符的 DACL。
+///
+/// 〔★★★ 为什么这个位是 G5 的核心〕
+/// 提权进程创建的 `.sandbox-bin/`，其 owner 是 **Administrators**（或 SYSTEM）→
+/// 非提权进程**默认不能**改它的 DACL（`SetNamedSecurityInfoW` 会 `ERROR_ACCESS_DENIED`）。
+///
+/// 〔★★★★★ codex 的解法（`setup_provisioning.rs:936`）〕
+/// ```rust
+/// // The owner's unelevated refresh must be able to reapply this protected DACL.
+/// lock_sandbox_dir(
+///     &sandbox_bin_dir(...),
+///     &payload.real_user,       // ← 真实用户
+///     sandbox_group_sid,
+///     GRANT_ACCESS,
+///     /* 沙箱用户 */ FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+///     /* ★ 真实用户 */ FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE
+///                    | DELETE | WRITE_DAC,      // ← 关键
+///     DirectoryAcl::ApplyProtected,
+///     payload.mode,
+/// )
+/// ```
+///
+/// **→ 在提权时就把 `WRITE_DAC` 授给真实用户 → 后续非提权刷新仍能重写 DACL。**
+///
+/// 〔★★ 为什么不直接「让真实用户成为 owner」〕
+/// 提权创建的目录，owner 默认是 Administrators →
+/// 也可以显式设 owner 为真实用户（`SetNamedSecurityInfoW` 的 `OWNER_SECURITY_INFORMATION`）→
+/// 但那样**沙箱用户如果有 administrator 组成员**就能抢 → 更危险。
+/// **→ 授 `WRITE_DAC` 比改 owner 更保守。**
+pub const WRITE_DAC: u32 = 0x0004_0000;
+
+/// `DELETE`（`0x0001_0000`）—— 允许删除对象本身。
+///
+/// 来源：codex `setup_provisioning.rs:943`（真实用户的权限集含 `DELETE`）
+pub const DELETE: u32 = 0x0001_0000;
+/// ★★★★★ 一个目录/文件需要授的**两套权限**（G5 的核心数据结构）。
+///
+/// 来源：codex `setup_provisioning.rs:936-946`（`lock_sandbox_dir` 的两组 mask）
+///
+/// 〔★★★ 为什么必须分开两个 SID〕
+/// · **沙箱用户**（受限账号）→ 只需要「读+执行」→
+///   若能写 → **沙箱里的恶意程序可以改 helper → 下次提权执行被篡改的 helper**。
+/// · **真实用户**（owner）→ 需要「读+写+执行+删+WRITE_DAC」→
+///   因为**非提权的刷新**要能重写 DACL。
+///
+/// **→ 两者权限必须不同，且不能用同一个 SID。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinDirAcl {
+    /// 真实用户的 SID（owner）。
+    pub real_user_sid: String,
+    /// 沙箱用户组的 SID（受限）。
+    pub sandbox_group_sid: String,
+}
+
+impl BinDirAcl {
+    pub fn new(real_user_sid: impl Into<String>, sandbox_group_sid: impl Into<String>) -> Self {
+        Self {
+            real_user_sid: real_user_sid.into(),
+            sandbox_group_sid: sandbox_group_sid.into(),
+        }
+    }
+
+    /// ★★★★★ 真实用户应有的权限：读 + 写 + 执行 + 删 + **WRITE_DAC**。
+    ///
+    /// 来源：codex `setup_provisioning.rs:943`
+    ///
+    /// 〔★★★ 为什么必须有 `WRITE_DAC`（G5 的答案）〕
+    /// 提权创建的目录 owner 是 Administrators →
+    /// 非提权进程默认改不了 DACL →
+    /// **若不预先授 `WRITE_DAC`，后续每次非提权刷新都会失败** →
+    /// helper 更新/AAC 修复/卸载都无法进行。
+    pub fn real_user_mask(&self) -> u32 {
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | WRITE_DAC
+    }
+
+    /// ★★★★★ 沙箱用户应有的权限：**只有**读 + 执行。
+    ///
+    /// 来源：codex `setup_provisioning.rs:942`
+    ///
+    /// 〔★★★ 为什么**不能**给写权限〕
+    /// 沙箱里运行的是**不可信程序** →
+    /// 若能写 `.sandbox-bin/` → 它可以替换 helper 二进制 →
+    /// **下次提权执行时跑的是沙箱里植入的恶意 exe**。
+    pub fn sandbox_group_mask(&self) -> u32 {
+        FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+    }
+
+    /// 两个 SID 是否不同（**必须不同**，否则权限混在一起）。
+    pub fn sids_distinct(&self) -> bool {
+        !self.real_user_sid.eq_ignore_ascii_case(&self.sandbox_group_sid)
+    }
+}
+
+/// ★★★★★ G5 的门禁：检查「真实用户是否真的拿到了 `WRITE_DAC`」。
+///
+/// 来源：codex `acl_tests.rs:176-193`（两个断言）
+/// ```rust
+/// assert!(path_mask_allows(&sandbox_bin, &[real_psid], WRITE_DAC, true)
+///     .expect("owner ACE permits refreshing the bin DACL"));
+/// assert!(!path_mask_allows(&sandbox_bin, &[sandbox_group_psid], WRITE_DAC, true)
+///     .expect("sandbox cannot change the bin DACL"));
+/// ```
+///
+/// 〔★★★★★ 为什么需要这个门禁〕
+/// 「授了 `WRITE_DAC`」是**代码意图**；
+/// 而「ACL 里真的有这个位」是**实际状态** ——
+/// 两者可能不一致（ACE 被其它工具覆盖 / 继承顺序问题 / 提权路径没走到）。
+/// **→ 必须读回验证。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinAclVerdict {
+    /// ★ 真实用户有 `WRITE_DAC`，沙箱用户没有 → **正确**。
+    Correct,
+    /// ★★★★★ 真实用户**没有** `WRITE_DAC` → 后续非提权刷新会失败（G5 的缺陷）。
+    OwnerCannotRewrite,
+    /// ★★★★★ 沙箱用户**有** `WRITE_DAC` → 沙箱可以改 ACL → **提权风险**。
+    SandboxCanRewrite,
+    /// 两者都有 → 既危险又（对 owner 而言）多余。
+    BothCanRewrite,
+    /// SID 相同 → 配置错误。
+    SameSid,
+}
+
+impl BinAclVerdict {
+    pub fn is_correct(&self) -> bool {
+        matches!(self, Self::Correct)
+    }
+
+    pub fn is_security_risk(&self) -> bool {
+        matches!(self, Self::SandboxCanRewrite | Self::BothCanRewrite)
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Correct => ".sandbox-bin ACL 正确（owner 可重写，沙箱不可）".to_string(),
+            Self::OwnerCannotRewrite => {
+                "★★★★★ 真实用户没有 WRITE_DAC —— 后续非提权刷新将无法重写 DACL\n\
+                 （这是提权场景创建目录后的典型问题）"
+                    .to_string()
+            }
+            Self::SandboxCanRewrite => {
+                "★★★★★ 沙箱用户拥有 WRITE_DAC —— 沙箱内程序可篡改 ACL/替换 helper\n\
+                 → 提权执行时可能跑被植入的二进制（严重安全问题）"
+                    .to_string()
+            }
+            Self::BothCanRewrite => {
+                "★★★★★ 真实用户与沙箱用户都能改 DACL —— 沙箱侧必须收回".to_string()
+            }
+            Self::SameSid => {
+                "★★★ 真实用户与沙箱用户是同一个 SID —— 无法区分权限".to_string()
+            }
+        }
+    }
+}
+
+/// ★★★★★ 判定 `.sandbox-bin` 的 ACL 是否正确（纯逻辑，可完整测试）。
+///
+/// # 参数
+/// - `acl`: 两个 SID
+/// - `owner_has_write_dac`: 真实用户是否**真的**有 `WRITE_DAC`（读回结果）
+/// - `sandbox_has_write_dac`: 沙箱用户是否**真的**有 `WRITE_DAC`（读回结果）
+pub fn judge_bin_dir_acl(
+    acl: &BinDirAcl,
+    owner_has_write_dac: bool,
+    sandbox_has_write_dac: bool,
+) -> BinAclVerdict {
+    /* ① SID 相同 → 配置错误（优先于其它判断） */
+    if !acl.sids_distinct() {
+        return BinAclVerdict::SameSid;
+    }
+
+    /* ② 沙箱能改 → 安全风险（**优先于 owner 判定** —— 危险程度更高） */
+    if sandbox_has_write_dac && owner_has_write_dac {
+        return BinAclVerdict::BothCanRewrite;
+    }
+    if sandbox_has_write_dac {
+        return BinAclVerdict::SandboxCanRewrite;
+    }
+
+    /* ③ owner 不能改 → G5 的缺陷 */
+    if !owner_has_write_dac {
+        return BinAclVerdict::OwnerCannotRewrite;
+    }
+
+    BinAclVerdict::Correct
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1342,4 +1532,234 @@ mod tests {
         let g = AclWriteGrant::new("S-1-5-21-42");
         assert_eq!(g.write_sid(), "S-1-5-21-42");
     }
+
+    /* ────────────────────────────────────────────────────────────
+     * ★★★★★ G5：提权场景的 .sandbox-bin ACL
+     * ──────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn write_dac_constant_is_correct() {
+        /*
+         * ★★★★★ `WRITE_DAC = 0x00040000` —— 这是 G5 的关键位。
+         *
+         * 〔★ 为什么必须精确断言〕
+         * 若写错了（比如写成 `0x00000004` = `DELETE`）→
+         * 真实用户拿到的是删权限而不是改 DACL 权限 →
+         * **非提权刷新仍然失败**（G5 没修好）。
+         */
+        assert_eq!(WRITE_DAC, 0x0004_0000, "★★★★★ WRITE_DAC = 0x00040000");
+        assert_eq!(DELETE, 0x0001_0000, "★ DELETE = 0x00010000");
+
+        /* ★ 两个位必须不同（若相同 → 常量写错） */
+        assert_ne!(WRITE_DAC, DELETE, "★★ WRITE_DAC 与 DELETE 不能相同");
+        assert_eq!(WRITE_DAC & DELETE, 0, "★★ 必须是不同的位");
+    }
+
+    #[test]
+    fn real_user_mask_contains_write_dac() {
+        /*
+         * ★★★★★ G5 的核心断言：真实用户权限集**必须**含 `WRITE_DAC`。
+         *
+         * 〔来源〕codex `setup_provisioning.rs:943`
+         */
+        let acl = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002");
+        let mask = acl.real_user_mask();
+
+        assert_eq!(
+            mask & WRITE_DAC,
+            WRITE_DAC,
+            "★★★★★ 真实用户必须能重写 DACL（否则非提权刷新会失败）"
+        );
+        assert_eq!(mask & DELETE, DELETE, "★ 应含 DELETE");
+
+        /* 读+写+执行 全都要 */
+        assert_eq!(mask & FILE_GENERIC_READ, FILE_GENERIC_READ);
+        assert_eq!(mask & FILE_GENERIC_WRITE, FILE_GENERIC_WRITE);
+        assert_eq!(mask & FILE_GENERIC_EXECUTE, FILE_GENERIC_EXECUTE);
+    }
+
+    #[test]
+    fn sandbox_group_mask_excludes_write_and_write_dac() {
+        /*
+         * ★★★★★ 沙箱用户**不能**写、**不能**改 DACL。
+         *
+         * 〔为什么不能写〕沙箱里跑不可信程序 →
+         * 若能写 `.sandbox-bin/` → 替换 helper → **下次提权执行被植入的 exe**。
+         *
+         * 〔来源〕codex `setup_provisioning.rs:942`（只有 READ | EXECUTE）
+         */
+        let acl = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002");
+        let mask = acl.sandbox_group_mask();
+
+        assert_eq!(
+            mask & WRITE_DAC,
+            0,
+            "★★★★★ 沙箱用户绝不能有 WRITE_DAC"
+        );
+        assert_eq!(
+            mask & DELETE,
+            0,
+            "★★★★ 沙箱用户绝不能删除 helper"
+        );
+
+        /*
+         * ★★ 写权限：FILE_GENERIC_WRITE 含 READ_CONTROL|SYNCHRONIZE（共享位）→
+         * 不能直接 `mask & FILE_GENERIC_WRITE == 0` 判断 →
+         * **必须排除共享位**（这是之前轮次实测发现的坑）。
+         */
+        const SHARED: u32 = 0x0012_0000;
+        let write_unique = FILE_GENERIC_WRITE & !SHARED;
+        assert_eq!(
+            mask & write_unique,
+            0,
+            "★★★★★ 沙箱用户不该有真正的写权限（排除共享位后）"
+        );
+
+        /* 但读+执行必须有 */
+        assert_eq!(mask & FILE_GENERIC_READ, FILE_GENERIC_READ, "★ 应能读");
+        assert_eq!(mask & FILE_GENERIC_EXECUTE, FILE_GENERIC_EXECUTE, "★ 应能执行");
+    }
+
+    #[test]
+    fn two_masks_differ() {
+        /* ★★★ 两套权限必须不同（若相同 → 权限模型失效）。 */
+        let acl = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002");
+        assert_ne!(
+            acl.real_user_mask(),
+            acl.sandbox_group_mask(),
+            "★★★ 真实用户与沙箱用户的权限必须不同"
+        );
+
+        /* 真实用户是沙箱用户的**超集** */
+        let real = acl.real_user_mask();
+        let sandbox = acl.sandbox_group_mask();
+        assert_eq!(
+            real & sandbox,
+            sandbox,
+            "★★ 真实用户权限应包含沙箱用户的全部权限"
+        );
+        assert_ne!(real, sandbox, "★★ 但应严格更多");
+    }
+
+    #[test]
+    fn sids_distinct_detects_same_sid() {
+        /* ★★★ 同 SID → 无法区分权限 → 必须检出。 */
+        let same = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001");
+        assert!(!same.sids_distinct(), "★★ 同 SID 应检出");
+
+        let diff = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002");
+        assert!(diff.sids_distinct(), "★ 不同 SID 应通过");
+
+        /* ★ 大小写不敏感（SID 十六进制通常大写，但不该依赖） */
+        let case = BinDirAcl::new("S-1-5-21-ABC", "s-1-5-21-abc");
+        assert!(!case.sids_distinct(), "★ 应大小写不敏感");
+    }
+
+    /* ── ★★★★★ judge_bin_dir_acl 判定 ── */
+
+    fn acl() -> BinDirAcl {
+        BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002")
+    }
+
+    #[test]
+    fn judge_correct_when_owner_has_write_dac_and_sandbox_does_not() {
+        /* ★★★★★ 唯一正确状态。 */
+        let v = judge_bin_dir_acl(&acl(), true, false);
+        assert_eq!(v, BinAclVerdict::Correct);
+        assert!(v.is_correct());
+        assert!(!v.is_security_risk());
+    }
+
+    #[test]
+    fn judge_detects_owner_cannot_rewrite() {
+        /*
+         * ★★★★★ G5 的缺陷状态：真实用户没有 WRITE_DAC。
+         *
+         * 〔后果〕非提权刷新无法重写 DACL →
+         * helper 更新/ACL 修复/卸载全部失败。
+         */
+        let v = judge_bin_dir_acl(&acl(), false, false);
+        assert_eq!(v, BinAclVerdict::OwnerCannotRewrite);
+        assert!(!v.is_correct());
+        assert!(!v.is_security_risk(), "★ 这是可用性问题，不是安全问题");
+
+        let msg = v.explain();
+        assert!(msg.contains("WRITE_DAC"), "★★ 应说明缺 WRITE_DAC: {msg}");
+        assert!(msg.contains("非提权"), "★★ 应说明后果: {msg}");
+    }
+
+    #[test]
+    fn judge_detects_sandbox_can_rewrite() {
+        /*
+         * ★★★★★ 最危险的状态：沙箱用户有 WRITE_DAC。
+         *
+         * 〔后果〕沙箱内程序可篡改 ACL / 替换 helper →
+         * **提权执行时跑被植入的二进制**。
+         */
+        let v = judge_bin_dir_acl(&acl(), true, true);
+        assert_eq!(v, BinAclVerdict::BothCanRewrite);
+        assert!(v.is_security_risk(), "★★★★★ 这是安全问题");
+
+        let v2 = judge_bin_dir_acl(&acl(), false, true);
+        assert_eq!(v2, BinAclVerdict::SandboxCanRewrite);
+        assert!(v2.is_security_risk());
+
+        /*
+         * ★★★ 安全风险**优先于** owner 判定 ——
+         * 即使 owner 也没有 WRITE_DAC，沙箱有更是严重问题。
+         */
+        assert_eq!(
+            judge_bin_dir_acl(&acl(), false, true),
+            BinAclVerdict::SandboxCanRewrite,
+            "★★★ 沙箱能改的优先级高于 owner 不能改"
+        );
+    }
+
+    #[test]
+    fn judge_detects_same_sid_first() {
+        /*
+         * ★★★ SID 相同 → 优先报 SameSid（配置错误，无法区分权限）。
+         */
+        let same = BinDirAcl::new("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001");
+        assert_eq!(
+            judge_bin_dir_acl(&same, true, false),
+            BinAclVerdict::SameSid,
+            "★★★ SID 相同应优先报错"
+        );
+        assert_eq!(judge_bin_dir_acl(&same, false, true), BinAclVerdict::SameSid);
+    }
+
+    #[test]
+    fn all_verdicts_have_distinct_explanations() {
+        /* ★★★ 五种状态的解释必须都能区分（用户要能据此行动）。 */
+        let verdicts = [
+            BinAclVerdict::Correct,
+            BinAclVerdict::OwnerCannotRewrite,
+            BinAclVerdict::SandboxCanRewrite,
+            BinAclVerdict::BothCanRewrite,
+            BinAclVerdict::SameSid,
+        ];
+        let msgs: Vec<String> = verdicts.iter().map(|v| v.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 5, "★★★ 五种解释必须互不相同");
+
+        for m in &msgs {
+            assert!(!m.is_empty(), "★ 解释不该为空");
+        }
+    }
+
+    #[test]
+    fn only_correct_verdict_is_ok() {
+        /* ★★★ 只有 Correct 算通过；其余都不通过。 */
+        assert!(BinAclVerdict::Correct.is_correct());
+        for v in [
+            BinAclVerdict::OwnerCannotRewrite,
+            BinAclVerdict::SandboxCanRewrite,
+            BinAclVerdict::BothCanRewrite,
+            BinAclVerdict::SameSid,
+        ] {
+            assert!(!v.is_correct(), "★★ {:?} 不该判为正确", v);
+        }
+    }
+
 }
