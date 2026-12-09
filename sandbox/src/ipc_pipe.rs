@@ -968,6 +968,242 @@ pub fn spawn_helper(
     })
 }
 
+/* ----------------------------------------------------------------
+ * 五、IPC-client 第四阶段：完整编排
+ * ---------------------------------------------------------------- */
+
+/// 启动后端（可注入 —— 让全链路可测）。
+///
+/// 来源：codex `elevated/runner_client.rs:351-500`（`spawn_runner_transport`）
+///
+/// 〔★★★★★ 为什么用 trait 而不是直接调 spawn_helper〕
+/// `spawn_helper` **成功路径无法测**（需明文密码）->
+/// 若编排直接调用它 -> **整条链路都不可测**。
+/// 〔★★ 抽 trait 后〕用 mock 后端即可测「编排逻辑」（顺序/错误传播/清理）。
+/// **这是「把不可测的部分挤到最薄一层」的做法。**
+pub trait HelperSpawner {
+    /// 启动 helper，返回真实 PID（用于管道 PID 校验）。
+    ///
+    /// 〔★ 返回 `SpawnedHelper` 还是只用 PID〕
+    /// 编排只需要 PID + 一个「终止」能力 ->
+    /// 用 trait 返回 PID，终止交给 [`HelperSpawner::terminate`]。
+    fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String>;
+
+    /// 终止（启动握手失败时清理）。
+    ///
+    /// 来源：codex `elevated/runner_client.rs:470`
+    fn terminate(&mut self, pid: u32) -> Result<(), String>;
+}
+
+/// 真实后端（包 [`spawn_helper`]）。
+pub struct RealSpawner {
+    pub exe: String,
+    pub cwd: String,
+    pub creds: HelperCredentials,
+    /// ★ 已启动的进程（用于 terminate）。
+    started: Option<SpawnedHelper>,
+}
+
+impl RealSpawner {
+    pub fn new(
+        exe: impl Into<String>,
+        cwd: impl Into<String>,
+        creds: HelperCredentials,
+    ) -> Self {
+        Self {
+            exe: exe.into(),
+            cwd: cwd.into(),
+            creds,
+            started: None,
+        }
+    }
+}
+
+impl HelperSpawner for RealSpawner {
+    fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String> {
+        match spawn_helper(&self.exe, &self.cwd, pipe_in, pipe_out, &self.creds) {
+            SpawnOutcome::Spawned(h) => {
+                let pid = h.pid;
+                self.started = Some(h);
+                Ok(pid)
+            }
+            SpawnOutcome::Failed { win32_code, message } => {
+                Err(format!("{message}（Win32 {win32_code}）"))
+            }
+        }
+    }
+
+    fn terminate(&mut self, _pid: u32) -> Result<(), String> {
+        match self.started.take() {
+            Some(h) => h.terminate(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// 编排失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrchestrationError {
+    /// 创建管道失败。
+    CreatePipe { which: &'static str, reason: String },
+    /// 启动 helper 失败。
+    Spawn(String),
+    /// 连接管道失败（含 PID 不匹配）。
+    Connect { which: &'static str, reason: String },
+    /// 收发帧失败。
+    Io(String),
+}
+
+impl OrchestrationError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::CreatePipe { which, reason } => {
+                format!("创建 {which} 管道失败: {reason}")
+            }
+            Self::Spawn(e) => format!("启动 helper 失败: {e}"),
+            Self::Connect { which, reason } => {
+                format!("连接 {which} 管道失败: {reason}")
+            }
+            Self::Io(e) => format!("IPC 收发失败: {e}"),
+        }
+    }
+}
+
+/// 一次完整的 IPC 会话（两个管道 + helper PID）。
+///
+/// 来源：codex `elevated/runner_client.rs:452-455`（`RunnerTransport { pipe_write, pipe_read }`）
+///
+/// 〔★★★ 为什么把两个管道放在一起〕
+/// 它们是**一对** —— 一个写、一个读；
+/// 分开持有容易漏关（泄漏句柄）-> 放在一起由 Drop 统一释放。
+#[must_use = "会话必须在收发完成后才 drop（否则管道提前关闭）"]
+pub struct IpcSession {
+    /// 我方**写**的管道（服务端 `PIPE_ACCESS_OUTBOUND`）。
+    pub write_pipe: OwnedHandle,
+    /// 我方**读**的管道（服务端 `PIPE_ACCESS_INBOUND`）。
+    pub read_pipe: OwnedHandle,
+    /// helper 的 PID（用于日志/诊断）。
+    pub helper_pid: u32,
+}
+
+/// 手动实现 Debug（不 derive —— 只打印可读字段，不碰裸句柄）。
+impl std::fmt::Debug for IpcSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IpcSession")
+            .field("helper_pid", &self.helper_pid)
+            .finish()
+    }
+}
+
+/// ★★★★★ 完整编排：建管道 -> 启动 -> 连接 -> 返回会话。
+///
+/// 来源：codex `elevated/runner_client.rs:351-467`
+///
+/// # 顺序（严格照 codex）
+/// 1. `pipe_pair()` —— 生成两个管道名
+/// 2. 创建 `pipe_write`（`PIPE_ACCESS_OUTBOUND`）
+/// 3. 创建 `pipe_read`（`PIPE_ACCESS_INBOUND`）
+/// 4. 启动 helper（命令行带两个管道名）
+/// 5. 连接 `pipe_write`（校验 PID）
+/// 6. 连接 `pipe_read`（校验 PID）
+///
+/// # ★★★ 失败清理
+/// 任一步失败 -> **终止已启动的 helper**（照 codex `:470`）->
+/// 否则留下**孤儿进程**（一直等管道）。
+///
+/// 〔★★★★★ 为什么 `pipe_write` 用 OUTBOUND、`pipe_read` 用 INBOUND〕
+/// 双向通信 = **两条单向管道**：
+/// - 我方写 -> 服务端只写 -> `PIPE_ACCESS_OUTBOUND`
+/// - 我方读 -> 服务端只读 -> `PIPE_ACCESS_INBOUND`
+/// 〔★ 若搞反 -> 客户端打开会被拒（实测：方向错 -> ERROR_ACCESS_DENIED）〕
+pub fn orchestrate(
+    spawner: &mut dyn HelperSpawner,
+    allowed_sid: &str,
+    connect_deadline: std::time::Instant,
+) -> Result<IpcSession, OrchestrationError> {
+    /* ① 生成两个管道名 */
+    let nonce = generate_nonce().map_err(|e| OrchestrationError::CreatePipe {
+        which: "nonce",
+        reason: e,
+    })?;
+    let (pipe_out_name, pipe_in_name);
+    {
+        let (a, b) = pipe_pair_from_nonce(nonce);
+        /*
+         * 〔★★★ 命名映射（必须与 codex 一致）〕
+         * codex 的 `pipe_pair()` 返回 `(base-in, base-out)`；
+         * 然后 `:377` 用 **第一个**（`-in`）创建 `pipe_write`（我方写）->
+         * 所以 `-in` 是**我方写**的管道名（「in」指 helper 的输入）。
+         */
+        pipe_in_name = a;  /* 我方写 -> helper 的输入 */
+        pipe_out_name = b; /* 我方读 -> helper 的输出 */
+    }
+
+    /* ② 创建 pipe_write（我方写） */
+    let write_pipe = create_named_pipe(&pipe_in_name, PIPE_ACCESS_OUTBOUND, allowed_sid)
+        .map_err(|e| OrchestrationError::CreatePipe {
+            which: "write(-in)",
+            reason: e,
+        })?;
+
+    /* ③ 创建 pipe_read（我方读） */
+    let read_pipe = match create_named_pipe(&pipe_out_name, PIPE_ACCESS_INBOUND, allowed_sid) {
+        Ok(h) => h,
+        Err(e) => {
+            /*
+             * 〔★★ write 管道已创建 -> 随 drop 关闭 -> 无需显式清理〕
+             * 这里只报错。
+             */
+            return Err(OrchestrationError::CreatePipe {
+                which: "read(-out)",
+                reason: e,
+            });
+        }
+    };
+
+    /* ④ 启动 helper */
+    let helper_pid = match spawner.spawn(&pipe_in_name, &pipe_out_name) {
+        Ok(pid) => pid,
+        Err(e) => {
+            /* 管道随 drop 关闭；helper 未启动 -> 无需 terminate */
+            return Err(OrchestrationError::Spawn(e));
+        }
+    };
+
+    /* ⑤⑥ 连接两个管道（校验 PID） */
+    let connect_result = (|| -> Result<(), OrchestrationError> {
+        connect_pipe(&write_pipe, helper_pid).map_err(|e| OrchestrationError::Connect {
+            which: "write(-in)",
+            reason: e,
+        })?;
+        connect_pipe(&read_pipe, helper_pid).map_err(|e| OrchestrationError::Connect {
+            which: "read(-out)",
+            reason: e,
+        })?;
+        Ok(())
+    })();
+
+    if let Err(e) = connect_result {
+        /*
+         * ★★★★ 失败清理：必须终止已启动的 helper（照 codex `:470`）
+         *
+         * 〔★★ 为什么必须 terminate〕
+         * 连接失败时 helper **已经在跑** -> 它会一直等管道 ->
+         * 留下**孤儿进程**（持有资源、可能是提权进程）。
+         * **→ 失败路径必须清理。**
+         * 〔★ 管道由 drop 自动关闭 -> 不需要显式清理。〕
+         */
+        let _ = spawner.terminate(helper_pid);
+        return Err(e);
+    }
+
+    Ok(IpcSession {
+        write_pipe,
+        read_pipe,
+        helper_pid,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2213,6 +2449,210 @@ mod tests {
         let si = build_startup_info();
         assert!(si.cb > 0, "cb 应 > 0");
         assert!(si.cb <= 256, "cb 应 <= 256（实际 {}）", si.cb);
+    }
+
+
+    /* ----------------------------------------------------------------
+     * IPC-client 第四阶段：完整编排
+     *
+     * MockSpawner 可以**真的连上管道**（因为 spawn 收到的正是管道名）->
+     * 于是 connect_pipe 走 AlreadyConnected + PID 校验通过 ->
+     * 成功路径与失败路径都可测。
+     * ---------------------------------------------------------------- */
+
+    /// 可控 spawner。
+    struct MockSpawner {
+        /// 返回的 PID（None -> spawn 失败）。
+        pid: Option<u32>,
+        /// 是否真的连上两条管道（模拟 helper 打开管道）。
+        connect: bool,
+        spawn_calls: u32,
+        terminate_calls: u32,
+        last_in: String,
+        last_out: String,
+        /// 持有的客户端句柄（保持连接）。
+        held: Vec<OwnedHandle>,
+    }
+
+    impl MockSpawner {
+        fn new(pid: Option<u32>, connect: bool) -> Self {
+            Self {
+                pid,
+                connect,
+                spawn_calls: 0,
+                terminate_calls: 0,
+                last_in: String::new(),
+                last_out: String::new(),
+                held: Vec::new(),
+            }
+        }
+    }
+
+    impl HelperSpawner for MockSpawner {
+        fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String> {
+            self.spawn_calls += 1;
+            self.last_in = pipe_in.to_string();
+            self.last_out = pipe_out.to_string();
+
+            let pid = match self.pid {
+                Some(p) => p,
+                None => return Err("mock spawn failed".to_string()),
+            };
+
+            if self.connect {
+                /*
+                 * 模拟 helper 打开两条管道：
+                 * - pipe_in 的服务端是 OUTBOUND（服务端写）-> 客户端**读**
+                 * - pipe_out 的服务端是 INBOUND（服务端读）-> 客户端**写**
+                 */
+                let c1 = open_pipe_client_raw(pipe_in, ClientAccess::Read.desired_access());
+                let c2 = open_pipe_client_raw(pipe_out, ClientAccess::Write.desired_access());
+
+                match (c1, c2) {
+                    (Ok(a), Ok(b)) => {
+                        self.held.push(a);
+                        self.held.push(b);
+                    }
+                    _ => {
+                        /*
+                         * 〔★★★ 打开失败 -> 说明 orchestrate 的管道方向搞反了〕
+                         * 直接返回错误 -> 测试会看到 Spawn 错误 -> 抓到方向错误。
+                         */
+                        return Err("mock: 无法按预期方向打开管道（方向可能搞反）".to_string());
+                    }
+                }
+            }
+
+            Ok(pid)
+        }
+
+        fn terminate(&mut self, _pid: u32) -> Result<(), String> {
+            self.terminate_calls += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn orchestration_errors_are_distinct() {
+        /* 四类错误必须能区分，且各说明阶段。 */
+        let errs = [
+            OrchestrationError::CreatePipe { which: "w", reason: "r".to_string() },
+            OrchestrationError::Spawn("s".to_string()),
+            OrchestrationError::Connect { which: "c", reason: "r".to_string() },
+            OrchestrationError::Io("i".to_string()),
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 4, "四类解释必须不同: {msgs:?}");
+
+        assert!(msgs[0].contains("创建"), "{}", msgs[0]);
+        assert!(msgs[1].contains("启动"), "{}", msgs[1]);
+        assert!(msgs[2].contains("连接"), "{}", msgs[2]);
+        assert!(msgs[3].contains("收发"), "{}", msgs[3]);
+    }
+
+    #[test]
+    fn orchestration_success_returns_session() {
+        /*
+         * ★★★★★ 成功路径：mock 真的连上两条管道 + PID 匹配 ->
+         * orchestrate 返回会话。
+         *
+         * 〔★ 这条同时验证了「管道方向正确」〕
+         * 若方向搞反 -> mock 打不开客户端句柄 -> spawn 返回错误 -> 抓不到 Connected。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let r = orchestrate(&mut s, &test_acl_sid(), deadline);
+
+        assert!(r.is_ok(), "★★★★★ 成功路径应返回会话: {r:?}");
+        let sess = r.unwrap();
+        assert_eq!(sess.helper_pid, pid, "★★ 会话应记录 helper PID");
+        assert_eq!(s.spawn_calls, 1, "★ 应调用 spawn 一次");
+        assert_eq!(s.terminate_calls, 0, "★★ 成功时**不该** terminate");
+    }
+
+    #[test]
+    fn orchestration_spawn_failure_does_not_terminate() {
+        /*
+         * ★★★★ spawn 失败 -> 返回 Spawn 错误，且**不该** terminate
+         * （helper 根本没起来 -> terminate 无意义）。
+         */
+        let mut s = MockSpawner::new(None, false);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let r = orchestrate(&mut s, &test_acl_sid(), deadline);
+
+        match r {
+            Err(OrchestrationError::Spawn(_)) => { /* 期望 */ }
+            other => panic!("应 Spawn 错误，实际 {other:?}"),
+        }
+        assert_eq!(s.spawn_calls, 1);
+        assert_eq!(s.terminate_calls, 0, "★★★ helper 未启动 -> 不该 terminate");
+    }
+
+    #[test]
+    fn orchestration_connect_failure_terminates_helper() {
+        /*
+         * ★★★★★ 本阶段**最关键**的测试：
+         * 连接阶段失败 -> **必须 terminate 已启动的 helper**（照 codex `:470`）。
+         *
+         * 〔怎么造连接失败〕
+         * mock 真的连上管道（避免 ConnectNamedPipe 阻塞），
+         * 但返回**错误的 PID**（本进程 PID + 1）->
+         * connect_pipe 的 PID 校验失败 -> Connect 错误 -> 走到 terminate。
+         */
+        let wrong_pid = std::process::id().wrapping_add(1);
+        let mut s = MockSpawner::new(Some(wrong_pid), true);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let r = orchestrate(&mut s, &test_acl_sid(), deadline);
+
+        match r {
+            Err(OrchestrationError::Connect { which, .. }) => {
+                assert_eq!(which, "write(-in)", "★★ 第一个连接应是 write(-in)");
+            }
+            other => panic!("★★★★ 应 Connect 错误（PID 不匹配），实际 {other:?}"),
+        }
+        assert_eq!(
+            s.terminate_calls,
+            1,
+            "★★★★★ 连接失败必须 terminate helper（否则孤儿进程）"
+        );
+    }
+
+    #[test]
+    fn orchestration_passes_correct_pipe_names() {
+        /*
+         * ★★★★ 验证传给 spawn 的管道名：
+         * 1. 都在管道命名空间
+         * 2. **pipe_in 是 -in**（我方写 -> helper 输入，照 codex `:377` 用第一个）
+         * 3. **pipe_out 是 -out**
+         * 4. 两者不同
+         */
+        let mut s = MockSpawner::new(None, false); /* spawn 失败 -> 不进 connect */
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let _ = orchestrate(&mut s, &test_acl_sid(), deadline);
+
+        assert_eq!(s.spawn_calls, 1);
+        assert!(
+            s.last_in.starts_with(r"\\.\pipe\"),
+            "pipe_in 应在管道命名空间: {}",
+            s.last_in
+        );
+        assert!(
+            s.last_in.ends_with("-in"),
+            "★★★★ pipe_in 应是 -in（我方写 -> helper 输入）: {}",
+            s.last_in
+        );
+        assert!(
+            s.last_out.ends_with("-out"),
+            "★★★★ pipe_out 应是 -out: {}",
+            s.last_out
+        );
+        assert_ne!(s.last_in, s.last_out, "★★★ 两个管道名必须不同");
     }
 
 }
