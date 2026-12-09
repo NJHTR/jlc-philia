@@ -72,6 +72,8 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemServices",
     # G10：PeekNamedPipe（等待完整 IPC 帧，不消费数据）
     "Win32_System_Pipes",
+    # IPC-client：ConnectNamedPipe 的 lpoverlapped 参数类型在 System::IO
+    "Win32_System_IO",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
