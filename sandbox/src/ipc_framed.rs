@@ -674,6 +674,82 @@ pub fn frame_is_complete(
     /* ④ ★★★★★ 完整 = 头 + payload 都在 */
     Ok((total_available as usize) >= FRAME_HEADER_LEN + frame_len)
 }
+/// `ERROR_BROKEN_PIPE`（109）—— 管道的**另一端已关闭**。
+///
+/// 〔★★★★★ 为什么必须有这个常量（IPC-client-8 实测发现的缺陷）〕
+/// 原实现把 `PeekNamedPipe` 的失败压成 `String` ->
+/// 上层只能**字符串匹配**识别 109 -> **不严谨**（错误信息格式变了就失效）。
+/// **→ 改成携带错误码的 [`PeekError`]。**
+pub const ERROR_BROKEN_PIPE: u32 = 109;
+
+/// 窥视失败的原因。
+///
+/// 来源：codex `framed_io.rs:66`（`return Err(io::Error::last_os_error());`）
+///
+/// 〔★★★★★ 为什么不用 `String`（这是 IPC-client-8 发现的缺陷 D）〕
+/// `PeekNamedPipe` 的失败**有明确的 Win32 错误码**（109 / 232 / ...）->
+/// 若压成 `String` -> 上层只能**字符串匹配**：
+/// ```rust
+/// msg.contains(&ERROR_BROKEN_PIPE.to_string())   // ← 脆弱
+/// ```
+/// **→ 必须保留错误码，用类型区分。**
+///
+/// 〔★★ 为什么保留 `Other(String)` 变体〕
+/// mock backend（测试用）没有真实 Win32 错误码 ->
+/// 需要一个「非 OS 原因」的变体 -> 否则测试无法造各种失败场景。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeekError {
+    /// ★ 真实的 Win32 错误码（来自 `GetLastError`）。
+    Win32(u32),
+    /// 非 OS 原因（mock backend / 内部逻辑）。
+    Other(String),
+}
+
+impl PeekError {
+    /// ★★★★★ 是否「管道另一端已关闭」。
+    ///
+    /// 〔★★★★ 为什么这是**语义**判断而不是字符串匹配〕
+    /// 调用方据此决定是否重试：
+    /// · 对端关闭 -> **不该重试**
+    /// · 其它错误 -> 环境问题
+    /// **→ 用错误码判断，稳定可靠。**
+    pub fn is_broken_pipe(&self) -> bool {
+        matches!(self, Self::Win32(code) if *code == ERROR_BROKEN_PIPE)
+    }
+
+    /// Win32 错误码（若有）。
+    pub fn win32_code(&self) -> Option<u32> {
+        match self {
+            Self::Win32(code) => Some(*code),
+            Self::Other(_) => None,
+        }
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Win32(ERROR_BROKEN_PIPE) => {
+                "★★★★ 管道另一端已关闭（ERROR_BROKEN_PIPE 109）".to_string()
+            }
+            Self::Win32(code) => format!("窥视管道失败: Win32 {code}"),
+            Self::Other(reason) => format!("窥视管道失败: {reason}"),
+        }
+    }
+}
+
+impl From<u32> for PeekError {
+    fn from(code: u32) -> Self {
+        Self::Win32(code)
+    }
+}
+
+impl std::fmt::Display for PeekError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+impl std::error::Error for PeekError {}
+
 
 /// 窥视后端（可注入，便于测试）。
 ///
@@ -684,7 +760,7 @@ pub trait PeekBackend {
     /// 窥视管道：读前 `buf.len()` 字节（**不消费**），返回 `(已读, 总可用)`。
     ///
     /// 来源：codex `framed_io.rs:56-64`（`PeekNamedPipe` 的三个输出参数）
-    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String>;
+    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), PeekError>;
 }
 
 /// 等待结果。
@@ -701,6 +777,44 @@ impl WaitOutcome {
         matches!(self, Self::Complete)
     }
 }
+/// `wait_for_complete_frame` 的失败原因。
+///
+/// 〔★★★★ 为什么需要独立的错误类型〕
+/// 该函数有两个不同的失败来源：
+/// · **窥视失败**（管道错误，带 Win32 码）
+/// · **帧头非法**（对端发来畸形帧，纯语义错误）
+/// **→ 合并成 `String` 会丢失「是哪种」-> 调用方无法区分环境问题与协议问题。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitError {
+    /// 窥视失败（管道错误）。
+    Peek(PeekError),
+    /// 帧头声明长度非法（对端协议问题）。
+    BadFrame(String),
+}
+
+impl From<PeekError> for WaitError {
+    fn from(e: PeekError) -> Self {
+        Self::Peek(e)
+    }
+}
+
+impl WaitError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Peek(e) => e.explain(),
+            Self::BadFrame(s) => format!("帧头非法: {s}"),
+        }
+    }
+}
+
+impl std::fmt::Display for WaitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+impl std::error::Error for WaitError {}
+
 
 /// ★★★★★ 等待「完整帧到达」（照 codex `framed_io.rs:49`）。
 ///
@@ -716,7 +830,7 @@ pub fn wait_for_complete_frame(
     backend: &mut dyn PeekBackend,
     deadline: std::time::Instant,
     max_frame_len: usize,
-) -> Result<WaitOutcome, String> {
+) -> Result<WaitOutcome, WaitError> {
     let start = std::time::Instant::now();
     let mut header = [0u8; FRAME_HEADER_LEN];
 
@@ -734,7 +848,7 @@ pub fn wait_for_complete_frame(
              * 〔为什么不能等〕这个长度永远不可能合法 →
              * 继续等只会浪费到超时 → 且掩盖了「对端发来畸形帧」这个真实问题。
              */
-            Err(e) => return Err(e),
+            Err(e) => return Err(WaitError::BadFrame(e)),
         }
 
         /* ③ 算剩余时间（照 codex `:82`） */
@@ -780,7 +894,7 @@ impl PipePeekBackend {
 }
 
 impl PeekBackend for PipePeekBackend {
-    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+    fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), PeekError> {
         use windows::Win32::System::Pipes::PeekNamedPipe;
 
         let mut bytes_read: u32 = 0;
@@ -811,7 +925,14 @@ impl PeekBackend for PipePeekBackend {
 
         if r.is_err() {
             let e = unsafe { windows::Win32::Foundation::GetLastError() };
-            return Err(format!("PeekNamedPipe 失败: Win32 {}", e.0));
+            /*
+             * ★★★★★ 保留**错误码**（缺陷 D 的修复）。
+             *
+             * 〔★★★★ 修复前〕`return Err(format!("PeekNamedPipe 失败: Win32 {}", e.0));` ->
+             * 上层只能字符串匹配 "109" 判断「对端关闭」-> **脆弱**。
+             * → 现在返回 `PeekError::Win32(e.0)`，上层用 `is_broken_pipe()` 判断。
+             */
+            return Err(PeekError::Win32(e.0));
         }
 
         Ok((bytes_read, total_available))
@@ -827,8 +948,8 @@ impl PeekBackend for PipePeekBackend {
 pub enum ReadReadyError {
     /// ★ 等不到完整帧 → 超时（对端没发 / 发了一半就停了）。
     WaitTimeout { waited_ms: u64 },
-    /// 窥视失败（管道错误）。
-    Peek(String),
+    /// 窥视失败（管道错误，**带 Win32 码**）。
+    Peek(PeekError),
     /// 帧头声明长度非法（超长）。
     BadFrame(String),
     /// 读帧失败（截断 / JSON / IO）。
@@ -899,13 +1020,27 @@ pub fn read_frame_when_ready<R: Read, T: for<'de> Deserialize<'de>>(
         }
         Err(e) => {
             /*
-             * ★★★ 区分「窥视失败」与「帧头非法」——
-             * 前者是环境问题（可重试），后者是协议问题（对端有 bug）。
+             * ★★★★★ 用**模式匹配**区分两类失败。
+             *
+             * 〔★★★★ 修复前（缺陷 D 的第二个实例）〕
+             * ```rust
+             * if e.starts_with("帧声明长度") { ... }   // ← 字符串匹配，脆弱
+             * ```
+             * 若错误信息的措辞变了 -> **分类静默失效** ->
+             * 帧头非法被当成窥视失败 -> 调用方误以为「环境问题可重试」。
+             *
+             * 〔★★ 现在〕`WaitError::BadFrame` / `WaitError::Peek` 是**类型**上的区分 ->
+             * 不可能误判。
              */
-            if e.starts_with("帧声明长度") {
-                return Err(ReadReadyError::BadFrame(e));
-            }
-            return Err(ReadReadyError::Peek(e));
+            /*
+             * 〔★ 注意：这里必须 `return` ——
+             * 外层 match 的其它分支都是 `return`，而本分支的 match 是表达式 ->
+             * 若不 return，会与外层 match 的类型冲突。
+             */
+            return match e {
+                WaitError::BadFrame(s) => Err(ReadReadyError::BadFrame(s)),
+                WaitError::Peek(e) => Err(ReadReadyError::Peek(e)),
+            };
         }
     }
 
@@ -1506,10 +1641,10 @@ mod tests {
     }
 
     impl PeekBackend for MockPeek {
-        fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+        fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), PeekError> {
             self.calls += 1;
             if self.fail {
-                return Err("peek 失败".to_string());
+                return Err(PeekError::Other("peek 失败".to_string()));
             }
             match self.seq.pop_front() {
                 Some((read, avail, declared_len)) => {
@@ -1603,7 +1738,16 @@ mod tests {
 
         let r = wait_for_complete_frame(&mut b, deadline, MAX_FRAME_LEN);
         assert!(r.is_err(), "★★ 窥视失败应报错");
-        assert!(r.unwrap_err().contains("peek 失败"));
+        /*
+         * ★★★ 用**模式匹配**断言（不是字符串 contains）——
+         * 与缺陷 D 的修复保持一致。
+         */
+        match r.unwrap_err() {
+            WaitError::Peek(PeekError::Other(s)) => {
+                assert!(s.contains("peek 失败"), "★★ 应保留原因: {s}");
+            }
+            other => panic!("★★★ 应 Peek(Other)，实际 {other:?}"),
+        }
         assert_eq!(b.calls, 1, "★★★ 报错后不该继续窥视");
     }
 
@@ -1894,7 +2038,7 @@ mod tests {
         /* ★★★ 四类错误必须能区分（调用方据此决定重试与否）。 */
         let errs = [
             ReadReadyError::WaitTimeout { waited_ms: 100 },
-            ReadReadyError::Peek("p".to_string()),
+            ReadReadyError::Peek(PeekError::Other("p".to_string())),
             ReadReadyError::BadFrame("b".to_string()),
             ReadReadyError::Frame("f".to_string()),
         ];
@@ -1994,6 +2138,131 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "★★★★★ 必须在 deadline 附近返回，实际 {elapsed:?}"
         );
+    }
+
+
+    /* ----------------------------------------------------------------
+     * 缺陷 D：PeekError（携带 Win32 码，不再字符串匹配）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn peek_error_broken_pipe_constant_is_109() {
+        /*
+         * ★★★★★ 109 = ERROR_BROKEN_PIPE（实测：`PeekNamedPipe` 在对端关闭后返回它）。
+         *
+         * 〔★★★★ 为什么必须是 109〕
+         * 若写成别的值 -> `is_broken_pipe()` 永远返回 false ->
+         * 「对端崩溃」被当成普通错误 -> **调用方会重试一个崩溃的 helper**。
+         */
+        assert_eq!(ERROR_BROKEN_PIPE, 109);
+    }
+
+    #[test]
+    fn peek_error_broken_pipe_detected() {
+        /* ★★★★★ 核心：Win32(109) -> is_broken_pipe() == true。 */
+        let e = PeekError::Win32(ERROR_BROKEN_PIPE);
+        assert!(e.is_broken_pipe(), "★★★★★ 109 必须被识别为「对端关闭」");
+        assert_eq!(e.win32_code(), Some(109));
+    }
+
+    #[test]
+    fn peek_error_other_win32_codes_are_not_broken_pipe() {
+        /*
+         * ★★★★ 其它错误码**不该**被当成「对端关闭」。
+         *
+         * 〔★★★★★ 这正是缺陷 D 的核心问题〕
+         * 字符串匹配 `msg.contains("109")` 会**误匹配**含 109 的其它码 ->
+         * 例如 1109 / 2109 / 1090 -> **把环境问题当成对端崩溃**。
+         */
+        for code in [0u32, 1, 5, 232, 1109, 2109, 1090, 995, 1168] {
+            let e = PeekError::Win32(code);
+            assert!(!e.is_broken_pipe(), "★★★★★ Win32 {code} 不该算 broken pipe");
+        }
+    }
+
+    #[test]
+    fn peek_error_other_variant_is_not_broken_pipe() {
+        /* ★★★ mock 的 Other 变体不该算 broken pipe。 */
+        let e = PeekError::Other("Win32 109".to_string());
+        assert!(
+            !e.is_broken_pipe(),
+            "★★★★ 即使字符串里含 109，Other 变体也不该算 broken pipe（类型优先于内容）"
+        );
+        assert_eq!(e.win32_code(), None);
+    }
+
+    #[test]
+    fn peek_error_explanations_distinguish_broken_pipe() {
+        /* ★★★ broken pipe 的解释必须点明「对端关闭」。 */
+        let bp = PeekError::Win32(ERROR_BROKEN_PIPE);
+        let other = PeekError::Win32(232);
+
+        assert!(bp.explain().contains("关闭"), "{}", bp.explain());
+        assert!(!other.explain().contains("关闭"), "{}", other.explain());
+        assert_ne!(bp.explain(), other.explain());
+    }
+
+    #[test]
+    fn peek_error_display_matches_explain() {
+        /* ★★ Display 与 explain 一致（否则日志与 UI 不符）。 */
+        for e in [PeekError::Win32(109), PeekError::Other("x".into())] {
+            assert_eq!(format!("{e}"), e.explain());
+        }
+    }
+
+    #[test]
+    fn peek_error_from_u32() {
+        /* ★ From<u32> 便于 ? 传播。 */
+        let e: PeekError = 109u32.into();
+        assert!(e.is_broken_pipe());
+        assert_eq!(e, PeekError::Win32(109));
+    }
+
+    #[test]
+    fn wait_error_distinguishes_peek_from_bad_frame() {
+        /*
+         * ★★★★★ `WaitError` 必须能在**类型上**区分两类失败 ——
+         * 这是缺陷 D 的第二个实例（原来是字符串 `starts_with`）。
+         */
+        let peek = WaitError::Peek(PeekError::Win32(109));
+        let bad = WaitError::BadFrame("太长".to_string());
+
+        assert_ne!(peek, bad);
+        assert!(!matches!(peek, WaitError::BadFrame(_)));
+        assert!(!matches!(bad, WaitError::Peek(_)));
+
+        /* 解释也要能区分 */
+        assert!(!peek.explain().contains("帧头"), "{}", peek.explain());
+        assert!(bad.explain().contains("帧头"), "{}", bad.explain());
+    }
+
+    #[test]
+    fn wait_error_from_peek_error() {
+        /* ★ From<PeekError> 让 wait_for_complete_frame 里的 ? 可用。 */
+        let w: WaitError = PeekError::Win32(5).into();
+        assert!(matches!(w, WaitError::Peek(PeekError::Win32(5))));
+    }
+
+    #[test]
+    fn read_frame_when_ready_classifies_by_type_not_string() {
+        /*
+         * ★★★★★ 缺陷 D 的验收：
+         * 帧头非法 -> `BadFrame`（**不是** `Peek`），且与错误信息的措辞无关。
+         *
+         * 〔★★ 修复前〕靠 `e.starts_with("帧声明长度")` -> 措辞变了就失效。
+         * 〔★★★★ 现在〕靠类型 -> 不可能误判。
+         */
+        let mut b = MockPeek::new(vec![(4, (4 + MAX_FRAME_LEN + 1) as u32, (MAX_FRAME_LEN + 1) as u32)]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let mut reader: &[u8] = &[];
+        let r: Result<Option<Frame>, ReadReadyError> =
+            read_frame_when_ready(&mut b, &mut reader, deadline, MAX_FRAME_LEN);
+
+        match r {
+            Err(ReadReadyError::BadFrame(_)) => { /* ★ 期望 */ }
+            other => panic!("★★★★★ 超长帧应 BadFrame，实际 {other:?}"),
+        }
     }
 
 }

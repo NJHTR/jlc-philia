@@ -1,0 +1,22 @@
+fix(defect-D): PeekBackend 返回 Err(String) 改为 Err(PeekError 带 Win32 码)
+
+照 codex framed_io.rs:66（保留 OS 错误码，不压成字符串）。
+
+缺陷 D 的两处脆弱代码：
+1. handshake 用 msg.contains("109") 判断「对端关闭」
+2. read_frame_when_ready 用 e.starts_with("帧声明长度") 判断「帧头非法」
+
+两者都靠**错误信息的措辞** -> 措辞变了就分类静默失效。
+
+更严重：contains("109") 会误匹配 1109 / 2109 / 1090 ->
+把环境问题当成对端崩溃 -> 调用方不重试 -> 一次偶发故障就永久失败。
+
+修法：
+- PeekError { Win32(u32), Other(String) }
+- is_broken_pipe() 用错误码判断（类型级）；Other 变体恒 false（类型优先于内容）
+- WaitError { Peek(PeekError), BadFrame(String) } 让 read_frame_when_ready 用类型区分
+- ERROR_BROKEN_PIPE = 109
+
+1075 个 lib 测试；BREAK TEST OK（6/6 全捕获，双文件破坏验证）。
+
+教训：判据必须来自实测 —— 场景 6 我判为「不可观测」，实测却抓到了。

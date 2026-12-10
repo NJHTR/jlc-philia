@@ -1499,8 +1499,8 @@ pub enum SessionIoError {
     Write(String),
     /// 读帧超时（对端没发 / 发了一半）。
     ReadTimeout { waited_ms: u64 },
-    /// 窥视管道失败。
-    Peek(String),
+    /// 窥视管道失败（**带 Win32 码**）。
+    Peek(crate::ipc_framed::PeekError),
     /// 帧头非法。
     BadFrame(String),
     /// 读帧失败（截断 / JSON）。
@@ -1518,7 +1518,7 @@ impl SessionIoError {
             Self::ReadTimeout { waited_ms } => {
                 format!("读帧超时（{waited_ms} ms）—— 对端可能崩溃或只写了一半")
             }
-            Self::Peek(e) => format!("窥视管道失败: {e}"),
+            Self::Peek(e) => e.explain(),
             Self::BadFrame(e) => format!("帧头非法: {e}"),
             Self::Read(e) => format!("读帧失败: {e}"),
         }
@@ -2054,10 +2054,23 @@ pub fn handshake(
                  * 〔★ 实测证据〕`CloseAfterRead` 场景实测得到
                  * `Err(Send(Peek("PeekNamedPipe 失败: Win32 109")))`。
                  */
-                SessionIoError::Peek(ref msg)
-                    if msg.contains(&ERROR_BROKEN_PIPE.to_string())
-                        || msg.to_lowercase().contains("broken pipe") =>
-                {
+                /*
+                 * ★★★★★ 用 `is_broken_pipe()` 判断（**类型级**，不再字符串匹配）。
+                 *
+                 * 〔★★★★★ 这是缺陷 D 的核心修复点〕
+                 * **修复前**：
+                 * ```rust
+                 * SessionIoError::Peek(ref msg)
+                 *     if msg.contains(&ERROR_BROKEN_PIPE.to_string())
+                 *         || msg.to_lowercase().contains("broken pipe") => ...
+                 * ```
+                 * **问题**：
+                 * · 依赖错误信息的**措辞**（"Win32 109" / "broken pipe"）->
+                 *   若格式变了 -> **分类静默失效**
+                 * · `contains("109")` 会**误匹配**其它含 109 的错误码（如 1109）
+                 * **→ 现已改为携带错误码的 `PeekError::Win32(109)` + `is_broken_pipe()`。**
+                 */
+                SessionIoError::Peek(ref e) if e.is_broken_pipe() => {
                     HandshakeError::ClosedBeforeReady
                 }
                 other => HandshakeError::Send(other),
@@ -3739,7 +3752,7 @@ mod tests {
         let errs = [
             SessionIoError::Write("w".to_string()),
             SessionIoError::ReadTimeout { waited_ms: 1 },
-            SessionIoError::Peek("p".to_string()),
+            SessionIoError::Peek(crate::ipc_framed::PeekError::Other("p".to_string())),
             SessionIoError::BadFrame("b".to_string()),
             SessionIoError::Read("r".to_string()),
         ];
@@ -3773,8 +3786,8 @@ mod tests {
             SessionIoError::ReadTimeout { waited_ms: 7 }
         );
         assert_eq!(
-            SessionIoError::from(R::Peek("x".to_string())),
-            SessionIoError::Peek("x".to_string())
+            SessionIoError::from(R::Peek(crate::ipc_framed::PeekError::Other("x".to_string()))),
+            SessionIoError::Peek(crate::ipc_framed::PeekError::Other("x".to_string()))
         );
         assert_eq!(
             SessionIoError::from(R::BadFrame("y".to_string())),
@@ -4362,7 +4375,7 @@ mod tests {
          */
         struct ClaimsComplete;
         impl crate::ipc_framed::PeekBackend for ClaimsComplete {
-            fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+            fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), crate::ipc_framed::PeekError> {
                 buf[..4].copy_from_slice(&0u32.to_le_bytes());
                 Ok((4, 4))
             }
