@@ -1728,6 +1728,15 @@ pub struct RealSpawner {
     thread: Option<OwnedHandle>,
     /// ★ PID（诊断用；句柄被取走后仍可记日志）。
     pid: u32,
+    /// ★★★★★ Job Object（终止**整棵进程树**）。
+    ///
+    /// 〔★★★★★ 为什么是 `Option` 且默认 `None`（诚实说明）〕
+    /// 要让 Job **可靠地**覆盖子孙，必须在进程**开始运行之前**加入 ->
+    /// 需要 `CREATE_SUSPENDED`。
+    /// 但 `CreateProcessWithLogonW` 是否接受该标志
+    /// **我方无法实测**（需沙箱账户明文密码）->
+    /// **→ 默认 `None`（退回 `TerminateProcess`），由调用方显式启用。**
+    job: Option<JobObject>,
 }
 
 impl RealSpawner {
@@ -1743,7 +1752,25 @@ impl RealSpawner {
             process: None,
             thread: None,
             pid: 0,
+            job: None,
         }
+    }
+}
+
+impl RealSpawner {
+    /// ★★★★★ 启用 Job Object（终止**整棵进程树**）。
+    ///
+    /// 〔★★★★★ 默认关闭的原因（诚实说明）〕
+    /// 要让 Job **可靠地**覆盖子孙，必须在进程**开始运行之前**加入 ->
+    /// 需要 `CREATE_SUSPENDED`。
+    /// 但 `CreateProcessWithLogonW` 是否接受该标志
+    /// **我方无法实测**（需沙箱账户明文密码）->
+    /// **→ 默认关闭；启用后仍有「assign 之前派生的子进程」这个窗口。**
+    ///
+    /// 〔★★ 返回 `Result` -> 创建 Job 本身可能失败〕
+    pub fn with_job(mut self) -> Result<Self, String> {
+        self.job = Some(JobObject::create_without_breakaway()?);
+        Ok(self)
     }
 }
 
@@ -1752,6 +1779,29 @@ impl HelperSpawner for RealSpawner {
         match spawn_helper(&self.exe, &self.cwd, pipe_in, pipe_out, &self.creds) {
             SpawnOutcome::Spawned(h) => {
                 let (process, thread, pid) = h.into_parts();
+
+                /*
+                 * ★★★★★ 若启用了 Job -> 立即加入（尽力而为）。
+                 *
+                 * 〔★★★ 时序限制（如实标注）〕
+                 * 进程**已经在运行** -> 若它已经派生了子进程 ->
+                 * 那些子进程**不在 Job 里** -> `TerminateJobObject` 杀不到它们。
+                 * **→ 这不是完美隔离。**
+                 *
+                 * 〔★★★★ 为什么仍然值得〕
+                 * helper 启动后要**先连管道**才继续 ->
+                 * 从 `CreateProcess` 到 `assign` 的窗口极短 ->
+                 * **大多数情况下子进程还没起来** -> 比「只杀根进程」明显更好。
+                 */
+                if let Some(job) = self.job.as_ref() {
+                    use std::os::windows::io::AsRawHandle;
+                    let h = windows::Win32::Foundation::HANDLE(
+                        process.as_raw_handle() as *mut std::ffi::c_void,
+                    );
+                    /* 〔★★ 加入失败**不致命**〕退回「只杀根进程」 */
+                    let _ = job.assign_process(h);
+                }
+
                 self.process = Some(process);
                 self.thread = Some(thread);
                 self.pid = pid;
@@ -1765,6 +1815,23 @@ impl HelperSpawner for RealSpawner {
 
     fn terminate(&mut self, _pid: u32) -> Result<(), String> {
         use windows::Win32::System::Threading::TerminateProcess;
+
+        /*
+         * ★★★★★ 优先用 Job（杀**整棵树**）。
+         *
+         * 〔★★★★ 为什么优先〕
+         * `TerminateProcess` 只杀根进程 -> 子进程存活 -> 孤儿进程。
+         * `TerminateJobObject` 杀**所有成员**。
+         *
+         * 〔★★ 失败则退回 TerminateProcess〕
+         * Job 可能没启用 / assign 失败 -> 仍需杀根进程。
+         */
+        if let Some(job) = self.job.as_ref() {
+            if job.terminate().is_ok() {
+                return Ok(());
+            }
+            /* Job 终止失败 -> 继续走 TerminateProcess 兜底 */
+        }
 
         let Some(process) = self.process.as_ref() else {
             return Ok(()); /* 没有进程 -> 无需终止 */
@@ -5601,6 +5668,128 @@ mod tests {
         let job = JobObject::create_without_breakaway().expect("创建 Job");
         let r = job.assign_process(windows::Win32::Foundation::HANDLE(std::ptr::null_mut()));
         assert!(r.is_err(), "无效句柄加入 Job 应失败，实际 {r:?}");
+    }
+
+
+
+    /* ----------------------------------------------------------------
+     * Job Object 接入 RealSpawner（第 71 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn real_spawner_job_is_opt_in() {
+        /* Job 默认关闭（因 CreateProcessWithLogonW + CREATE_SUSPENDED 无法实测）。 */
+        let s = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        );
+        assert!(s.job.is_none(), "默认不该启用 Job（诚实标注：无法实测 CREATE_SUSPENDED）");
+    }
+
+    #[test]
+    fn real_spawner_with_job_creates_a_job() {
+        /* with_job 应真的创建 Job。 */
+        let s = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        )
+        .with_job()
+        .expect("创建 Job 应成功");
+
+        let job = s.job.as_ref().expect("应持有 Job");
+        let pids = job.member_pids().expect("查询成员");
+        assert_eq!(pids.len(), 0, "新 Job 应无成员");
+    }
+
+    #[test]
+    fn real_spawner_terminate_with_job_kills_tree() {
+        /*
+         * 接线验收：启用 Job 后 terminate 走 TerminateJobObject 而非 TerminateProcess
+         * -> 能杀掉子进程。
+         *
+         * 手搓 RealSpawner 的内部状态（绕过 spawn_helper 需明文密码的限制）：
+         * 1. 建 Job
+         * 2. CREATE_SUSPENDED 起 cmd.exe /c ping
+         * 3. assign + resume
+         * 4. terminate() -> 成员列表应为空
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CREATE_SUSPENDED,
+        };
+        use std::os::windows::io::FromRawHandle;
+
+        let job = JobObject::create_without_breakaway().expect("建 Job");
+
+        let mut cmdline = to_wide("cmd.exe /c ping -n 30 127.0.0.1 >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：跳过）");
+            return;
+        }
+
+        job.assign_process(pi.hProcess).expect("加入 Job");
+        unsafe { NtResumeProcess(pi.hProcess.0 as *mut std::ffi::c_void) };
+
+        std::thread::sleep(std::time::Duration::from_millis(700));
+
+        let before = job.member_pids().expect("查询成员");
+        assert!(
+            before.contains(&pi.dwProcessId),
+            "Job 应包含 cmd 的 PID {}，实际 {before:?}",
+            pi.dwProcessId
+        );
+
+        /* 手搓 RealSpawner：进程句柄 + Job */
+        let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.0 as _) };
+
+        let mut spawner = RealSpawner {
+            exe: "x".to_string(),
+            cwd: "C:\\".to_string(),
+            creds: HelperCredentials {
+                username: "u".to_string(),
+                password: String::new(),
+            },
+            process: Some(process),
+            thread: Some(thread),
+            pid: pi.dwProcessId,
+            job: Some(job),
+        };
+
+        /* terminate 应走 Job -> 杀掉整棵树 */
+        spawner.terminate(pi.dwProcessId).expect("terminate 应成功");
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let after = spawner.job.as_ref().unwrap().member_pids().expect("再查成员");
+        assert_eq!(after.len(), 0, "Job 应杀掉所有成员，残留 {after:?}");
     }
 
 }
