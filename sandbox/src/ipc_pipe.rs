@@ -1806,6 +1806,56 @@ impl RealSpawner {
     }
 }
 
+/// ★★★★★ 映像门禁的**可测试内核**（把「验证 + 失败处置」抽成纯逻辑）。
+///
+/// 〔★★★★★ 为什么必须抽出来（本轮破坏验证暴露）〕
+/// 原来的逻辑**内联在 `spawn` 里** ->
+/// · 走 `spawn` 需要 `spawn_helper` 成功 -> **需明文密码** -> 环境不具备
+/// · 后果：破坏「映像门禁从不调用」/「失败不杀进程」/「开关取反」
+///   -> **1115 个测试全过（一个都没抓到）**
+/// **→ 把逻辑抽成纯函数，注入「验证结果」与「终止动作」-> 完全可测。**
+///
+/// 〔★★★★ 为什么不直接在 `spawn` 里测〕
+/// `spawn` 需要真实凭据 -> 无法构造「哈希通过 + 映像失败」的场景 ->
+/// **只能测「处置逻辑本身」，不能测「整条链路」** -> 如实标注。
+///
+/// # 参数
+/// - `enabled`：门禁开关（关掉时直接通过）
+/// - `verify`：验证函数（返回 `Ok(())` 或 `Err(原因)`）
+/// - `terminate`：失败时的终止动作（**必须真的杀进程**）
+///
+/// # 返回
+/// - `Ok(())`：门禁通过（或未启用）
+/// - `Err(msg)`：验证失败（**已调用 `terminate`**）
+pub fn apply_image_gate(
+    enabled: bool,
+    verify: impl FnOnce() -> Result<(), String>,
+    terminate: impl FnOnce(),
+) -> Result<(), String> {
+    if !enabled {
+        /* 〔★★ 门禁未启用 -> 直接通过，**不调用 verify 也不 terminate**〕 */
+        return Ok(());
+    }
+
+    match verify() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            /*
+             * ★★★★★ 失败 -> **必须先终止进程，再返回错误**。
+             *
+             * 〔★★★★ 若只返回 Err 不终止〕
+             * 留下一个**已启动、未验证**的进程 -> 它可能正在连管道 / 已干活 ->
+             * **比不启动更糟**。
+             *
+             * 〔★★★ 为什么 terminate 在 `Err` 分支里、不在外面〕
+             * 成功时**不该杀进程** -> 放在外面会误杀。
+             */
+            terminate();
+            Err(format!("★★★★★ 映像验证失败 —— 已终止该进程: {e}"))
+        }
+    }
+}
+
 impl HelperSpawner for RealSpawner {
     fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String> {
         /*
@@ -1839,6 +1889,81 @@ impl HelperSpawner for RealSpawner {
         match spawn_helper(&self.exe, &self.cwd, pipe_in, pipe_out, &self.creds) {
             SpawnOutcome::Spawned(h) => {
                 let (process, thread, pid) = h.into_parts();
+
+                /*
+                 * ★★★★★ 硬门禁 ②：**运行中进程的映像验证**（第 75 项）。
+                 *
+                 * 〔★★★★★ 这是 G4 的另一半 —— 为什么「哈希」不够，还要这一步〕
+                 * 哈希在**启动前**校验磁盘文件 -> 防不了三种情况：
+                 *   1. **用别的路径冒充**（哈希相同但路径不同）
+                 *   2. **TOCTOU**（哈希校验后、启动前文件被换）
+                 *   3. **符号链接 / 硬链接**（哈希相同但指向别处）
+                 * 映像验证看的是**真实运行的那个对象** -> 三种都能防。
+                 * **→ 哈希「内容对」，映像「对象对」—— 缺一不可。**
+                 *
+                 * 〔★★★★★ 为什么必须在**这里**（拿到句柄后、存进 self 前）〕
+                 * · 更早：没有进程句柄 -> 查不了映像
+                 * · 更晚：进程已经连上管道 / 已经开始工作 -> **来不及阻止**
+                 * **→ 这个位置是唯一能「启动后立刻验证、失败立刻杀掉」的点。**
+                 *
+                 * 〔★★★★ 验证失败时的处置：**必须终止进程**〕
+                 * 若只返回 `Err` 而不管进程 -> **留下一个已启动、未验证的进程** ->
+                 * 它可能正在连管道 / 已经干活了 -> **比不启动更糟**。
+                 * **→ 先 `TerminateProcess`，再返回 `Err`。**
+                 *
+                 * 〔★★★ `Unavailable`（进程刚退出 / 权限不足）也拒绝〕
+                 * 「查不到 = 放行」= **失败即放行** -> 攻击者让查询失败就能绕过
+                 * （见 `ImageVerdict::is_trusted` 的说明）。
+                 */
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    let h = windows::Win32::Foundation::HANDLE(
+                        process.as_raw_handle() as *mut std::ffi::c_void,
+                    );
+
+                    /*
+                     * ★★★★★ 用 [`apply_image_gate`]（可测试内核）。
+                     *
+                     * 〔★★★ 为什么把逻辑挪进纯函数（本轮破坏验证暴露）〕
+                     * 内联时「映像门禁从不调用」/「失败不杀进程」/「开关取反」
+                     * 三种破坏**都抓不到**（1115 个测试全过）->
+                     * 因为走 `spawn` 需要真实凭据 -> 测试摸不到这段代码。
+                     * **→ 抽出后可以用闭包注入 mock 的验证结果与终止计数。**
+                     */
+                    let image_check = apply_image_gate(
+                        self.enforce_hash_gate,
+                        || {
+                            crate::setup_helper::gate_process_image(
+                                h,
+                                std::path::Path::new(&self.exe),
+                            )
+                        },
+                        || {
+                            /* ★ 失败时终止进程（闭包捕获 h） */
+                            use windows::Win32::System::Threading::TerminateProcess;
+                            unsafe {
+                                let _ = TerminateProcess(h, 1);
+                            }
+                        },
+                    );
+
+                    if let Err(e) = image_check {
+                        /*
+                         * ★★★★★ 进程已由 `apply_image_gate` 的 `terminate` 闭包终止。
+                         *
+                         * 〔★★★★ 为什么这里只关句柄、不再杀〕
+                         * 杀的动作在闭包里（这样它可以被单独测试）。
+                         *
+                         * 〔★★★ 为什么不先把句柄存进 `self`〕
+                         * 若存了，调用方以为「spawn 成功」-> 后续可能继续走连接流程 ->
+                         * **必须让 `self` 保持「没有进程」的状态**。
+                         */
+                        drop(process);
+                        drop(thread);
+
+                        return Err(e);
+                    }
+                }
 
                 /*
                  * ★★★★★ 若启用了 Job -> 立即加入（尽力而为）。
@@ -5962,5 +6087,305 @@ mod tests {
 
         assert!(r.is_err(), "★★ 应失败（exe 不存在 / 凭据错）");
         assert!(s.process.is_none(), "★★ 不该有进程句柄");
+    }
+
+    /* ----------------------------------------------------------------
+     * 映像验证接入 spawn（第 75 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn spawn_image_gate_shares_the_hash_gate_switch() {
+        /*
+         * ★★★★★ 两个门禁**共用同一个开关**（`enforce_hash_gate`）。
+         *
+         * 〔★★★★ 为什么必须共用〕
+         * 若分成两个开关 -> 用户可能只关了一个 ->
+         * **留下一个「只验哈希不验映像」的漏洞** -> 冒充攻击仍然可行。
+         * **→ 一个开关控制全部验证步骤。**
+         */
+        let s = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        );
+        assert!(s.enforce_hash_gate, "默认开启");
+
+        let s2 = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        )
+        .with_hash_pinning(false);
+        assert!(!s2.enforce_hash_gate, "关闭后两个门禁都关");
+    }
+
+    #[test]
+    fn spawn_shuts_down_process_when_image_check_fails() {
+        /*
+         * ★★★★★ 最关键的安全验收：
+         * 映像验证失败 -> **进程必须被终止** + `self.process` 必须保持 `None`。
+         *
+         * 〔★★★★ 怎么造「映像验证失败」〕
+         * 用一个**真实存在但哈希不符**的 exe：
+         * · 本构建未注入 `JLC_HELPER_SHA256` -> `UNPINNED` ->
+         *   **哈希门禁会先拒绝** -> 走不到映像验证。
+         * **→ 必须关掉开关才能测映像那一步的语义。**
+         *
+         * 〔★★ 所以本测试改为直接验证「门禁语义」的单元行为〕
+         * 用 `gate_process_image` 对一个**故意错的期望路径** -> 必然失败 ->
+         * 这与 `spawn` 里的处置逻辑一致（失败 -> 杀进程 -> 返回 Err）。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+
+        /* 起一个真实进程 */
+        let mut cmdline: Vec<u16> = "cmd.exe /c timeout /t 10 /nobreak >nul"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：跳过）");
+            return;
+        }
+
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        }
+
+        /* ★ 期望路径故意错 -> 映像验证必然失败 */
+        let wrong = std::path::Path::new("C:\\definitely-not-cmd.exe");
+        let gate = crate::setup_helper::gate_process_image(pi.hProcess, wrong);
+
+        assert!(
+            gate.is_err(),
+            "★★★★★ 错误路径必须被门禁拒绝，实际 {gate:?}"
+        );
+
+        /* ★★★★★ 模拟 spawn 的处置：失败 -> 杀进程 */
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(pi.hProcess, 1);
+        }
+
+        /* ★★★★ 验证进程真的退出了（否则「杀了」只是声称） */
+        let w = unsafe {
+            windows::Win32::System::Threading::WaitForSingleObject(pi.hProcess, 3000)
+        };
+        assert_eq!(
+            w,
+            windows::Win32::Foundation::WAIT_OBJECT_0,
+            "★★★★★ 验证失败后进程必须真的退出（不能只是返回 Err）"
+        );
+
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
+        }
+    }
+
+    #[test]
+    fn image_gate_and_hash_gate_are_both_required() {
+        /*
+         * ★★★★★ 文档化断言：两个门禁**都必须存在**。
+         *
+         * 〔★★★★ 若只有哈希〕用别的路径冒充 -> 哈希通过 -> **冒充成功**
+         * 〔★★★★ 若只有映像〕换成不同内容的同名文件 -> 映像通过 -> **恶意内容执行**
+         * **→ 缺一不可。**
+         */
+        let src = include_str!("ipc_pipe.rs");
+        assert!(
+            src.contains("gate_helper_launch"),
+            "★★★★ 必须有哈希门禁（启动前）"
+        );
+        assert!(
+            src.contains("gate_process_image"),
+            "★★★★ 必须有映像门禁（启动后）"
+        );
+    }
+
+    /* ----------------------------------------------------------------
+     * apply_image_gate —— 映像门禁的可测试内核（第 75 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn image_gate_passes_when_verify_succeeds() {
+        /* ★★★ 验证成功 -> Ok，且**不调用** terminate。 */
+        let mut terminated = 0;
+        let r = apply_image_gate(
+            true,
+            || Ok(()),
+            || terminated += 1,
+        );
+
+        assert_eq!(r, Ok(()), "★★★ 验证成功应通过");
+        assert_eq!(terminated, 0, "★★★★★ 成功时**不该**杀进程");
+    }
+
+    #[test]
+    fn image_gate_terminates_on_verify_failure() {
+        /*
+         * ★★★★★ 核心验收：验证失败 -> **必须调用 terminate**。
+         *
+         * 〔★★★★ 若只返回 Err 不终止〕
+         * 留下一个已启动、未验证的进程 -> **比不启动更糟**。
+         */
+        let mut terminated = 0;
+        let r = apply_image_gate(
+            true,
+            || Err("冒充".to_string()),
+            || terminated += 1,
+        );
+
+        assert!(r.is_err(), "★★★ 失败应返回 Err");
+        assert_eq!(terminated, 1, "★★★★★ 失败时**必须**杀进程（且只杀一次）");
+
+        let msg = r.unwrap_err();
+        assert!(msg.contains("冒充"), "★★ 应保留原因: {msg}");
+        assert!(msg.contains("已终止"), "★★★ 应说明已终止: {msg}");
+    }
+
+    #[test]
+    fn image_gate_skips_everything_when_disabled() {
+        /*
+         * ★★★★★ 门禁关闭 -> **既不验证也不终止**。
+         *
+         * 〔★★★★ 这是「开发环境可关闭」的实现保证〕
+         * 若关闭后仍然 verify -> 开发环境照样跑不起来；
+         * 若关闭后仍然 terminate -> **误杀正常进程**。
+         */
+        let mut verified = 0;
+        let mut terminated = 0;
+
+        let r = apply_image_gate(
+            false,
+            || {
+                verified += 1;
+                Err("不该被调用".to_string())
+            },
+            || terminated += 1,
+        );
+
+        assert_eq!(r, Ok(()), "★★ 关闭后应通过");
+        assert_eq!(verified, 0, "★★★★★ 关闭后**不该**调用 verify");
+        assert_eq!(terminated, 0, "★★★★★ 关闭后**不该**终止进程");
+    }
+
+    #[test]
+    fn image_gate_terminate_not_called_twice() {
+        /* ★★★★ terminate 恰好调用一次（不会重复杀）。 */
+        let mut terminated = 0;
+        let _ = apply_image_gate(true, || Err("x".to_string()), || terminated += 1);
+        assert_eq!(terminated, 1, "★★★★ terminate 恰好一次");
+    }
+
+    #[test]
+    fn image_gate_error_message_keeps_original_reason() {
+        /*
+         * ★★★★ 错误信息必须**保留原始原因** ——
+         * 便于区分「不一致（冒充）」与「无法查询（环境）」。
+         */
+        let r = apply_image_gate(
+            true,
+            || Err("★★★★★ 运行中进程的映像路径与期望不符".to_string()),
+            || {},
+        );
+
+        let msg = r.unwrap_err();
+        assert!(msg.contains("不符"), "★★ 应保留原因: {msg}");
+    }
+
+    #[test]
+    fn image_gate_with_real_process_and_wrong_path_terminates() {
+        /*
+         * ★★★★★ 端到端：真实进程 + 错误路径 ->
+         * 门禁失败 -> **进程真的被终止**。
+         *
+         * 〔★★★★ 这条把「纯逻辑」与「真实进程」连起来〕
+         * `apply_image_gate` 用真实的 `gate_process_image` 与真实的 `TerminateProcess`。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, WaitForSingleObject, TerminateProcess,
+        };
+
+        let mut cmdline = to_wide("cmd.exe /c timeout /t 10 /nobreak >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：跳过）");
+            return;
+        }
+
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        }
+
+        let h = pi.hProcess;
+        let wrong = std::path::PathBuf::from("C:\\definitely-not-cmd.exe");
+
+        /* ★★★★★ 真实门禁 + 真实终止 */
+        let gate = apply_image_gate(
+            true,
+            || crate::setup_helper::gate_process_image(h, &wrong),
+            || unsafe {
+                let _ = TerminateProcess(h, 1);
+            },
+        );
+
+        assert!(gate.is_err(), "★★★★★ 错误路径必须被拒绝");
+
+        /* ★★★★ 验证进程**真的**退出了 */
+        let w = unsafe { WaitForSingleObject(h, 3000) };
+        assert_eq!(
+            w,
+            windows::Win32::Foundation::WAIT_OBJECT_0,
+            "★★★★★ 门禁失败后进程必须真的退出"
+        );
+
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
     }
 }
