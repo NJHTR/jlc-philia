@@ -104,6 +104,7 @@ const MAPPING = {
   '.bt-backup-g4w-h': 'sandbox/src/setup_helper.rs',
   '.bt-backup-img': 'sandbox/src/setup_helper.rs',
   '.bt-backup-imgwire': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-leak': 'sandbox/src/root_guard.rs',
   '.bt-backup-g4w-p': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ace916-d': 'sandbox/src/deny_ace.rs',
   '.bt-backup-ipcd-p': 'sandbox/src/ipc_pipe.rs',
