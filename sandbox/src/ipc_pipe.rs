@@ -416,6 +416,96 @@ impl std::fmt::Display for ConnectPipeError {
 }
 
 impl std::error::Error for ConnectPipeError {}
+/// ★★★★★ 取消令牌（**回调式**，不是标志位）。
+///
+/// 来源：codex `lib.rs:21-46`（`WindowsSandboxCancellationToken`）
+///
+/// 〔★★★★★ 为什么用**回调**而不是 `AtomicBool` 标志〕
+/// 回调让调用方提供**任意判断逻辑**：
+/// · 检查原子标志（最常见）
+/// · 检查外部信号 / 数据库状态
+/// · 组合多个条件（标志 || 超时 || 父进程退出）
+/// **→ 库不需要知道「取消从哪来」，只问「该不该取消」。**
+///
+/// 〔★★★ 为什么必须 `Send + Sync`〕
+/// 令牌要跨线程传给等待方 -> 回调必须线程安全。
+///
+/// 〔★★ 为什么 `Clone`〕`Arc` 让克隆廉价，多处可持有。
+#[derive(Clone)]
+pub struct CancellationToken {
+    is_cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl CancellationToken {
+    /// ★ 用任意判断函数创建令牌（照 codex `:29-33`）。
+    pub fn new(is_cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            is_cancelled: std::sync::Arc::new(is_cancelled),
+        }
+    }
+
+    /// ★ 便捷构造：由 `AtomicBool` 驱动（最常见的用法）。
+    pub fn from_flag(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self::new(move || flag.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// ★ 永不取消（用于「不需要取消」的场景）。
+    pub fn never() -> Self {
+        Self::new(|| false)
+    }
+
+    /// ★ 是否已请求取消（照 codex `:36-38`）。
+    pub fn is_cancelled(&self) -> bool {
+        (self.is_cancelled)()
+    }
+}
+
+/// 〔★★★★ 为什么手写 `Debug` 而不是 `derive`（照 codex `:41-46`）〕
+/// `dyn Fn()` **没有** `Debug` 实现 -> `derive(Debug)` 会编译失败 ->
+/// 只能手写（用 `finish_non_exhaustive` 表示「还有内容但不展开」）。
+impl std::fmt::Debug for CancellationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancellationToken")
+            .finish_non_exhaustive()
+    }
+}
+
+/// `wait_exit_cancellable` 的结果。
+///
+/// 来源：codex `lib.rs:605-609`（`enum WaitOutcome { Exited, TimedOut, Cancelled }`）
+///
+/// 〔★★★★★ 为什么必须有 `Cancelled` 这个独立变体〕
+/// `TimedOut` 与 `Cancelled` **语义完全不同**：
+/// · `TimedOut` —— 进程太慢 -> **调用方可能想延长超时重试**
+/// · `Cancelled` —— **用户主动要求停止** -> **绝不该重试**
+/// **→ 合并成一个变体会让调用方做出错误决策。**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitExitOutcome {
+    /// ★ 已退出，带退出码。
+    Exited { code: i32 },
+    /// ★★ 超时（进程仍在运行）。
+    TimedOut,
+    /// ★★★ 被取消（进程仍在运行，调用方要求停止）。
+    Cancelled,
+}
+
+impl WaitExitOutcome {
+    /// 是否已正常退出。
+    pub fn exited_code(&self) -> Option<i32> {
+        match self {
+            Self::Exited { code } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// ★★★★★ 是否需要**终止进程**（照 codex `:883`）。
+    ///
+    /// 〔★★★★ 为什么超时和取消都要终止〕
+    /// 两种情况进程**都还在运行** -> 若不终止 -> **孤儿进程**。
+    pub fn needs_termination(&self) -> bool {
+        matches!(self, Self::TimedOut | Self::Cancelled)
+    }
+}
 
 /// ★★★★★ 等待对端连接（**带超时**），并校验客户端 PID。
 ///
@@ -705,6 +795,22 @@ pub const WAIT_TIMEOUT: u32 = 0x0000_0102;
 /// `INFINITE` 是**入参**（超时值），`WAIT_FAILED` 是**返回值**。
 /// 二者数值相同是 Win32 的历史设计，不能混用。
 pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
+/// 取消轮询的**片长**（毫秒）。
+///
+/// 来源：codex `lib.rs:637`（`remaining.min(Duration::from_millis(50))`）
+/// 与 `lib.rs:639`（无限等待时 `None => 50`）。
+///
+/// 〔★★★★★ 为什么必须有片长（这是取消能生效的唯一原因）〕
+/// `WaitForSingleObject(process, INFINITE)` 会**一直阻塞** ->
+/// 取消标志在外面设置，但**等待方看不到** -> **取消永远不会生效**。
+/// **→ 必须把等待切成小片，每片之间检查取消。**
+///
+/// 〔★★★ 为什么是 50ms〕
+/// · 太长 -> 取消响应延迟大
+/// · 太短 -> 每秒几十次系统调用，开销大
+/// **50ms 是「响应及时 + 开销可接受」的折中 —— 照抄 codex 的值。**
+pub const CANCEL_POLL_SLICE_MS: u64 = 50;
 
 /// 客户端连接的结果。
 ///
@@ -1762,6 +1868,129 @@ impl IpcSession {
         }
 
         Ok(Some(code as i32))
+    }
+
+    /// ★★★★★ 等 helper 退出（**可取消**）。
+    ///
+    /// 来源：codex `lib.rs:626-646`（`wait_for_process` 的取消分支）
+    /// ```rust
+    /// let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    /// loop {
+    ///     if cancellation.is_cancelled() { return WaitOutcome::Cancelled; }
+    ///     let wait_ms = match deadline {
+    ///         Some(deadline) => {
+    ///             let remaining = deadline.saturating_duration_since(Instant::now());
+    ///             if remaining.is_zero() { return WaitOutcome::TimedOut; }
+    ///             remaining.min(Duration::from_millis(50)).as_millis() as u32
+    ///         }
+    ///         None => 50,
+    ///     };
+    ///     let res = WaitForSingleObject(process, wait_ms);
+    ///     if res == 0x0000_0102 { continue; }
+    ///     return WaitOutcome::Exited;
+    /// }
+    /// ```
+    ///
+    /// 〔★★★★★ 为什么必须**分片轮询**（本函数存在的全部理由）〕
+    /// `WaitForSingleObject(process, INFINITE)` 会**一直阻塞** ->
+    /// 取消标志在外面设置，但**等待方看不到** -> **取消永远不会生效**。
+    /// **→ 必须把等待切成 50ms 的小片，每片之间检查取消。**
+    ///
+    /// 〔★★★★ 为什么先检查取消**再**等（照 codex `:628`）〕
+    /// 若进入循环前已被取消 -> **立即返回**，不浪费一个 50ms 片。
+    ///
+    /// # 返回
+    /// - `Exited { code }`：已退出
+    /// - `TimedOut`：超时（进程仍在运行）
+    /// - `Cancelled`：被取消（进程仍在运行）
+    pub fn wait_exit_cancellable(
+        &mut self,
+        timeout_ms: Option<u32>,
+        token: &CancellationToken,
+    ) -> Result<WaitExitOutcome, SessionIoError> {
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use std::os::windows::io::AsRawHandle;
+
+        let Some(process) = self.process.as_ref() else {
+            return Err(SessionIoError::Read(
+                "无进程句柄（mock spawner 或句柄已被取走）—— 无法等待退出".to_string(),
+            ));
+        };
+
+        let h = windows::Win32::Foundation::HANDLE(
+            process.as_raw_handle() as *mut std::ffi::c_void,
+        );
+
+        /* deadline（None -> 无限） */
+        let deadline = timeout_ms
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+
+        loop {
+            /* ★★★★★ ① 先检查取消（照 codex `:628`） */
+            if token.is_cancelled() {
+                return Ok(WaitExitOutcome::Cancelled);
+            }
+
+            /* ② 算本片的等待时长（照 codex `:631-640`） */
+            let wait_ms = match deadline {
+                Some(deadline) => {
+                    let remaining =
+                        deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(WaitExitOutcome::TimedOut);
+                    }
+                    /* ★ 关键：min(剩余, 片长) —— 保证不越过 deadline */
+                    remaining
+                        .min(std::time::Duration::from_millis(CANCEL_POLL_SLICE_MS))
+                        .as_millis() as u32
+                }
+                /* ★ 无限等待也要分片（否则无法取消） */
+                None => CANCEL_POLL_SLICE_MS as u32,
+            };
+
+            /*
+             * 〔★★★ 边界：`as_millis()` 可能截断成 0〕
+             * 若剩余 < 1ms -> `wait_ms == 0` -> `WaitForSingleObject(h, 0)` = **立即返回** ->
+             * 会**空转**（busy loop）-> 浪费 CPU。
+             * → 至少等 1ms。
+             */
+            let wait_ms = wait_ms.max(1);
+
+            /* ③ 等一小片 */
+            let res = unsafe { WaitForSingleObject(h, wait_ms) };
+
+            if res == windows::Win32::Foundation::WAIT_TIMEOUT {
+                /* ★ 这一片超时 -> **继续下一片**（照 codex `:642-644`） */
+                continue;
+            }
+
+            if res == windows::Win32::Foundation::WAIT_FAILED {
+                let e = unsafe { GetLastError() };
+                return Err(SessionIoError::Read(format!(
+                    "WaitForSingleObject 失败: Win32 {}",
+                    e.0
+                )));
+            }
+
+            /* ④ 已退出 -> 取退出码 */
+            let mut code: u32 = 0;
+            let r = unsafe { GetExitCodeProcess(h, &mut code) };
+            if r.is_err() {
+                let e = unsafe { GetLastError() };
+                return Err(SessionIoError::Read(format!(
+                    "GetExitCodeProcess 失败: Win32 {}",
+                    e.0
+                )));
+            }
+
+            const STILL_ACTIVE: u32 = 259;
+            if code == STILL_ACTIVE {
+                /* 极端竞态 -> 继续等 */
+                continue;
+            }
+
+            return Ok(WaitExitOutcome::Exited { code: code as i32 });
+        }
     }
 }
 
@@ -4662,4 +4891,259 @@ mod tests {
         drop(client);
     }
 
+
+    /* ----------------------------------------------------------------
+     * 取消令牌（codex lib.rs:21-46 + 626-646）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn cancel_slice_constant_matches_codex() {
+        /* ★★★ 逐行对照 codex `:637` / `:639`（都是 50）。 */
+        assert_eq!(CANCEL_POLL_SLICE_MS, 50, "codex :637/:639");
+    }
+
+    #[test]
+    fn cancel_token_never_is_not_cancelled() {
+        let t = CancellationToken::never();
+        for _ in 0..5 {
+            assert!(!t.is_cancelled());
+        }
+    }
+
+    #[test]
+    fn cancel_token_from_flag_tracks_atomic() {
+        /* ★★★ from_flag 必须**实时**反映原子标志（不是快照）。 */
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let t = CancellationToken::from_flag(flag.clone());
+
+        assert!(!t.is_cancelled(), "初始未取消");
+
+        flag.store(true, Ordering::SeqCst);
+        assert!(t.is_cancelled(), "★★★★★ 置位后必须**立即**可见（回调式，不是快照）");
+    }
+
+    #[test]
+    fn cancel_token_is_cloneable_and_shares_state() {
+        /* ★★★ Clone 后**共享同一状态**（Arc）。 */
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let t = CancellationToken::from_flag(flag.clone());
+        let t2 = t.clone();
+
+        assert!(!t2.is_cancelled());
+        flag.store(true, Ordering::SeqCst);
+        assert!(t.is_cancelled());
+        assert!(t2.is_cancelled(), "★★ 克隆体必须看到同一状态");
+    }
+
+    #[test]
+    fn cancel_token_custom_predicate_works() {
+        /* ★★★★★ 回调式的好处：可用**任意**逻辑（不只原子标志）。 */
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let n = Arc::new(AtomicU32::new(0));
+        let n2 = n.clone();
+        let t = CancellationToken::new(move || n2.load(Ordering::SeqCst) > 2);
+
+        assert!(!t.is_cancelled());
+        n.store(1, Ordering::SeqCst);
+        assert!(!t.is_cancelled());
+        n.store(3, Ordering::SeqCst);
+        assert!(t.is_cancelled(), "★★★★ 自定义谓词必须生效");
+    }
+
+    #[test]
+    fn cancel_token_debug_is_available() {
+        /* ★★★★ 手写 Debug（`dyn Fn()` 没有 Debug）-> 必须能 `{:?}` 且不 panic。 */
+        let t = CancellationToken::never();
+        let s = format!("{t:?}");
+        assert!(s.contains("CancellationToken"), "{s}");
+    }
+
+    #[test]
+    fn wait_exit_outcome_variants_are_distinct() {
+        /* ★★★★★ `TimedOut` 与 `Cancelled` **语义完全不同**。 */
+        let exited = WaitExitOutcome::Exited { code: 7 };
+        let timed_out = WaitExitOutcome::TimedOut;
+        let cancelled = WaitExitOutcome::Cancelled;
+
+        assert_ne!(timed_out, cancelled, "★★★★★ 超时与取消必须不同");
+        assert_ne!(exited, timed_out);
+        assert_ne!(exited, cancelled);
+
+        assert_eq!(exited.exited_code(), Some(7));
+        assert_eq!(timed_out.exited_code(), None);
+        assert_eq!(cancelled.exited_code(), None);
+
+        /* ★ 只有超时和取消需要终止 */
+        assert!(!exited.needs_termination());
+        assert!(timed_out.needs_termination());
+        assert!(cancelled.needs_termination());
+    }
+
+    #[test]
+    fn wait_exit_cancellable_returns_cancelled_immediately() {
+        /*
+         * ★★★★★ 核心验收：**已取消** -> 立即返回 `Cancelled`（不等一个片）。
+         */
+        let Some(mut sess) = session_with_real_process(0) else {
+            println!("（注：无法创建子进程 -> 跳过）");
+            return;
+        };
+
+        let start = std::time::Instant::now();
+        let r = sess.wait_exit_cancellable(None, &CancellationToken::new(|| true));
+        let elapsed = start.elapsed();
+
+        assert_eq!(r.unwrap(), WaitExitOutcome::Cancelled, "★★★★★ 应 Cancelled");
+        assert!(
+            elapsed < std::time::Duration::from_millis(40),
+            "★★★★★ 已取消必须在**进入循环前**返回（不等片），实际 {elapsed:?}"
+        );
+    }
+
+    /// 造一个跑 10 秒的子进程会话（用于取消测试）。
+    fn session_with_long_running_process() -> Option<IpcSession> {
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+        use std::os::windows::io::FromRawHandle;
+
+        let mut cmdline = to_wide("cmd.exe /c timeout /t 10 /nobreak >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+        if r.is_err() {
+            return None;
+        }
+
+        let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.0 as _) };
+        drop(thread);
+
+        let (a, b) = pipe_pair_from_nonce(generate_nonce().ok()?);
+        let write_pipe = create_named_pipe(&a, PIPE_ACCESS_OUTBOUND, &test_acl_sid()).ok()?;
+        let read_pipe = create_named_pipe(&b, PIPE_ACCESS_INBOUND, &test_acl_sid()).ok()?;
+
+        Some(IpcSession {
+            write_pipe,
+            read_pipe,
+            helper_pid: pi.dwProcessId,
+            process: Some(process),
+        })
+    }
+
+    /// 杀掉会话里的进程（测试清理）。
+    fn kill_session_process(sess: &IpcSession) {
+        use windows::Win32::System::Threading::TerminateProcess;
+        use std::os::windows::io::AsRawHandle;
+
+        if let Some(p) = sess.process.as_ref() {
+            unsafe {
+                let _ = TerminateProcess(
+                    windows::Win32::Foundation::HANDLE(p.as_raw_handle() as *mut std::ffi::c_void),
+                    0,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wait_exit_cancellable_cancels_while_waiting() {
+        /*
+         * ★★★★★ 最关键的验收：
+         * 进程跑 10 秒、令牌**稍后**才置位 ->
+         * 必须在**片长附近**返回 `Cancelled`，**不能等进程跑完（10 秒）**。
+         *
+         * 〔★★★★ 这正是「分片轮询」的价值〕
+         * 若用 `WaitForSingleObject(INFINITE)` -> **永远看不到取消** -> 等 10 秒。
+         */
+        let Some(mut sess) = session_with_long_running_process() else {
+            println!("（注：无法创建子进程 -> 跳过）");
+            return;
+        };
+
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let token = CancellationToken::from_flag(flag.clone());
+
+        /* 100ms 后置位取消 */
+        let flag2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            flag2.store(true, Ordering::SeqCst);
+        });
+
+        let start = std::time::Instant::now();
+        let out = sess.wait_exit_cancellable(None, &token);
+        let elapsed = start.elapsed();
+
+        assert_eq!(out.unwrap(), WaitExitOutcome::Cancelled, "★★★★★ 应 Cancelled");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ 取消必须在片长附近生效，**不能等进程跑完 10 秒**，实际 {elapsed:?}"
+        );
+
+        kill_session_process(&sess);
+    }
+
+    #[test]
+    fn wait_exit_cancellable_still_honors_timeout() {
+        /*
+         * ★★★ 加了取消**不能破坏超时**：
+         * 令牌永不取消 + 短超时 -> 必须 `TimedOut`。
+         */
+        let Some(mut sess) = session_with_long_running_process() else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        let start = std::time::Instant::now();
+        let out = sess.wait_exit_cancellable(Some(80), &CancellationToken::never());
+        let elapsed = start.elapsed();
+
+        assert_eq!(out.unwrap(), WaitExitOutcome::TimedOut, "★★★ 应 TimedOut");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★ 超时必须生效，实际 {elapsed:?}"
+        );
+
+        kill_session_process(&sess);
+    }
+
+    #[test]
+    fn wait_exit_cancellable_returns_exit_code() {
+        /* ★★★ 正常退出仍返回退出码（取消改造没破坏成功路径）。 */
+        let Some(mut sess) = session_with_real_process(5) else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        let out = sess.wait_exit_cancellable(Some(5000), &CancellationToken::never());
+        assert_eq!(out.unwrap(), WaitExitOutcome::Exited { code: 5 }, "★★★ 应返回退出码 5");
+    }
 }
