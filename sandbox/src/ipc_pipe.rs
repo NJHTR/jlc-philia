@@ -342,6 +342,305 @@ pub fn connect_pipe(pipe: &OwnedHandle, expected_runner_pid: u32) -> Result<Conn
 
     Ok(outcome)
 }
+/// 管道连接的默认超时（毫秒）。
+///
+/// 来源：codex `elevated/runner_client.rs:287`（`recv_timeout(RUNNER_PIPE_CONNECT_TIMEOUT)`）
+///
+/// 〔★★★★★ 为什么必须有超时（本轮实测的可用性缺陷）〕
+/// 原实现用 `ConnectNamedPipe(h, None)` —— **无超时，永久阻塞**。
+/// 实测：`orchestrate` 在测试场景下**挂起 >120 秒**。
+/// **→ 生产环境下若 helper 没连上，整个沙箱会永久挂起。**
+pub const PIPE_CONNECT_TIMEOUT_MS: u64 = 15_000;
+
+/// `ERROR_OPERATION_ABORTED`（995）—— 同步 IO 被 `CancelSynchronousIo` 取消。
+///
+/// 〔★ 为什么需要识别〕被取消的 `ConnectNamedPipe` 返回 995 ->
+/// 若归为普通失败 -> **超时被误报成连接错误**。
+pub const ERROR_OPERATION_ABORTED: u32 = 995;
+
+/// `ERROR_NOT_FOUND`（1168）—— 该线程**没有**正在进行的同步 IO。
+///
+/// 来源：codex `elevated/runner_client.rs:306`（`if err != ERROR_NOT_FOUND`）
+///
+/// 〔★★★ 为什么必须识别（超时与完成的竞态）〕
+/// 主线程超时后调 `CancelSynchronousIo` ->
+/// 若子线程**刚好完成** -> 没有可取消的 IO -> 得到 1168 ->
+/// **此时必须再试一次取结果，不能直接报超时**（否则把成功的连接误判为超时）。
+pub const ERROR_NOT_FOUND: u32 = 1168;
+
+/// 管道连接失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectPipeError {
+    /// ★★★ 超时（对端没在期限内连上）。
+    TimedOut { pipe_label: String, waited_ms: u64 },
+    /// `ConnectNamedPipe` 失败（非「已连接」/非「被取消」的其它错误）。
+    Connect { pipe_label: String, win32: u32 },
+    /// ★ 校验客户端 PID 失败（可能有进程冒充）。
+    PidMismatch { expected: u32, actual: u32 },
+    /// 子线程准备阶段失败（DuplicateHandle / 通道）。
+    Prepare { pipe_label: String, reason: String },
+    /// 子线程在报告结果前就退出了。
+    ThreadDied { pipe_label: String },
+}
+
+impl ConnectPipeError {
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::TimedOut { .. })
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::TimedOut { pipe_label, waited_ms } => format!(
+                "★★★★ 连接 {pipe_label} 管道超时（{waited_ms} ms）—— helper 可能未启动或未连上管道"
+            ),
+            Self::Connect { pipe_label, win32 } => format!(
+                "连接 {pipe_label} 管道失败: Win32 {win32}"
+            ),
+            Self::PidMismatch { expected, actual } => format!(
+                "★★★★★ 管道客户端 PID {actual} 与期望的 runner PID {expected} 不匹配 —— 可能有其它进程冒充 runner（拒绝连接）"
+            ),
+            Self::Prepare { pipe_label, reason } => format!(
+                "{pipe_label} 的连接线程准备失败: {reason}"
+            ),
+            Self::ThreadDied { pipe_label } => format!(
+                "{pipe_label} 的连接线程在报告结果前退出"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for ConnectPipeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+impl std::error::Error for ConnectPipeError {}
+
+/// ★★★★★ 等待对端连接（**带超时**），并校验客户端 PID。
+///
+/// 来源：codex `elevated/runner_client.rs:238-349`（`connect_pipe_with_timeout`）
+///
+/// # ★★★★★ 为什么必须用「子线程 + `CancelSynchronousIo`」
+///
+/// `ConnectNamedPipe` **没有超时参数** —— 阻塞模式下会永久等待。
+/// 唯一可靠的取消方式：
+/// 1. 在**另一个线程**里跑阻塞的 `ConnectNamedPipe`
+/// 2. 主线程 `recv_timeout` 等结果
+/// 3. 超时后 `CancelSynchronousIo(那个线程的句柄)`
+///
+/// 〔★★★★ 为什么 `CancelSynchronousIo` 必须作用于**别的线程**〕
+/// 它只能取消**其它线程**正在进行的同步 IO ——
+/// 在当前线程调用等于取消自己（无效）→ **必须开子线程。**
+///
+/// 〔★★★ codex 的三个细节〕
+/// 1. `:275` **在阻塞 connect 之前发布线程句柄** —— 否则父线程拿不到句柄去取消
+/// 2. `:295-301` **超时后先试「已完成」** —— 超时与完成可能同时发生
+/// 3. `:324-326` **超时路径不 join 子线程** —— 父进程关闭管道句柄会让阻塞的 connect 退出；
+///    若在清理路径上 join → **可能再永久等待一次**
+pub fn connect_pipe_with_timeout(
+    pipe: &OwnedHandle,
+    expected_runner_pid: u32,
+    pipe_label: &str,
+    timeout_ms: u64,
+) -> Result<ConnectOutcome, ConnectPipeError> {
+    use std::sync::mpsc;
+
+    let label = pipe_label.to_string();
+    let label_for_thread = label.clone();
+
+    /*
+     * 〔★★★ 为什么传裸句柄值给子线程〕
+     * `OwnedHandle` 不能跨线程共享（会双重关闭）->
+     * 传**句柄值**（子线程不拥有，只使用）->
+     * 安全，因为父线程在整个 connect 期间持有 `pipe`。
+     */
+    let raw = pipe.as_raw_handle() as usize;
+    let expected = expected_runner_pid;
+
+    let (thread_handle_tx, thread_handle_rx) = mpsc::sync_channel::<Result<OwnedHandle, String>>(1);
+    let (result_tx, result_rx) = mpsc::sync_channel::<Result<ConnectOutcome, ConnectPipeError>>(1);
+
+    let spawn_res = std::thread::Builder::new()
+        .name(format!("jlc-pipe-connect-{pipe_label}"))
+        .spawn(move || {
+            use windows::Win32::System::Threading::GetCurrentThread;
+
+            /* ① 复制当前线程句柄 */
+            let mut thread_handle = HANDLE::default();
+            let dupe_ok = unsafe {
+                windows::Win32::Foundation::DuplicateHandle(
+                    windows::Win32::System::Threading::GetCurrentProcess(),
+                    GetCurrentThread(),
+                    windows::Win32::System::Threading::GetCurrentProcess(),
+                    &mut thread_handle,
+                    0,
+                    windows::Win32::Foundation::BOOL(0),
+                    windows::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+                )
+            };
+
+            if dupe_ok.is_err() {
+                let err = unsafe { GetLastError() };
+                let _ = thread_handle_tx.send(Err(format!("Win32 {}", err.0)));
+                return;
+            }
+
+            let owned = unsafe { OwnedHandle::from_raw_handle(thread_handle.0 as _) };
+
+            /*
+             * ② ★★★★★ **在阻塞 connect 之前**发布线程句柄（照 codex `:275`）。
+             *
+             * 〔★★★ 为什么顺序不能反〕
+             * 一旦进入阻塞的 ConnectNamedPipe，子线程无法再发送任何东西 ->
+             * 父线程必须先拿到句柄，才能在超时时取消它。
+             */
+            let _ = thread_handle_tx.send(Ok(owned));
+
+            /* ③ 阻塞连接 */
+            let h = HANDLE(raw as *mut std::ffi::c_void);
+            let outcome = connect_named_pipe_blocking(h, expected, &label_for_thread);
+            let _ = result_tx.send(outcome);
+        });
+
+    let connect_thread = match spawn_res {
+        Ok(t) => t,
+        Err(e) => {
+            return Err(ConnectPipeError::Prepare {
+                pipe_label: label,
+                reason: format!("无法创建连接线程: {e}"),
+            });
+        }
+    };
+
+    /* ④ 等子线程发布「线程句柄」 */
+    let thread_handle = match thread_handle_rx.recv() {
+        Ok(Ok(h)) => h,
+        Ok(Err(reason)) => {
+            let _ = connect_thread.join();
+            return Err(ConnectPipeError::Prepare {
+                pipe_label: label,
+                reason: format!("DuplicateHandle(线程句柄) 失败: {reason}"),
+            });
+        }
+        Err(_) => {
+            let _ = connect_thread.join();
+            return Err(ConnectPipeError::ThreadDied { pipe_label: label });
+        }
+    };
+
+    /* ⑤ 等连接结果（带超时） */
+    match result_rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+        Ok(r) => {
+            let _ = connect_thread.join();
+            r
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            /*
+             * ★★★★ 超时 -> 先试「已完成」（照 codex `:295-301`）。
+             *
+             * 〔★★ 为什么要先试〕超时与完成可能**同时**发生（竞态）->
+             * 若直接取消，会把一个**已经成功**的连接误判为超时。
+             */
+            if let Ok(r) = result_rx.try_recv() {
+                let _ = connect_thread.join();
+                return r;
+            }
+
+            /* 取消子线程的阻塞 IO（照 codex `:303`） */
+            let cancel_ok = unsafe {
+                windows::Win32::System::IO::CancelSynchronousIo(HANDLE(
+                    thread_handle.as_raw_handle() as *mut std::ffi::c_void,
+                ))
+            };
+
+            if cancel_ok.is_err() {
+                let err = unsafe { GetLastError() };
+                if err.0 == ERROR_NOT_FOUND {
+                    /* 刚完成 -> 再试一次拿结果（照 codex `:310-316`） */
+                    if let Ok(r) = result_rx.try_recv() {
+                        let _ = connect_thread.join();
+                        return r;
+                    }
+                }
+                /*
+                 * ★★★ 取消失败 -> 报超时（**不 join**，照 codex `:324-326`）。
+                 *
+                 * 〔★★★ 为什么不 join〕子线程仍阻塞在 ConnectNamedPipe ->
+                 * 若在此 join -> **再永久等待一次** ->
+                 * 父线程返回后关闭管道句柄 -> 阻塞的 connect 会自行退出。
+                 */
+                Err(ConnectPipeError::TimedOut {
+                    pipe_label: label,
+                    waited_ms: timeout_ms,
+                })
+            } else {
+                /* 取消成功 -> 子线程会返回 ERROR_OPERATION_ABORTED -> 不 join（同 codex） */
+                Err(ConnectPipeError::TimedOut {
+                    pipe_label: label,
+                    waited_ms: timeout_ms,
+                })
+            }
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = connect_thread.join();
+            Err(ConnectPipeError::ThreadDied { pipe_label: label })
+        }
+    }
+}
+
+/// 阻塞版连接 + PID 校验（在子线程里跑）。
+///
+/// 〔★ 从原 `connect_pipe` 拆出来 —— 逻辑不变，只是不再直接对外暴露〕
+fn connect_named_pipe_blocking(
+    h: HANDLE,
+    expected_runner_pid: u32,
+    pipe_label: &str,
+) -> Result<ConnectOutcome, ConnectPipeError> {
+    /* ① 阻塞等待连接 */
+    let ok = unsafe { ConnectNamedPipe(h, None) };
+
+    let outcome = if ok.is_ok() {
+        ConnectOutcome::Connected
+    } else {
+        let err = unsafe { GetLastError() };
+        if err.0 == ERROR_PIPE_CONNECTED {
+            ConnectOutcome::AlreadyConnected
+        } else if err.0 == ERROR_OPERATION_ABORTED {
+            /* ★ 被 CancelSynchronousIo 取消 -> 归为超时 */
+            return Err(ConnectPipeError::TimedOut {
+                pipe_label: pipe_label.to_string(),
+                waited_ms: 0,
+            });
+        } else {
+            return Err(ConnectPipeError::Connect {
+                pipe_label: pipe_label.to_string(),
+                win32: err.0,
+            });
+        }
+    };
+
+    /* ② 校验客户端 PID */
+    let mut client_pid: u32 = 0;
+    let r = unsafe { GetNamedPipeClientProcessId(h, &mut client_pid) };
+    if r.is_err() {
+        let e = unsafe { GetLastError() };
+        return Err(ConnectPipeError::Connect {
+            pipe_label: pipe_label.to_string(),
+            win32: e.0,
+        });
+    }
+
+    if client_pid != expected_runner_pid {
+        return Err(ConnectPipeError::PidMismatch {
+            expected: expected_runner_pid,
+            actual: client_pid,
+        });
+    }
+
+    Ok(outcome)
+}
+
 
 fn to_wide(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -1544,13 +1843,25 @@ pub fn orchestrate(
 
     /* ⑤⑥ 连接两个管道（校验 PID） */
     let connect_result = (|| -> Result<(), OrchestrationError> {
-        connect_pipe(&write_pipe, helper_pid).map_err(|e| OrchestrationError::Connect {
+        connect_pipe_with_timeout(
+            &write_pipe,
+            helper_pid,
+            "write(-in)",
+            PIPE_CONNECT_TIMEOUT_MS,
+        )
+        .map_err(|e| OrchestrationError::Connect {
             which: "write(-in)",
-            reason: e,
+            reason: e.explain(),
         })?;
-        connect_pipe(&read_pipe, helper_pid).map_err(|e| OrchestrationError::Connect {
+        connect_pipe_with_timeout(
+            &read_pipe,
+            helper_pid,
+            "read(-out)",
+            PIPE_CONNECT_TIMEOUT_MS,
+        )
+        .map_err(|e| OrchestrationError::Connect {
             which: "read(-out)",
-            reason: e,
+            reason: e.explain(),
         })?;
         Ok(())
     })();
@@ -4200,6 +4511,142 @@ mod tests {
             unexpected,
             "★★★★ ClosedBeforeReady 与 UnexpectedFirstMessage 必须不同"
         );
+    }
+
+
+    /* ----------------------------------------------------------------
+     * connect_pipe_with_timeout（缺陷 C 的修复）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn connect_timeout_constants_match_codex() {
+        /* ★★★ 逐行对照 codex。 */
+        assert_eq!(ERROR_OPERATION_ABORTED, 995, "CancelSynchronousIo 取消的错误码");
+        assert_eq!(ERROR_NOT_FOUND, 1168, "codex :306");
+        assert_ne!(ERROR_OPERATION_ABORTED, ERROR_NOT_FOUND, "两个码必须不同");
+    }
+
+    #[test]
+    fn connect_pipe_error_explanations_are_distinct() {
+        /* 五类连接错误必须能区分。 */
+        let errs = [
+            ConnectPipeError::TimedOut { pipe_label: "a".into(), waited_ms: 1 },
+            ConnectPipeError::Connect { pipe_label: "b".into(), win32: 2 },
+            ConnectPipeError::PidMismatch { expected: 1, actual: 2 },
+            ConnectPipeError::Prepare { pipe_label: "c".into(), reason: "r".into() },
+            ConnectPipeError::ThreadDied { pipe_label: "d".into() },
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 5, "五类解释必须不同: {msgs:?}");
+
+        assert!(msgs[0].contains("超时"), "{}", msgs[0]);
+        assert!(msgs[2].contains("PID"), "{}", msgs[2]);
+
+        /* ★ 只有 TimedOut 算超时。 */
+        assert!(errs[0].is_timeout());
+        for e in &errs[1..] {
+            assert!(!e.is_timeout(), "★★ {:?} 不该算超时", e);
+        }
+    }
+
+    #[test]
+    fn connect_display_matches_explain() {
+        /* ★★ Display 与 explain 必须一致（否则日志与 UI 不符）。 */
+        let e = ConnectPipeError::TimedOut { pipe_label: "x".into(), waited_ms: 5 };
+        assert_eq!(format!("{e}"), e.explain());
+    }
+
+    #[test]
+    fn real_connect_with_timeout_returns_timed_out_when_no_client() {
+        /*
+         * ★★★★★ 本测试是缺陷 C 的核心验收：
+         * **没有客户端连接时，`connect_pipe_with_timeout` 必须超时返回**，
+         * 而不是**永久阻塞**。
+         *
+         * 〔★★★★ 修复前〕`connect_pipe` 用 `ConnectNamedPipe(h, None)` ->
+         * 实测**挂起 >120 秒**（这就是缺陷 C）。
+         *
+         * 〔★ 本测试的判据〕用很短的超时（80ms）+ 计时 ->
+         * 必须在 2 秒内返回 `TimedOut`。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建管道");
+
+        let start = std::time::Instant::now();
+        let r = connect_pipe_with_timeout(&server, std::process::id(), "test", 80);
+        let elapsed = start.elapsed();
+
+        match r {
+            Err(ConnectPipeError::TimedOut { .. }) => { /* ★ 期望 */ }
+            other => panic!("★★★★★ 无客户端时应超时，实际 {other:?}"),
+        }
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "★★★★★ 必须在超时附近返回（缺陷 C 已修复），实际 {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn real_connect_with_timeout_succeeds_when_client_connects() {
+        /*
+         * ★★★★★ 正向路径：客户端先连上 -> `connect_pipe_with_timeout` 应成功。
+         *
+         * 〔★★ 顺序〕先 open 客户端 -> 再调 connect ->
+         * 走 `AlreadyConnected` 分支（`ERROR_PIPE_CONNECTED`）。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建管道");
+
+        /* 客户端先连上 */
+        let client = open_pipe_client_raw(&in_name, ClientAccess::Write.desired_access())
+            .expect("客户端连接");
+
+        let r = connect_pipe_with_timeout(&server, std::process::id(), "test", 2000);
+
+        assert!(r.is_ok(), "★★★★ 客户端已连时应成功: {r:?}");
+        assert_eq!(
+            r.unwrap(),
+            ConnectOutcome::AlreadyConnected,
+            "★★★★ 客户端已连 -> 应走 AlreadyConnected"
+        );
+
+        drop(client);
+    }
+
+    #[test]
+    fn real_connect_with_timeout_rejects_wrong_pid() {
+        /*
+         * ★★★★★ PID 校验仍然生效（超时改造不能丢掉这个安全属性）。
+         */
+        let nonce = generate_nonce().expect("随机数");
+        let (in_name, _) = pipe_pair_from_nonce(nonce);
+
+        let server = create_named_pipe(&in_name, PIPE_ACCESS_INBOUND, &test_acl_sid())
+            .expect("创建管道");
+
+        let client = open_pipe_client_raw(&in_name, ClientAccess::Write.desired_access())
+            .expect("客户端连接");
+
+        let wrong = std::process::id().wrapping_add(1);
+        let r = connect_pipe_with_timeout(&server, wrong, "test", 2000);
+
+        match r {
+            Err(ConnectPipeError::PidMismatch { expected, actual }) => {
+                assert_eq!(expected, wrong);
+                assert_ne!(actual, wrong);
+            }
+            other => panic!("★★★★★ PID 不匹配必须拒绝，实际 {other:?}"),
+        }
+
+        drop(client);
     }
 
 }
