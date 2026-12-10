@@ -1,13 +1,20 @@
 # 工作区·权限·沙箱：融合设计（codex + DSH + 我方）
 
-> 版本 **v1.0**（设计 + 开发已完成，2026-12）
+> 版本 **v1.1**（阶段二收尾：第 79-81 项 + 修正一处错误引用，2026-12）
 > 前置文档：`docs/permission-sandbox-design.md` v1.51（我方原设计）
 > 源码基准：
 > - codex `D:\refs\codex\codex-rs\windows-sandbox-rs`（121 文件 / 24,248 行非测试）
 > - DSH `D:\refs\dsh\packages\sandbox`（22 源码 / 4,029 行；32 测试 / 7,668 行）
 >
-> **v1.0 变更**：阶段二全部完成（77 项）。本版追加第十一章（阶段二最终交付），
-> 并修正第一、二章的过时数字。
+> **v1.0 变更**：阶段二全部完成（77 项）。追加第十一章（阶段二最终交付），并修正第一、二章的过时数字。
+>
+> **v1.1 变更**（三项）：
+> 1. **修正一处错误引用** —— v1.0 曾写「codex 的做法是 `FwpmFilterGetByKey0` + 比对过滤条件（`wfp.rs`）」，
+>    但实测在整个 codex 里搜 `FwpmFilterGetByKey0` / `FwpmFilterGet` **均未找到** ——
+>    这是**我方的推断被误写成 codex 的做法**。真实的读回校验在
+>    **`setup_provisioning/firewall.rs:403-421`**（COM 防火墙层，`INetFwRule3.LocalUserAuthorizedList`）。
+> 2. 追加第 79-81 项（WFP 读回校验比对逻辑 + 接入 `install_all` + `SetErrorMode`）。
+> 3. 更新 `G9-verify` 的状态（从「完全未实现」→「逻辑完整 + 已接线 + 真实读回未测」）。
 
 ---
 
@@ -855,26 +862,91 @@ A10 → A11 → A12 → A6 → A9 → I1 → P3 → P4
 
 | 维度 | 我方 | codex | 差距 |
 |---|---|---|---|
-| **WFP 读回校验** | ❌ `HelperWfpFilterVerifyFailed` **无使用点** | ✅ `FwpmFilterGetByKey0` + 条件比对 | **缺** |
-| **`SetErrorMode`** | ❌ 未实现 | ✅ `RUNNER_ERROR_MODE_FLAGS` | **缺**（小差异） |
+| **WFP 读回校验（COM 层）** | ❌ **不适用**（我方不用 COM 防火墙） | ✅ `INetFwRule3.LocalUserAuthorizedList` + SID 比对（`firewall.rs:403-421`） | **不适用**（架构差异） |
+| **WFP 读回校验（WFP 层）** | ✅ **比对逻辑已实现 + 已接线**（第 79/80 项） | ❌ **codex 无**（`wfp.rs` 452 行无任何读回） | **我方更好** |
+| **`SetErrorMode`** | ✅ **已实现**（第 81 项） | ✅ `RUNNER_ERROR_MODE_FLAGS`（`runner_client.rs:59/416/442`） | **对等** |
+
 | **MSIX 包身份验证** | ❌ 非 MSIX 应用 | ✅ `process_package_name` | **不适用**（架构差异，非缺陷） |
 | **Job Object 的「完美覆盖」** | ⚠️ `assign` 之前派生的子进程不在 Job | ✅ 同 | **对等**（两边都不完美） |
 
-### 11.4 ★★★★★ `G9-verify` 的取舍（唯一「代码可写但未写」）
+### 11.4 ★★★★★ `G9-verify` 的状态（v1.1 大改）
 
-**〔缺口〕** `HelperWfpFilterVerifyFailed` **无使用点** →
-WFP 过滤器装好后**没有读回校验**。
+> **v1.0 曾把这个缺口写成「唯一代码可写但未写」。v1.1 已实现并接线 —— 本节记录全过程与遗留。**
 
-**〔codex 的做法〕** `FwpmFilterGetByKey0` + 比对过滤条件（`wfp.rs`）。
+#### 11.4.1 ★★★★★ 先纠正一处错误引用（重要）
 
-**〔★★★★ 为什么本轮没做〕**
-- 需要**提权**才能调用（当前环境 `NotElevated`）
-- **写了也无法验证** → 会变成「声称实现了但没测过」
-- **按「不猜测」原则**：宁可标 INCONCLUSIVE，也不写未验证的代码
+**〔v1.0 写的〕**「codex 的做法：`FwpmFilterGetByKey0` + 比对过滤条件（`wfp.rs`）」。
 
-**〔★★★★★ 这是一个有意识的取舍 —— 不是「因复杂而跳过」。〕**
+**〔★★★★★ 实测核实〕**
+- 在整个 codex 里搜 `FwpmFilterGetByKey0` / `FwpmFilterGet` → **均未找到**
+- codex 的 `wfp.rs`（452 行）**没有任何读回校验**
+- 真实的读回校验在 **`setup_provisioning/firewall.rs:403-421`**
 
-### 11.5 ★★★★★ 5 个 INCONCLUSIVE（全部环境限制）
+**〔★★★ 根因〕** 我把**自己的推断**写成了**codex 的做法** → **违反「不猜测」原则** → 已纠正。
+
+#### 11.4.2 codex 的真正做法（`firewall.rs:403-421`）
+
+```rust
+// Read-back verification: ensure we actually wrote the expected SID scope.
+let actual = rule.LocalUserAuthorizedList()?;        // ★ COM: INetFwRule3
+let actual_str = actual.to_string();
+if !actual_str.contains(spec.offline_sid) {          // ★ 比对 SID 字符串包含
+    return Err(SetupFailure::new(
+        SetupErrorCode::HelperFirewallRuleVerifyFailed,
+        format!("offline firewall rule user scope mismatch: expected SID {}, got {actual_str}", ...),
+    ));
+}
+```
+
+**〔★★★★ 关键差异〕**
+- **codex**：COM `INetFwRule3.LocalUserAuthorizedList()` → 比对 **SID 字符串包含**
+- **我方**：WFP（`FwpmFilterAdd0`）→ **没有**等价的 COM 读回
+
+**〔★★★ → 我方不能用 codex 的方式，必须在 **WFP 层**做读回 —— 这是**超出 codex** 的做法。〕**
+
+#### 11.4.3 我方实现（第 79/80 项）
+
+| 项 | 内容 |
+|---|---|
+| **第 79 项** | `compare_filter_snapshot`（**纯函数**比对）+ `FilterVerifyError`（5 类）+ 11 测试 |
+| **第 80 项** | `WfpBackend::read_back` + `expected_snapshot` + **接入 `install_all`** + 7 测试 |
+
+**〔★★★★★ 三条比对规则〕**
+1. **动作必须一致** —— 若写成 `PERMIT` → 沙箱**完全没有网络限制**，但 API 返回成功 → **虚假安全感**
+2. 条件数必须一致
+3. 条件内容一致（**顺序无关** —— WFP 读回顺序不一定与添加一致）
+
+**〔★★★★ 校验必须在 `commit` 之后〕** 提交前过滤器不在引擎里 → 读回会 `NotFound` → 那是误报。
+
+**〔★★★★ 失败必须 `abort` + `installed: 0`〕** 否则残留已安装的 filter。
+
+**〔★★★ `ApiFailed` → 跳过校验〕** 读回 API 失败是权限/引擎问题，报成安装失败会让用户反复重试。
+
+#### 11.4.4 ★★★★★ 如实标注：接线完成 ≠ 生效
+
+| 做到 | 没做 |
+|---|---|
+| `compare_filter_snapshot` + `expected_snapshot` | **真实后端的 `read_back` 实现** |
+| `install_all` 的校验循环（撤销 + 分类处置） | （需 `FwpmFilterGetByKey0` + 遍历条件数组） |
+| 18 个测试 + 破坏验证全过 | 而它**需提权才能测** |
+
+**〔★★★★★ 所以我方的 `read_back` 目前**总是**返回 `ApiFailed` →**
+**`install_all` 会跳过校验 → **实际效果 = 没有校验**。**
+
+#### 11.4.5 ★★★★ 本轮发现的一处真实功能差异
+
+| | `ConditionSpec` 变体数 | 能力 |
+|---|---|---|
+| **我方** | **1**（`User`） | 只能**按用户**封禁 |
+| **codex** | **3**（`User` / `Protocol` / `RemotePort`，`wfp.rs:344-369`） | 能**按协议/端口**封禁 |
+
+**〔★★★ 但这是**有意的设计差异**〕**
+我方 `DenyAll` 是「一条 block-all filter」→ 只需按用户；
+codex 的 12 条 block 是「封特定协议/端口」→ 需要那两种条件。
+
+**→ 如实记录，不假装对等。**
+
+### 11.5 ★★★★★ 剩余 INCONCLUSIVE（全部环境限制）
 
 见第 2.3 节的表。**核心结论：这 5 个全部不是代码缺陷，而是环境能力缺失。**
 
@@ -957,9 +1029,9 @@ fs.writeFileSync(p, useCrlf ? t.replace(/\n/g, "\r\n") : t, "utf8");
 #### 不能主张的
 
 > **不能主张「完全对等或全面更好」** ——
-> · `G9-verify`（WFP 读回校验）**未实现**
-> · `SetErrorMode` **未实现**
-> · 5 个场景**因环境限制无法实测**
+> · `G9-verify` 的**真实读回调用**未实现（比对逻辑 + 接线已做，但真实后端需提权）
+> · **`ConditionSpec` 只有 `User` 一种**（codex 有 `Protocol` / `RemotePort`）
+> · 4 个场景**因环境限制无法实测**
 
 **〔★★★★★ 这是**如实的边界** —— 不是「全部做完」，而是「代码层已到极限，剩余受环境限制」。〕**
 
@@ -973,3 +1045,17 @@ fs.writeFileSync(p, useCrlf ? t.replace(/\n/g, "\r\n") : t, "utf8");
 | **破坏验证** | **无** | **66 个脚本** |
 
 **〔★★★★ 这意味着：我方的实现**更难被后续修改悄悄破坏**。〕**
+
+---
+
+### 11.8 ★★★★★ 第 79-81 项小结（v1.1 追加）
+
+| 项 | 内容 | 测试 | 破坏验证 | 真实缺陷/缺口发现 |
+|---|---|---|---|---|
+| **第 79 项** | WFP 读回校验**比对逻辑**（`compare_filter_snapshot` + 5 类错误） | +11 | 7/7 | **纠正两处错误引用** |
+| **第 80 项** | 接入 `install_all`（`read_back` + `expected_snapshot` + 失败撤销） | +7 | 5/5 | **`installed` 断言缺失**（真实覆盖缺口） |
+| **第 81 项** | `SetErrorMode`（先取错误码再恢复的顺序保证） | +6 | 6/6 | `FnOnce` 类型保护（无用测试） |
+
+**〔★★★★ 三项都用了「把不可观测的逻辑抽成可测纯函数」这个模式 ——**
+**本项目累计用了 **6 次**（`build_startup_info` / `collect_computer_names_from` /**
+**`classify_ready_result` / `apply_image_gate` / `compare_filter_snapshot` / `capture_spawn_error`）。〕**
