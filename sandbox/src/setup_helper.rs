@@ -745,6 +745,152 @@ pub fn gate_helper_launch(helper_path: &Path, expected: &str) -> Result<Location
     Ok(classify_location_by_pattern(dir))
 }
 
+/* ────────────────────────────────────────────────────────────
+ * 六、★★★★★ 运行中进程的映像验证（第 74 项）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 映像验证的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageVerdict {
+    /// ★ 映像路径与期望一致 → 可信。
+    Match,
+    /// ★★★★★ 不一致 → **拒绝**（可能有进程冒充）。
+    Mismatch { expected: String, actual: String },
+    /// 无法查询（进程已退出 / 权限不足）。
+    Unavailable { reason: String },
+}
+
+impl ImageVerdict {
+    pub fn is_trusted(&self) -> bool {
+        matches!(self, Self::Match)
+    }
+
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Match => "映像路径一致".to_string(),
+            Self::Mismatch { expected, actual } => format!(
+                "★★★★★ 运行中进程的映像路径与期望不符 —— 期望 {expected}，实际 {actual}"
+            ),
+            Self::Unavailable { reason } => format!("无法查询进程映像: {reason}"),
+        }
+    }
+}
+
+/// ★★★★★ 查询**运行中进程**的真实映像路径（`QueryFullProcessImageNameW`）。
+///
+/// 来源：codex `app_package.rs:125-139`
+///
+/// 〔★★★★★ 为什么这个验证比「磁盘文件哈希」更强（两者要一起用）〕
+/// · **哈希**：验证「磁盘上的文件内容」—— 防「换成不同内容的文件」
+/// · **映像路径**：验证「运行中的进程到底是哪个文件」—— 防哈希防不了的情况：
+///   1. **用别的路径冒充**（哈希相同但路径不同 -> 哈希通过，映像验证拒绝）
+///   2. **TOCTOU**（哈希校验后、启动前文件被换 -> 映像看的是**真实运行的**那个）
+///   3. **符号链接 / 硬链接**（哈希相同但指向别处）
+/// **→ 哈希「内容对」，映像「对象对」—— 互补，缺一不可。**
+///
+/// 〔★★★★ 为什么必须 `PROCESS_NAME_WIN32`（`0`）而不是 NATIVE〕
+/// `PROCESS_NAME_NATIVE`（`1`）返回 **NT 路径**（如 `\\Device\\HarddiskVolume3\\...`）->
+/// 与用户态路径**格式不同** -> 无法直接比对；
+/// `PROCESS_NAME_WIN32`（`0`）返回 Win32 路径（如 `C:\\...`）-> 可直接比对。
+///
+/// 〔★★★ 为什么缓冲是 32768 个 u16（照 codex `:125`）〕
+/// `MAX_PATH` = 260，但**长路径**（`\\?\`）可到 32767 ->
+/// 用 32768 覆盖极端情况 -> 一次调用即可，不必「先问长度再分配」。
+/// 〔★ 代价：每次分配 64 KB —— 可接受（启动前一次）。〕
+///
+/// 〔★★★★ 为什么要「规范化 + 大小写不敏感比对」〕
+/// · 规范化：`C:\\a\\..\\b` 与 `C:\\b` 是同一路径 -> 必须先规范化
+/// · 大小写不敏感：Windows 文件系统默认不区分大小写 ->
+///   `C:\\Windows\\CMD.EXE` 与 `C:\\Windows\\cmd.exe` 是同一文件
+/// **→ 用 `eq_ignore_ascii_case`（照 codex `:137`）。**
+///
+/// 〔★★ 为什么返回 `ImageVerdict` 而不是 `Result<(), String>`〕
+/// 「不一致」是**正常的判定结果**（不是「查询出错」）-> 调用方需要区分：
+/// · 不一致 -> **拒绝 + 安全告警**
+/// · 查询失败 -> **环境问题**（进程已退出 / 权限）
+pub fn verify_process_image(
+    process: windows::Win32::Foundation::HANDLE,
+    expected: &Path,
+) -> Result<ImageVerdict, String> {
+    use windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+
+    /* ① 分配缓冲（照 codex `:125`） */
+    let mut buf = vec![0u16; 32768];
+    let mut length: u32 = buf.len() as u32;
+
+    /* ② 查询 */
+    let r = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut length,
+        )
+    };
+
+    if r.is_err() {
+        let e = unsafe { windows::Win32::Foundation::GetLastError() };
+        /*
+         * 〔★★★ 为什么不直接报错而返回 `Unavailable`〕
+         * 进程可能**刚退出**（`ERROR_INVALID_PARAMETER`）/
+         * 权限不足（`ERROR_ACCESS_DENIED`）-> 这是**环境情况**，不是「冒充」。
+         */
+        return Ok(ImageVerdict::Unavailable {
+            reason: format!("QueryFullProcessImageNameW 失败: Win32 {}", e.0),
+        });
+    }
+
+    /* ③ ★★★ 校验长度（照 codex `:131-134`） */
+    if length == 0 || length as usize > buf.len() {
+        return Err(format!(
+            "QueryFullProcessImageNameW 返回非法长度 {length}（缓冲 {}）",
+            buf.len()
+        ));
+    }
+
+    /* ④ 转 Path（API 返回的长度**不含**结尾 NUL） */
+    use std::os::windows::ffi::OsStringExt;
+    let actual_raw = std::ffi::OsString::from_wide(&buf[..length as usize]);
+    let actual_path = Path::new(&actual_raw);
+
+    /* ⑤ 规范化两边（失败则用原样 —— 进程映像可能已被删） */
+    let actual = std::fs::canonicalize(actual_path).unwrap_or_else(|_| actual_path.to_path_buf());
+    let expected_canon =
+        std::fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
+
+    /* ⑥ ★★★★★ 大小写不敏感比对（照 codex `:137`） */
+    if actual.as_os_str().eq_ignore_ascii_case(expected_canon.as_os_str()) {
+        Ok(ImageVerdict::Match)
+    } else {
+        Ok(ImageVerdict::Mismatch {
+            expected: expected_canon.to_string_lossy().into_owned(),
+            actual: actual.to_string_lossy().into_owned(),
+        })
+    }
+}
+
+/// ★★★★★ 映像验证的**硬门禁**（与 [`gate_helper_launch`] 对应）。
+///
+/// 〔★★★★ 与 `gate_helper_launch` 的分工〕
+/// · `gate_helper_launch`：**启动前** —— 验证磁盘文件哈希
+/// · `gate_process_image`：**启动后** —— 验证运行中的进程映像
+/// **→ 两个都要，缺一不可（见 [`verify_process_image`] 的说明）。**
+///
+/// 〔★★★ 为什么不合并成一个函数〕
+/// 调用时机不同：启动前没有进程句柄 -> 只能校验文件；
+/// 启动后才有句柄 -> 才能查映像。**→ 必须分成两步。**
+pub fn gate_process_image(
+    process: windows::Win32::Foundation::HANDLE,
+    expected: &Path,
+) -> Result<(), String> {
+    let verdict = verify_process_image(process, expected)?;
+    if verdict.is_trusted() {
+        Ok(())
+    } else {
+        Err(verdict.explain())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1696,4 +1842,238 @@ mod tests {
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
+
+    /* ----------------------------------------------------------------
+     * 运行中进程映像验证（codex app_package.rs:125-139）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn image_verdict_variants_are_distinct() {
+        /* ★★★ 三种结果必须能区分。 */
+        let m = ImageVerdict::Match;
+        let mm = ImageVerdict::Mismatch {
+            expected: "C:\\a.exe".to_string(),
+            actual: "C:\\b.exe".to_string(),
+        };
+        let un = ImageVerdict::Unavailable { reason: "x".to_string() };
+
+        assert_ne!(m, mm);
+        assert_ne!(m, un);
+        assert_ne!(mm, un);
+
+        assert!(m.is_trusted());
+        assert!(!mm.is_trusted(), "★★★★★ 不一致必须**不可信**");
+        assert!(!un.is_trusted(), "★★ 无法查询也不能算可信（默认拒绝）");
+    }
+
+    #[test]
+    fn image_verdict_mismatch_explains_both_paths() {
+        /* ★★★★ 不一致时必须**同时**给出期望与实际 —— 便于诊断冒充。 */
+        let v = ImageVerdict::Mismatch {
+            expected: "C:\\real.exe".to_string(),
+            actual: "C:\\fake.exe".to_string(),
+        };
+        let s = v.explain();
+        assert!(s.contains("real.exe"), "★★ 应含期望路径: {s}");
+        assert!(s.contains("fake.exe"), "★★ 应含实际路径: {s}");
+        assert!(s.contains("不符") || s.contains("不一致"), "★★ 应说明不符: {s}");
+    }
+
+    /// 起一个短暂的真实进程，返回 (handle, 期望映像路径)。
+    ///
+    /// 〔★★ 返回的 handle 由调用方关闭〕
+    fn spawn_probe_process()
+        -> Option<(windows::Win32::Foundation::HANDLE, std::path::PathBuf)>
+    {
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+
+        /* ★ 内联 UTF-16 转换（本模块没有 to_wide 辅助） */
+        let mut cmdline: Vec<u16> = "cmd.exe /c timeout /t 10 /nobreak >nul"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                windows::core::PCWSTR::null(),
+                windows::core::PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                windows::core::PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            return None;
+        }
+
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        }
+
+        /*
+         * 〔★★ 期望映像路径〕`cmd.exe /c` 的实际映像就是 `cmd.exe` 本身 ->
+         * 用 `SystemRoot\System32\cmd.exe`（与 API 返回的一致）。
+         */
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let expected = std::path::PathBuf::from(&system_root)
+            .join("System32")
+            .join("cmd.exe");
+
+        Some((pi.hProcess, expected))
+    }
+
+    #[test]
+    fn verify_process_image_matches_for_real_process() {
+        /*
+         * ★★★★★ 核心验收：真实进程 -> 映像路径应**匹配**期望。
+         *
+         * 〔★★★★ 这证明「我们真的能查到运行中进程的映像」〕
+         * 若 `PROCESS_NAME_WIN32` 用错（比如用了 NATIVE）->
+         * 返回 NT 路径 -> 规范化后与 Win32 路径不同 -> **本测试失败**。
+         */
+        let Some((h, expected)) = spawn_probe_process() else {
+            println!("（注：无法创建探针进程 -> 跳过）");
+            return;
+        };
+
+        let v = verify_process_image(h, &expected);
+
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(h, 1);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+
+        match v {
+            Ok(ImageVerdict::Match) => { /* ★ 期望 */ }
+            Ok(ImageVerdict::Mismatch { expected: e, actual: a }) => {
+                panic!("★★★★★ 真实进程的映像应匹配 —— 期望 {e}，实际 {a}");
+            }
+            Ok(ImageVerdict::Unavailable { reason }) => {
+                println!("（注：无法查询 -> 跳过：{reason}）");
+            }
+            Err(e) => panic!("verify_process_image 不该返回 Err: {e}"),
+        }
+    }
+
+    #[test]
+    fn verify_process_image_detects_mismatch() {
+        /*
+         * ★★★★★ 最关键的安全验收：
+         * 期望一个**错误的路径** -> 必须得到 `Mismatch`。
+         *
+         * 〔★★★★ 这证明「冒充检测」真的生效〕
+         * 若比对逻辑有 bug（比如总是返回 Match）-> 本测试失败。
+         */
+        let Some((h, _expected)) = spawn_probe_process() else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        /* ★ 故意给一个错误的期望路径 */
+        let wrong = std::path::PathBuf::from("C:\\Windows\\System32\\definitely-not-the-image.exe");
+        let v = verify_process_image(h, &wrong);
+
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(h, 1);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+
+        match v {
+            Ok(ImageVerdict::Mismatch { expected, actual }) => {
+                assert!(expected.contains("definitely-not-the-image"), "{expected}");
+                assert!(actual.to_lowercase().contains("cmd.exe"), "★★ 实际应是 cmd.exe: {actual}");
+            }
+            Ok(ImageVerdict::Match) => {
+                panic!("★★★★★ 错误路径竟然「匹配」—— 比对逻辑有 bug");
+            }
+            Ok(ImageVerdict::Unavailable { reason }) => {
+                println!("（注：跳过：{reason}）");
+            }
+            Err(e) => panic!("不该 Err: {e}"),
+        }
+    }
+
+    #[test]
+    fn gate_process_image_rejects_mismatch() {
+        /* ★★★★★ 硬门禁：不一致 -> Err。 */
+        let Some((h, _)) = spawn_probe_process() else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        let wrong = std::path::PathBuf::from("C:\\nope\\nope.exe");
+        let r = gate_process_image(h, &wrong);
+
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(h, 1);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+
+        assert!(r.is_err(), "★★★★★ 不一致时门禁必须拒绝");
+    }
+
+    #[test]
+    fn gate_process_image_accepts_match() {
+        /* ★★★ 对照：一致 -> Ok。 */
+        let Some((h, expected)) = spawn_probe_process() else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        let r = gate_process_image(h, &expected);
+
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(h, 1);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+
+        match r {
+            Ok(()) => { /* ★ 期望 */ }
+            Err(e) => {
+                /* 环境问题（进程已退出）-> 跳过；不一致 -> 失败 */
+                if e.contains("无法查询") {
+                    println!("（注：跳过：{e}）");
+                } else {
+                    panic!("★★★★ 真实进程的映像应通过门禁: {e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verify_process_image_handles_invalid_handle() {
+        /* ★★★ 无效句柄 -> `Unavailable`（不是 panic / 不是 Err）。 */
+        let r = verify_process_image(
+            windows::Win32::Foundation::HANDLE(std::ptr::null_mut()),
+            std::path::Path::new("C:\\x.exe"),
+        );
+
+        match r {
+            Ok(ImageVerdict::Unavailable { .. }) => { /* ★ 期望 */ }
+            Ok(other) => panic!("★★★ 无效句柄应 Unavailable，实际 {other:?}"),
+            Err(e) => panic!("★★★ 不该 Err（环境问题应是 Unavailable）: {e}"),
+        }
+    }
+
+    #[test]
+    fn image_verdict_unavailable_is_not_trusted() {
+        /* ★★★★ 关键安全默认：无法查询 -> **不可信**（默认拒绝，不是默认放行）。 */
+        let v = ImageVerdict::Unavailable { reason: "x".to_string() };
+        assert!(
+            !v.is_trusted(),
+            "★★★★★ 无法查询必须不可信 —— 否则失败即放行"
+        );
+    }
 }
