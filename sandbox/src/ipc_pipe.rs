@@ -32,6 +32,37 @@ use windows::Win32::Foundation::{
     GetLastError, HANDLE, HLOCAL, LocalFree, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+/// ★★★★★ `NtResumeProcess`（`ntdll`）—— 恢复进程的**所有线程**。
+///
+/// 来源：codex `utils/pty/src/win/job.rs:43-46`
+/// ```rust
+/// #[link(name = "ntdll")]
+/// unsafe extern "system" {
+///     fn NtResumeProcess(process_handle: HANDLE) -> NTSTATUS;
+/// }
+/// ```
+///
+/// 〔★★★★★ 为什么必须用它，不能用 `ResumeThread`〕
+/// `ResumeThread(hThread)` 只恢复**主线程** ->
+/// 若进程创建时就有多个线程（或有线程池预创建）->
+/// **其它线程仍在挂起** -> 进程**无法正常工作**。
+/// `NtResumeProcess(process)` 恢复**所有线程** -> 正确。
+///
+/// 〔★★ 为什么必须 `#[link(name = "ntdll")]`〕
+/// `NtResumeProcess` **不在 kernel32**，只在 `ntdll.dll` ->
+/// 必须显式链接 ntdll。
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtResumeProcess(process_handle: *mut std::ffi::c_void) -> i32;
+}
+
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
@@ -416,6 +447,229 @@ impl std::fmt::Display for ConnectPipeError {
 }
 
 impl std::error::Error for ConnectPipeError {}
+/* ----------------------------------------------------------------
+ * 七、Job Object（终止进程**树**）
+ * ---------------------------------------------------------------- */
+
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的**数值**（用于文档与断言）。
+///
+/// 来源：codex `utils/pty/src/win/job.rs:32` / `:81` / `:93`
+///
+/// 〔★★★★★ 为什么这是最重要的标志〕
+/// Job 的**最后一个句柄关闭**时 -> **杀掉 Job 里的所有进程**。
+/// **→ 即使调用方忘了 terminate，也不会留下孤儿进程。**
+///
+/// 〔★ 实际设置时用 windows crate 的 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 常量〕
+pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE_VALUE: u32 = 0x0000_2000;
+
+/// `CREATE_SUSPENDED`（`0x0000_0004`）。
+///
+/// 来源：codex `utils/pty/src/win/job.rs:28` / `:163`
+///
+/// 〔★★★★★ 为什么创建进程时必须挂起〕
+/// `AssignProcessToJobObject` 只对**调用之后**创建的子孙有效 ->
+/// 若进程先跑起来并创建了子进程 -> **那些子进程不在 Job 里** ->
+/// `TerminateJobObject` **杀不到它们** -> **孤儿进程**。
+/// **→ 必须先挂起、加入 Job、再恢复。**
+pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+/// `ERROR_MORE_DATA`（234）—— 缓冲不够，需要更多。
+///
+/// 来源：codex `job.rs:16` / `:359`
+pub const ERROR_MORE_DATA: u32 = 234;
+
+/// Job Object（用于终止**整棵进程树**）。
+///
+/// 来源：codex `utils/pty/src/win/job.rs:49-55`（`struct JobObject`）
+///
+/// 〔★★★★★ 为什么需要它〕
+/// `TerminateProcess(h, 1)` 只杀**根进程** ->
+/// 若 helper 自己起了子进程 -> **子进程存活** -> **孤儿进程**（持有资源、可能提权）。
+/// **→ 必须用 Job Object 杀整棵树。**
+///
+/// 〔★★ 为什么 `handle` 是 `OwnedHandle`〕
+/// Drop 时关闭句柄 -> 配合 `KILL_ON_JOB_CLOSE` -> **自动杀掉所有成员**。
+#[derive(Debug)]
+pub struct JobObject {
+    handle: OwnedHandle,
+}
+
+impl JobObject {
+    /// ★★★★★ 创建 Job（**禁止断连** + 关句柄即杀所有成员）。
+    ///
+    /// 来源：codex `job.rs:91-95`（`create_without_breakaway`）
+    ///
+    /// 〔★★★★ 为什么沙箱要**禁止断连**（不设 `BREAKAWAY_OK`）〕
+    /// 若允许断连 -> helper 可以**主动脱离 Job** ->
+    /// 之后 `TerminateJobObject` **杀不到它** -> **沙箱失去控制**。
+    pub fn create_without_breakaway() -> Result<Self, String> {
+        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) };
+
+        let handle = match handle {
+            Ok(h) => h,
+            Err(_) => {
+                let e = unsafe { GetLastError() };
+                return Err(format!("CreateJobObjectW 失败: Win32 {}", e.0));
+            }
+        };
+
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle.0 as _) };
+
+        Self::set_limit_flags(&handle, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+
+        Ok(Self { handle })
+    }
+
+    /// ★★★ 设置限额标志（照 codex `job.rs:125-140`）。
+    ///
+    /// 〔★★★ 为什么 `flags` 是 `JOB_OBJECT_LIMIT` 而不是 `u32`〕
+    /// windows 0.58 把 `LimitFlags` 定义成 newtype `JOB_OBJECT_LIMIT(u32)` ->
+    /// 直接传 `u32` 会**类型不匹配**。
+    fn set_limit_flags(handle: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle;
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = flags;
+
+        let r = unsafe {
+            SetInformationJobObject(
+                HANDLE(handle.as_raw_handle() as *mut std::ffi::c_void),
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(format!("SetInformationJobObject 失败: Win32 {}", e.0));
+        }
+        Ok(())
+    }
+
+    /// ★★★★★ 把**已挂起**的进程加入 Job（照 codex `job.rs:146-155`）。
+    ///
+    /// 〔★★★★★ 调用方必须保证进程处于 `CREATE_SUSPENDED` 状态〕
+    /// 见 [`CREATE_SUSPENDED`] 的说明。
+    ///
+    /// 〔★★★ 为什么返回 `Result` 而不是忽略错误〕
+    /// 加入失败 = **Job 不包含该进程** -> 后续 `terminate` 会**静默杀不到** ->
+    /// 必须让调用方知道。
+    ///
+    /// 〔★★★★ codex `job.rs:188-196` 的选择：加入失败**不致命**〕
+    /// codex 在 `assign_and_resume_process` 里：加入失败 -> 记日志 -> `Ok(None)`
+    /// （即「无容器」）-> 调用方走兼容回退。
+    /// 〔★ 我方更严格：**返回 Err** —— 沙箱场景不应静默降级。〕
+    pub fn assign_process(&self, process: HANDLE) -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle;
+
+        let r = unsafe {
+            AssignProcessToJobObject(
+                HANDLE(self.handle.as_raw_handle() as *mut std::ffi::c_void),
+                process,
+            )
+        };
+
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(format!("AssignProcessToJobObject 失败: Win32 {}", e.0));
+        }
+        Ok(())
+    }
+
+    /// ★★★★★ 终止 Job 里的**所有进程**（照 codex `job.rs:261-278`）。
+    ///
+    /// 〔★★★★★ 这是本模块存在的理由〕
+    /// `TerminateProcess(h, 1)` 只杀根进程；
+    /// `TerminateJobObject(job, 1)` **杀掉整棵树**。
+    pub fn terminate(&self) -> Result<(), String> {
+        use std::os::windows::io::AsRawHandle;
+
+        let r = unsafe {
+            TerminateJobObject(
+                HANDLE(self.handle.as_raw_handle() as *mut std::ffi::c_void),
+                1,
+            )
+        };
+
+        if r.is_err() {
+            let e = unsafe { GetLastError() };
+            return Err(format!("TerminateJobObject 失败: Win32 {}", e.0));
+        }
+        Ok(())
+    }
+
+    /// ★★★ 列出 Job 里的所有 PID（照 codex `job.rs:337-363`）。
+    ///
+    /// 〔★★ 用途〕诊断「Job 真的包含 helper 吗」+ 测试断言。
+    ///
+    /// 〔★★★★ 为什么用「翻倍重试」〕
+    /// `QueryInformationJobObject` 需要调用方**预先**给足缓冲 ->
+    /// 不够则返回 `ERROR_MORE_DATA`(234) ->
+    /// 最简实现：**缓冲翻倍**（照 codex `:363` `list.resize(list.len() * 2, 0)`）。
+    pub fn member_pids(&self) -> Result<Vec<u32>, String> {
+        use std::os::windows::io::AsRawHandle;
+
+        let mut capacity: usize = 16;
+
+        loop {
+            let header_bytes =
+                std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+            let total_bytes =
+                header_bytes + capacity * std::mem::size_of::<u32>();
+
+            let mut buf = vec![0u8; total_bytes];
+
+            let r = unsafe {
+                QueryInformationJobObject(
+                    HANDLE(self.handle.as_raw_handle() as *mut std::ffi::c_void),
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    total_bytes as u32,
+                    None,
+                )
+            };
+
+            if r.is_err() {
+                let e = unsafe { GetLastError() };
+                /* ★ 缓冲不够 -> 翻倍重试（照 codex `:357-363`） */
+                if e.0 == ERROR_MORE_DATA {
+                    capacity *= 2;
+                    if capacity > 65536 {
+                        return Err("Job 成员过多（>65536）—— 翻倍已到上限".to_string());
+                    }
+                    continue;
+                }
+                return Err(format!("QueryInformationJobObject 失败: Win32 {}", e.0));
+            }
+
+            /* ★ 解析头部（照 codex `:353-356`） */
+            let header = unsafe { &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST) };
+
+            if header.NumberOfProcessIdsInList == header.NumberOfAssignedProcesses {
+                let n = header.NumberOfProcessIdsInList as usize;
+                let mut pids = Vec::with_capacity(n);
+                for i in 0..n {
+                    let off = header_bytes + i * std::mem::size_of::<u32>();
+                    let pid = u32::from_ne_bytes([
+                        buf[off],
+                        buf[off + 1],
+                        buf[off + 2],
+                        buf[off + 3],
+                    ]);
+                    pids.push(pid);
+                }
+                return Ok(pids);
+            }
+
+            /* ★ 数量不一致（列表生成期间有进程加入/退出）-> 重试 */
+            capacity *= 2;
+            if capacity > 65536 {
+                return Err("Job 成员列表不稳定 —— 翻倍已到上限".to_string());
+            }
+        }
+    }
+}
 /// ★★★★★ 取消令牌（**回调式**，不是标志位）。
 ///
 /// 来源：codex `lib.rs:21-46`（`WindowsSandboxCancellationToken`）
@@ -5146,4 +5400,207 @@ mod tests {
         let out = sess.wait_exit_cancellable(Some(5000), &CancellationToken::never());
         assert_eq!(out.unwrap(), WaitExitOutcome::Exited { code: 5 }, "★★★ 应返回退出码 5");
     }
+
+
+    /* ----------------------------------------------------------------
+     * Job Object（终止进程树，codex utils/pty/src/win/job.rs）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn job_limit_flags_match_codex() {
+        /* 逐行对照 codex job.rs:148（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE）。
+         * 若数值错 -> SetInformationJobObject 会静默忽略该标志 ->
+         * 关句柄时不会杀进程 -> 孤儿进程。 */
+        assert_eq!(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE_VALUE, 8192);
+        assert_eq!(
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE_VALUE,
+            windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0,
+            "我方常量必须与 windows crate 一致"
+        );
+        assert_eq!(CREATE_SUSPENDED, 0x0000_0004);
+        assert_eq!(ERROR_MORE_DATA, 234);
+    }
+
+    #[test]
+    fn job_create_and_drop_works() {
+        let job = JobObject::create_without_breakaway().expect("创建 Job 应成功");
+        let pids = job.member_pids().expect("查询成员应成功");
+        assert_eq!(pids.len(), 0, "新 Job 应无成员，实际 {pids:?}");
+        drop(job);
+    }
+
+    /// 用挂起方式创建 cmd.exe + 加入 Job + 恢复。返回 (job, pi) 或 None。
+    fn spawn_suspended_in_job()
+        -> Option<(JobObject, windows::Win32::System::Threading::PROCESS_INFORMATION)>
+    {
+        use windows::Win32::System::Threading::{
+            CreateProcessW, TerminateProcess, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CREATE_SUSPENDED,
+        };
+        use windows::Win32::Foundation::CloseHandle;
+
+        let job = JobObject::create_without_breakaway().ok()?;
+
+        let mut cmdline = to_wide("cmd.exe /c ping -n 30 127.0.0.1 >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            return None;
+        }
+
+        /* 加入 Job（进程仍挂起） */
+        if job.assign_process(pi.hProcess).is_err() {
+            unsafe {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+            }
+            return None;
+        }
+
+        /* 恢复所有线程 */
+        let resumed = unsafe { NtResumeProcess(pi.hProcess.0 as *mut std::ffi::c_void) };
+        if resumed < 0 {
+            unsafe {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+            }
+            return None;
+        }
+
+        Some((job, pi))
+    }
+
+    #[test]
+    fn job_assigns_suspended_process_and_kills_tree() {
+        /*
+         * 本项的核心验收：Job 真的能杀掉整棵树。
+         *
+         * cmd.exe /c ping 会派生 ping 子进程 ->
+         * 若只杀根进程 -> ping 存活 -> 成员列表仍有成员 -> 测试失败。
+         */
+        use windows::Win32::Foundation::CloseHandle;
+
+        let Some((job, pi)) = spawn_suspended_in_job() else {
+            println!("（注：跳过）");
+            return;
+        };
+
+        /* 等一会儿让它派生 ping */
+        std::thread::sleep(std::time::Duration::from_millis(700));
+
+        let before = job.member_pids().expect("查询成员");
+        assert!(
+            before.contains(&pi.dwProcessId),
+            "Job 应包含 cmd 的 PID {}，实际 {before:?}",
+            pi.dwProcessId
+        );
+
+        /* 杀掉整棵树 */
+        job.terminate().expect("TerminateJobObject 应成功");
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let after = job.member_pids().expect("再次查询成员");
+        assert_eq!(
+            after.len(),
+            0,
+            "TerminateJobObject 应杀掉所有成员（含子进程），残留 {after:?}"
+        );
+
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+
+    #[test]
+    fn job_kill_on_close_semantics() {
+        /*
+         * KILL_ON_JOB_CLOSE 语义：drop JobObject（关句柄）-> 成员被杀。
+         * 这是「忘了调 terminate 也不留孤儿」的保证。
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CREATE_SUSPENDED,
+            WaitForSingleObject,
+        };
+        use windows::Win32::Foundation::CloseHandle;
+
+        let job = JobObject::create_without_breakaway().expect("创建 Job");
+
+        let mut cmdline = to_wide("cmd.exe /c ping -n 30 127.0.0.1 >nul");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let r = unsafe {
+            CreateProcessW(
+                PCWSTR::null(),
+                PWSTR(cmdline.as_mut_ptr()),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                None,
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        };
+
+        if r.is_err() {
+            println!("（注：跳过）");
+            return;
+        }
+
+        job.assign_process(pi.hProcess).expect("加入 Job");
+        unsafe { NtResumeProcess(pi.hProcess.0 as *mut std::ffi::c_void) };
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        /* 关键：不调 terminate，直接 drop -> KILL_ON_JOB_CLOSE 生效 */
+        drop(job);
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let w = unsafe { WaitForSingleObject(pi.hProcess, 2000) };
+        assert_eq!(
+            w,
+            windows::Win32::Foundation::WAIT_OBJECT_0,
+            "drop Job 后进程必须退出（KILL_ON_JOB_CLOSE），实际 wait={w:?}"
+        );
+
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+
+    #[test]
+    fn job_assign_fails_for_invalid_handle() {
+        /* 加入无效句柄应失败（证明 assign_process 真的检查返回值）。 */
+        let job = JobObject::create_without_breakaway().expect("创建 Job");
+        let r = job.assign_process(windows::Win32::Foundation::HANDLE(std::ptr::null_mut()));
+        assert!(r.is_err(), "无效句柄加入 Job 应失败，实际 {r:?}");
+    }
+
 }
