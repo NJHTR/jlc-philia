@@ -904,6 +904,171 @@ impl InstallOutcome {
 ///
 /// 〔★★ 这是把 Y3 的 `network_enforcement` 与实际能力对上的关键〕
 /// 若能成功装 filter → `Wfp`；否则 → `None`（如实报告「没强制」）。
+/* ────────────────────────────────────────────────────────────
+ * 七、★★★★★ 读回校验（第 79 项）
+ * ──────────────────────────────────────────────────────────── */
+
+/// 读回校验失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterVerifyError {
+    /// ★★★ 读回时找不到该过滤器（**加了但没生效**）。
+    NotFound { key: String },
+    /// ★★★★★ 读回的动作不是 BLOCK（**写成了放行**）。
+    WrongAction { key: String, actual: u32 },
+    /// ★★★★ 读回的条件数量不符（**条件丢失或多余**）。
+    ConditionCountMismatch { key: String, expected: u32, actual: u32 },
+    /// ★★★★ 读回的条件内容不符（**条件写错**）。
+    ConditionMismatch { key: String, detail: String },
+    /// 读回 API 本身失败。
+    ApiFailed { key: String, win32: u32 },
+}
+
+impl FilterVerifyError {
+    pub fn explain(&self) -> String {
+        match self {
+            Self::NotFound { key } => format!("★★★★ 读回找不到过滤器 {key} —— 加了但没生效"),
+            Self::WrongAction { key, actual } => format!(
+                "★★★★★ 过滤器 {key} 的动作不是 BLOCK（实际 {actual}）—— 可能写成了放行"
+            ),
+            Self::ConditionCountMismatch { key, expected, actual } => format!(
+                "★★★★ 过滤器 {key} 的条件数不符 —— 期望 {expected}，实际 {actual}"
+            ),
+            Self::ConditionMismatch { key, detail } => format!(
+                "★★★★ 过滤器 {key} 的条件内容不符: {detail}"
+            ),
+            Self::ApiFailed { key, win32 } => format!(
+                "★★★ 读回过滤器 {key} 失败: Win32 {win32}"
+            ),
+        }
+    }
+
+    /// ★★★ 是否应该视为「安装失败」（而不是「环境问题」）。
+    pub fn is_install_failure(&self) -> bool {
+        /*
+         * 〔★★★ `ApiFailed` 不算安装失败〕
+         * 读回 API 失败可能是权限/引擎问题 -> 环境问题 -> 不该报「安装失败」。
+         * 其它四种都是**写错了** -> 安装失败。
+         */
+        !matches!(self, Self::ApiFailed { .. })
+    }
+}
+
+impl std::fmt::Display for FilterVerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+/// ★★★★★ 读回一个过滤器的**期望快照**（用于比对）。
+///
+/// 〔★★★★ 为什么用独立结构而不是直接比对 `FWPM_FILTER0`〕
+/// · `FWPM_FILTER0` 含指针（`filterCondition` / `reserved`）-> **无法直接比较**
+/// · 只关心**安全相关**的字段：动作 + 条件数 + 条件内容
+/// **→ 抽成纯数据快照，可独立测试。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterSnapshot {
+    /// 动作类型（`FWP_ACTION_BLOCK` = `0x00001001`）。
+    pub action_type: u32,
+    /// 条件列表（字段键 + 匹配类型 + 值的调试表示）。
+    pub conditions: Vec<ConditionSnapshot>,
+}
+
+/// 单个条件的快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionSnapshot {
+    /// 字段键的 GUID 字符串（如 `FWPM_CONDITION_IP_PROTOCOL`）。
+    pub field_key: String,
+    /// 匹配类型（`FWP_MATCH_EQUAL` = 0）。
+    pub match_type: u32,
+    /// 值类型 + 数值（用字符串表示，便于比对与日志）。
+    pub value: String,
+}
+
+/// ★★★★★ 校验读回的过滤器是否符合期望（**纯逻辑**，不碰 Win32）。
+///
+/// 〔★★★★★ 为什么这个函数必须是纯的〕
+/// 真正的读回需要 `FwpmFilterGetByKey0` -> **需要提权** -> 当前环境无法执行 ->
+/// 若把比对逻辑写在 Win32 调用旁边 -> **永远测不到** ->
+/// **→ 抽成纯函数，用快照比对 -> 完全可测。**（本项目第 5 次用这个模式）
+///
+/// 〔★★★★ `expected` 来自 `specs_for()`，`actual` 来自读回〕
+pub fn compare_filter_snapshot(
+    key: &str,
+    expected: &FilterSnapshot,
+    actual: &FilterSnapshot,
+) -> Result<(), FilterVerifyError> {
+    /* ① 动作必须一致（且必须是 BLOCK） */
+    if actual.action_type != expected.action_type {
+        return Err(FilterVerifyError::WrongAction {
+            key: key.to_string(),
+            actual: actual.action_type,
+        });
+    }
+
+    /* ② 条件数必须一致 */
+    if actual.conditions.len() != expected.conditions.len() {
+        return Err(FilterVerifyError::ConditionCountMismatch {
+            key: key.to_string(),
+            expected: expected.conditions.len() as u32,
+            actual: actual.conditions.len() as u32,
+        });
+    }
+
+    /*
+     * ③ 条件内容必须一致（**顺序无关**）。
+     *
+     * 〔★★★★ 为什么顺序无关〕
+     * WFP 读回的条件顺序**不一定**与添加时一致 ->
+     * 若按顺序比对 -> **误报不一致** -> 把正确的安装判成失败。
+     * **→ 先排序再比对。**
+     */
+    let mut exp: Vec<&ConditionSnapshot> = expected.conditions.iter().collect();
+    let mut act: Vec<&ConditionSnapshot> = actual.conditions.iter().collect();
+    exp.sort_by(|a, b| a.field_key.cmp(&b.field_key));
+    act.sort_by(|a, b| a.field_key.cmp(&b.field_key));
+
+    for (e, a) in exp.iter().zip(act.iter()) {
+        if e.field_key != a.field_key {
+            return Err(FilterVerifyError::ConditionMismatch {
+                key: key.to_string(),
+                detail: format!("字段键不符: 期望 {}，实际 {}", e.field_key, a.field_key),
+            });
+        }
+        if e.match_type != a.match_type {
+            return Err(FilterVerifyError::ConditionMismatch {
+                key: key.to_string(),
+                detail: format!(
+                    "{} 的匹配类型不符: 期望 {}，实际 {}",
+                    e.field_key, e.match_type, a.match_type
+                ),
+            });
+        }
+        if e.value != a.value {
+            return Err(FilterVerifyError::ConditionMismatch {
+                key: key.to_string(),
+                detail: format!(
+                    "{} 的值不符: 期望 {}，实际 {}",
+                    e.field_key, e.value, a.value
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// ★★★★ `FWP_ACTION_BLOCK` 的数值（用于校验读回的动作）。
+///
+/// 〔★★★★ 为什么必须精确〕
+/// 若这个值写错 -> 读回比对会把**正确的 BLOCK** 判成「动作不符」->
+/// 或把**错误的 PERMIT** 判成「符合」-> **校验完全失效**。
+pub const FWP_ACTION_BLOCK_VALUE: u32 = 0x0000_1001;
+
+/// ★★★★ `FWP_ACTION_PERMIT` 的数值。
+///
+/// 〔★★ 用途〕测试里验证「读回 PERMIT 必须被拒绝」。
+pub const FWP_ACTION_PERMIT_VALUE: u32 = 0x0000_1002;
+
 pub fn enforcement_after_install(outcome: &InstallOutcome) -> NetworkEnforcement {
     if outcome.is_ok() && outcome.installed > 0 {
         NetworkEnforcement::Wfp
@@ -1584,5 +1749,204 @@ mod tests {
          * 具体错误码是**实测数据**，不是断言。
          * 这避免了「假设某个码」导致的脆弱测试。
          */
+    }
+
+    /* ----------------------------------------------------------------
+     * 读回校验（第 79 项，纯逻辑部分可测）
+     * ---------------------------------------------------------------- */
+
+    fn snap(action: u32, conds: Vec<(&str, u32, &str)>) -> FilterSnapshot {
+        FilterSnapshot {
+            action_type: action,
+            conditions: conds
+                .into_iter()
+                .map(|(f, m, v)| ConditionSnapshot {
+                    field_key: f.to_string(),
+                    match_type: m,
+                    value: v.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn wfp_action_constants_are_correct() {
+        /*
+         * ★★★★★ 数值必须精确 —— 若 BLOCK 写错，读回校验会把正确安装判成失败，
+         * 或把错误的 PERMIT 判成符合 -> **校验完全失效**。
+         */
+        assert_eq!(FWP_ACTION_BLOCK_VALUE, 0x0000_1001);
+        assert_eq!(FWP_ACTION_PERMIT_VALUE, 0x0000_1002);
+        assert_ne!(FWP_ACTION_BLOCK_VALUE, FWP_ACTION_PERMIT_VALUE);
+    }
+
+    #[test]
+    fn verify_passes_when_snapshot_matches() {
+        /* ★★★ 完全一致 -> Ok。 */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+        assert_eq!(compare_filter_snapshot("k", &e, &a), Ok(()));
+    }
+
+    #[test]
+    fn verify_rejects_permit_instead_of_block() {
+        /*
+         * ★★★★★ 最关键的验收：读回的动作是 **PERMIT** -> 必须拒绝。
+         *
+         * 〔★★★★ 这是本校验存在的**唯一理由**〕
+         * 若过滤器被写成放行 -> 沙箱**完全没有网络限制** ->
+         * 但「安装 API 返回成功」-> 调用方以为装好了 -> **虚假安全感**。
+         */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+        let a = snap(FWP_ACTION_PERMIT_VALUE, vec![("proto", 0, "6")]);
+
+        match compare_filter_snapshot("k", &e, &a) {
+            Err(FilterVerifyError::WrongAction { key, actual }) => {
+                assert_eq!(key, "k");
+                assert_eq!(actual, FWP_ACTION_PERMIT_VALUE);
+            }
+            other => panic!("★★★★★ 读回 PERMIT 必须拒绝，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_rejects_condition_count_mismatch() {
+        /* ★★★★ 条件数不符 -> 拒绝（条件丢失）。 */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6"), ("port", 0, "80")]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+
+        match compare_filter_snapshot("k", &e, &a) {
+            Err(FilterVerifyError::ConditionCountMismatch { expected, actual, .. }) => {
+                assert_eq!(expected, 2);
+                assert_eq!(actual, 1);
+            }
+            other => panic!("应 ConditionCountMismatch，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_rejects_condition_value_mismatch() {
+        /* ★★★★ 条件值不符 -> 拒绝。 */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "17")]);
+
+        match compare_filter_snapshot("k", &e, &a) {
+            Err(FilterVerifyError::ConditionMismatch { detail, .. }) => {
+                assert!(detail.contains("6"), "{detail}");
+                assert!(detail.contains("17"), "{detail}");
+            }
+            other => panic!("应 ConditionMismatch，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_rejects_match_type_mismatch() {
+        /* ★★★ 匹配类型不符（EQUAL vs 其它）-> 拒绝。 */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 0, "6")]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![("proto", 1, "6")]);
+
+        match compare_filter_snapshot("k", &e, &a) {
+            Err(FilterVerifyError::ConditionMismatch { detail, .. }) => {
+                assert!(detail.contains("匹配类型"), "{detail}");
+            }
+            other => panic!("应 ConditionMismatch，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_is_order_insensitive() {
+        /*
+         * ★★★★★ 条件顺序无关 —— WFP 读回的顺序不一定与添加一致。
+         *
+         * 〔★★★★ 若按顺序比对〕正确的安装会被判成不一致 -> **误报失败**。
+         */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![
+            ("proto", 0, "6"),
+            ("port", 0, "80"),
+            ("user", 0, "S-1-5-21-1"),
+        ]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![
+            ("port", 0, "80"),
+            ("user", 0, "S-1-5-21-1"),
+            ("proto", 0, "6"),
+        ]);
+
+        assert_eq!(
+            compare_filter_snapshot("k", &e, &a),
+            Ok(()),
+            "★★★★★ 顺序不同但内容相同 -> 必须通过"
+        );
+    }
+
+    #[test]
+    fn verify_accepts_zero_conditions() {
+        /* ★★★ 无条件的过滤器（如「阻止所有」）也应能校验。 */
+        let e = snap(FWP_ACTION_BLOCK_VALUE, vec![]);
+        let a = snap(FWP_ACTION_BLOCK_VALUE, vec![]);
+        assert_eq!(compare_filter_snapshot("k", &e, &a), Ok(()));
+    }
+
+    #[test]
+    fn verify_error_classifies_install_failure_vs_environment() {
+        /*
+         * ★★★★ `ApiFailed` 是环境问题（权限/引擎）；其它四种是**安装失败**。
+         *
+         * 〔为什么重要〕若把 API 失败报成「安装失败」-> 用户会以为配置问题 ->
+         * 反复重试 -> 但实际是**权限问题**。
+         */
+        assert!(FilterVerifyError::WrongAction {
+            key: "k".to_string(),
+            actual: 0
+        }
+        .is_install_failure());
+        assert!(FilterVerifyError::NotFound { key: "k".to_string() }.is_install_failure());
+        assert!(FilterVerifyError::ConditionCountMismatch {
+            key: "k".to_string(),
+            expected: 1,
+            actual: 2
+        }
+        .is_install_failure());
+        assert!(FilterVerifyError::ConditionMismatch {
+            key: "k".to_string(),
+            detail: "d".to_string()
+        }
+        .is_install_failure());
+        assert!(
+            !FilterVerifyError::ApiFailed {
+                key: "k".to_string(),
+                win32: 5
+            }
+            .is_install_failure(),
+            "★★★★ ApiFailed 不算安装失败（是环境问题）"
+        );
+    }
+
+    #[test]
+    fn verify_error_explanations_are_distinct() {
+        /* ★★★ 五类错误必须能区分。 */
+        let errs = [
+            FilterVerifyError::NotFound { key: "a".to_string() },
+            FilterVerifyError::WrongAction { key: "b".to_string(), actual: 2 },
+            FilterVerifyError::ConditionCountMismatch {
+                key: "c".to_string(),
+                expected: 1,
+                actual: 2,
+            },
+            FilterVerifyError::ConditionMismatch {
+                key: "d".to_string(),
+                detail: "x".to_string(),
+            },
+            FilterVerifyError::ApiFailed { key: "e".to_string(), win32: 5 },
+        ];
+        let msgs: Vec<String> = errs.iter().map(|e| e.explain()).collect();
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 5, "五类解释必须不同: {msgs:?}");
+    }
+
+    #[test]
+    fn verify_display_matches_explain() {
+        /* ★★ Display 与 explain 一致。 */
+        let e = FilterVerifyError::WrongAction { key: "k".to_string(), actual: 2 };
+        assert_eq!(format!("{e}"), e.explain());
     }
 }
