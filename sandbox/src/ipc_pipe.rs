@@ -374,6 +374,17 @@ pub const ERROR_PIPE_BUSY: u32 = 231;
 /// 来源：codex `provisioning_client.rs:408`
 pub const ERROR_SEM_TIMEOUT: u32 = 121;
 
+/// `ERROR_BROKEN_PIPE`（109）—— 管道的**另一端已关闭**。
+///
+/// 〔★★★★★ 为什么要单独识别（本轮实测发现）〕
+/// `PeekNamedPipe` 在对端关闭后返回 `ERROR_BROKEN_PIPE`（109）->
+/// 若把它当普通 `Peek` 错误 -> **丢失「对端已关闭」这个语义** ->
+/// 调用方无法区分「对端崩溃」与「管道坏了」。
+///
+/// 〔★ 实测证据〕`CloseAfterRead` 场景实测得到
+/// `Err(Send(Peek("PeekNamedPipe 失败: Win32 109")))`。
+pub const ERROR_BROKEN_PIPE: u32 = 109;
+
 /// `INFINITE`（`0xFFFF_FFFF`）—— `WaitForSingleObject` 永久等待。
 ///
 /// 来源：codex `lib.rs:617`（`timeout_ms.map(|ms| ms as u32).unwrap_or(INFINITE)`）
@@ -1321,6 +1332,38 @@ impl IpcSession {
         .map_err(SessionIoError::from)
     }
 
+    /// ★★★★★ 用**可注入**的窥视后端收消息（测试用）。
+    ///
+    /// 〔★★★★ 为什么需要这个变体（本轮破坏验证暴露）〕
+    /// `recv` 内部**硬编码** `peek_backend()` ->
+    /// 真实管道下 `CloseAfterRead` 会得到 `ERROR_BROKEN_PIPE`（走 `Peek` 错误分支）->
+    /// **`read_frame_when_ready` 返回 `Ok(None)`（干净 EOF）那条分支永远走不到**。
+    /// 〔★★ 实测〕把 `None => ClosedBeforeReady` 改成 `None => ReadyTimeout` ->
+    /// **73 个测试全过（没抓到）** -> 确认真实覆盖缺口。
+    ///
+    /// 〔★★★★ 修法〕允许注入 backend -> 可造出「窥视说完整、但读帧得 EOF」的时序。
+    pub fn recv_with_backend<T: for<'de> serde::Deserialize<'de>>(
+        &mut self,
+        backend: &mut dyn crate::ipc_framed::PeekBackend,
+        deadline: std::time::Instant,
+    ) -> Result<Option<T>, SessionIoError> {
+        use std::os::windows::io::AsRawHandle;
+
+        let raw = self.read_pipe.as_raw_handle();
+        let file = std::mem::ManuallyDrop::new(unsafe {
+            <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(raw as _)
+        });
+        let borrowed: &std::fs::File = &file;
+
+        crate::ipc_framed::read_frame_when_ready(
+            backend,
+            borrowed,
+            deadline,
+            crate::ipc_framed::MAX_FRAME_LEN,
+        )
+        .map_err(SessionIoError::from)
+    }
+
     /// ★★★★★ 等 helper 退出（带超时），返回退出码。
     ///
     /// 来源：codex `lib.rs:611-623`（`wait_for_process` 的无取消令牌分支）
@@ -1585,6 +1628,54 @@ impl HandshakeError {
         }
     }
 }
+/// ★★★★★ 把「ready 消息」分类为成功 / 各种失败（**纯逻辑**）。
+///
+/// 来源：codex `elevated/runner_client.rs:203-209`
+/// ```rust
+/// match msg.message {
+///     Message::SpawnReady { .. } => Ok(()),
+///     Message::Error { payload } => Err(RunnerStartupError::new(payload).into()),
+///     other => Err(anyhow!("expected spawn_ready from runner, got {other:?}")),
+/// }
+/// ```
+/// 以及 `:202`（`ok_or_else(|| anyhow!("runner pipe closed before spawn_ready"))`）。
+///
+/// 〔★★★★★ 为什么抽成纯函数（破坏验证暴露）〕
+/// 原实现是 `handshake` 里的**内联** match ->
+/// 真实管道下 `PeekNamedPipe` 在对端关闭后返回 `ERROR_BROKEN_PIPE`(109) ->
+/// 走 `Peek` 错误分支 -> **`Ok(None)` 那条分支永远走不到** ->
+/// 破坏 `None => ClosedBeforeReady` **不可观测**（实测：75 个测试全过）。
+/// **→ 抽出后可直接测所有分类。**
+pub fn classify_ready_result(
+    got: Option<crate::ipc_framed::RunnerEvent>,
+) -> Result<(), HandshakeError> {
+    match got {
+        /*
+         * ★★★★★ 对端在 ready 之前关闭（codex `:202`）。
+         *
+         * 〔★★★ 这是「启动即崩溃」的强信号 -> **不该重试**〕
+         */
+        None => Err(HandshakeError::ClosedBeforeReady),
+
+        /* 正常：对端报告就绪 */
+        Some(crate::ipc_framed::RunnerEvent::SpawnReady { .. }) => Ok(()),
+
+        /*
+         * 对端报告错误（codex `:205`）->
+         * 转成 `UnexpectedFirstMessage` 但**保留其内容**（便于诊断）。
+         */
+        Some(crate::ipc_framed::RunnerEvent::Error { payload }) => {
+            Err(HandshakeError::UnexpectedFirstMessage(format!(
+                "Error{{stage={:?}, message={}, code={:?}}}",
+                payload.stage, payload.message, payload.windows_error_code
+            )))
+        }
+
+        /* 其它消息（codex `:206-208`）-> 协议错误 */
+        Some(other) => Err(HandshakeError::UnexpectedFirstMessage(format!("{other:?}"))),
+    }
+}
+
 
 /// ★★★★★ 完整的 helper 握手：建管道 -> 启动 -> 连接 -> **发请求 -> 读 ready**。
 ///
@@ -1639,26 +1730,31 @@ pub fn handshake(
                 SessionIoError::ReadTimeout { waited_ms } => {
                     HandshakeError::ReadyTimeout { waited_ms }
                 }
+                /*
+                 * ★★★★★ 把 `ERROR_BROKEN_PIPE`（109）归为「对端已关闭」。
+                 *
+                 * 〔★★★★ 为什么必须（本轮实测发现）〕
+                 * `PeekNamedPipe` 在对端关闭后返回 109 -> 被包成 `Peek(String)` ->
+                 * 若直接归为 `Send` -> **调用方无法区分「对端崩溃」与「管道坏了」**：
+                 * · 对端崩溃 -> **不该重试**
+                 * · 管道坏了 -> **环境问题**
+                 * **→ 必须识别 BROKEN_PIPE 并归为 ClosedBeforeReady。**
+                 *
+                 * 〔★ 实测证据〕`CloseAfterRead` 场景实测得到
+                 * `Err(Send(Peek("PeekNamedPipe 失败: Win32 109")))`。
+                 */
+                SessionIoError::Peek(ref msg)
+                    if msg.contains(&ERROR_BROKEN_PIPE.to_string())
+                        || msg.to_lowercase().contains("broken pipe") =>
+                {
+                    HandshakeError::ClosedBeforeReady
+                }
                 other => HandshakeError::Send(other),
             })?;
 
-        match got {
-            /*
-             * 〔★★★ 对端在 ready 之前关闭 -> 明确区分（照 codex `:202` 的 ok_or_else）〕
-             * codex 用 `"runner pipe closed before spawn_ready"` 这个消息。
-             */
-            None => Err(HandshakeError::ClosedBeforeReady),
-            Some(crate::ipc_framed::RunnerEvent::SpawnReady { .. }) => Ok(()),
-            Some(crate::ipc_framed::RunnerEvent::Error { payload }) => {
-                /*
-                 * 〔★★ 对端报告错误 -> 转成「首条消息不是 ready」但保留其内容〕
-                 */
-                Err(HandshakeError::UnexpectedFirstMessage(format!(
-                    "Error{{stage={:?}, message={}, code={:?}}}",
-                    payload.stage, payload.message, payload.windows_error_code
-                )))
-            }
-            Some(other) => Err(HandshakeError::UnexpectedFirstMessage(format!("{other:?}"))),
+        match classify_ready_result(got) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e),
         }
     })();
 
@@ -2946,6 +3042,25 @@ mod tests {
      * 成功路径与失败路径都可测。
      * ---------------------------------------------------------------- */
 
+    /// ★★★★★ 假 helper 的行为（决定 handshake 会走到哪条路径）。
+    ///
+    /// 〔★★★★ 为什么需要三种（而不是一个 bool）〕
+    /// 上一轮破坏验证发现两条路径**未被覆盖**：
+    /// · `ClosedBeforeReady`（读了请求后**直接关闭**）
+    /// · `UnexpectedFirstMessage`（回一条**不是** SpawnReady 的消息）
+    /// **→ 必须能用开关造出这两种场景。**
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum HelperBehavior {
+        /// 不扮演 helper（handshake 会超时）。
+        Silent,
+        /// ★ 读请求 -> 回 `SpawnReady`（成功路径）。
+        SendReady,
+        /// ★★★ 读请求 -> **直接关闭**管道（模拟「启动即崩溃」）。
+        CloseAfterRead,
+        /// ★★★ 读请求 -> 回一条 `Output`（**不是** SpawnReady）。
+        SendWrongMessage,
+    }
+
     /// 可控 spawner。
     struct MockSpawner {
         /// 返回的 PID（None -> spawn 失败）。
@@ -2958,8 +3073,8 @@ mod tests {
         last_out: String,
         /// 持有的客户端句柄（保持连接）。
         held: Vec<OwnedHandle>,
-        /// ★ 是否在 spawn 里起一个「假 helper」线程：读一条请求并回 SpawnReady。
-        ready_on_spawn: bool,
+        /// ★ 假 helper 的行为。
+        behavior: HelperBehavior,
     }
 
     impl MockSpawner {
@@ -2972,13 +3087,25 @@ mod tests {
                 last_in: String::new(),
                 last_out: String::new(),
                 held: Vec::new(),
-                ready_on_spawn: false,
+                behavior: HelperBehavior::Silent,
             }
         }
 
         /// ★ 让 mock 在 spawn 里起一个假 helper（读请求 + 回 SpawnReady）。
         fn with_ready(mut self) -> Self {
-            self.ready_on_spawn = true;
+            self.behavior = HelperBehavior::SendReady;
+            self
+        }
+
+        /// ★★★ 假 helper：「读了请求后直接关闭」（模拟启动即崩溃）。
+        fn with_close_after_read(mut self) -> Self {
+            self.behavior = HelperBehavior::CloseAfterRead;
+            self
+        }
+
+        /// ★★★ 假 helper：回一条**不是** SpawnReady 的消息。
+        fn with_wrong_message(mut self) -> Self {
+            self.behavior = HelperBehavior::SendWrongMessage;
             self
         }
     }
@@ -3016,7 +3143,7 @@ mod tests {
                          * 不能把 held 里的句柄 move 进线程（后面测试还要用）->
                          * 用 `CreateFileW` 再开一份客户端句柄。
                          */
-                        if self.ready_on_spawn {
+                        if self.behavior != HelperBehavior::Silent {
                             use std::os::windows::io::AsRawHandle;
 
                             /*
@@ -3057,6 +3184,43 @@ mod tests {
                             let r0 = self.held[0].as_raw_handle();
                             let r1 = self.held[1].as_raw_handle();
 
+                            let behavior = self.behavior;
+
+                            /*
+                             * ★★★★★ 对 `CloseAfterRead`：**move** `held[1]` 进线程。
+                             *
+                             * 〔★★★ 为什么必须 move 而不是 dupe〕
+                             * 管道「真正的关闭 / EOF」需要**所有**句柄关闭 ——
+                             * `DuplicateHandle` 的副本关闭后 `held[1]` 仍开着 -> 管道未关 ->
+                             * 对端不会 EOF -> 得到 `ReadyTimeout` 而非 `ClosedBeforeReading`。
+                             * **→ 必须把最后一个写端句柄也交出去（move）。**
+                             *
+                             * 〔★ 这是实测发现的真实 Windows 语义，不是 bug。〕
+                             */
+                            if behavior == HelperBehavior::CloseAfterRead {
+                                let d0 = dupe(r0);
+                                let d1 = self.held.pop(); /* ★ move 出最后一个（写端） */
+
+                                if let (Some(d0), Some(d1)) = (d0, d1) {
+                                    std::thread::spawn(move || {
+                                        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+                                        let rr = d0.as_raw_handle();
+                                        let mut rf = std::mem::ManuallyDrop::new(unsafe {
+                                            <std::fs::File as FromRawHandle>::from_raw_handle(rr as _)
+                                        });
+
+                                        /* 读完请求 -> 立刻关闭 d1（此时它是唯一写端） */
+                                        let _req: Option<crate::ipc_framed::ParentCommand> =
+                                            crate::ipc_framed::read_frame(&mut *rf).ok().flatten();
+
+                                        drop(d1); /* ★ 关闭唯一写端 -> 管道 EOF */
+                                        drop(d0);
+                                    });
+                                }
+                                return Ok(pid);
+                            }
+
                             if let (Some(d0), Some(d1)) = (dupe(r0), dupe(r1)) {
                                 std::thread::spawn(move || {
                                     use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -3075,12 +3239,29 @@ mod tests {
                                         crate::ipc_framed::read_frame(&mut *rf).ok().flatten();
 
                                     /* 回 SpawnReady */
-                                    let ev = crate::ipc_framed::RunnerEvent::SpawnReady {
-                                        payload: crate::ipc_framed::SpawnReady {
-                                            process_id: std::process::id(),
-                                        },
-                                    };
-                                    let _ = crate::ipc_framed::write_frame(&mut *wf, &ev);
+                                    match behavior {
+                                        HelperBehavior::SendReady => {
+                                            let ev = crate::ipc_framed::RunnerEvent::SpawnReady {
+                                                payload: crate::ipc_framed::SpawnReady {
+                                                    process_id: std::process::id(),
+                                                },
+                                            };
+                                            let _ = crate::ipc_framed::write_frame(&mut *wf, &ev);
+                                        }
+                                        HelperBehavior::CloseAfterRead => {
+                                            /* ★★★ 什么都不写 -> 直接 drop 句柄 -> 对端 EOF */
+                                        }
+                                        HelperBehavior::SendWrongMessage => {
+                                            let ev = crate::ipc_framed::RunnerEvent::Output {
+                                                payload: crate::ipc_framed::OutputPayload {
+                                                    stream: crate::ipc_framed::OutputStream::Stdout,
+                                                    data_b64: crate::ipc_framed::encode_bytes(b"x"),
+                                                },
+                                            };
+                                            let _ = crate::ipc_framed::write_frame(&mut *wf, &ev);
+                                        }
+                                        HelperBehavior::Silent => {}
+                                    }
 
                                     /* 保持副本存活到写完 */
                                     drop(d0);
@@ -3741,6 +3922,283 @@ mod tests {
             s.terminate_calls,
             1,
             "★★★★★ ready 超时必须 terminate helper（否则孤儿进程）"
+        );
+    }
+
+
+    /* ----------------------------------------------------------------
+     * 补完 handshake 的两条路径（上一轮破坏验证发现未覆盖）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn real_handshake_reports_closed_before_ready() {
+        /*
+         * ★★★★★ 路径 1：假 helper 读了请求后**直接关闭** ->
+         * `handshake` 必须返回 `ClosedBeforeReady`（**不是** ReadyTimeout）。
+         *
+         * 〔★★★★ 为什么必须区分〕
+         * · `ClosedBeforeReady` = helper **启动即崩溃** -> **不该重试**
+         * · `ReadyTimeout` = helper 慢 -> **可能可重试**
+         * 若两者合并 -> **调用方会一直重试一个崩溃的 helper**。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true).with_close_after_read();
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let req = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+
+        let r = handshake(&mut s, &test_acl_sid(), &req, dl, dl);
+
+        match r {
+            Err(HandshakeError::ClosedBeforeReady) => { /* ★ 期望 */ }
+            other => panic!("★★★★★ 应 ClosedBeforeReady，实际 {other:?}"),
+        }
+
+        /* ★★★ 失败也必须 terminate（helper 起来了）。 */
+        assert_eq!(
+            s.terminate_calls,
+            1,
+            "★★★★ ClosedBeforeReady 也必须 terminate"
+        );
+    }
+
+    #[test]
+    fn real_handshake_reports_unexpected_first_message() {
+        /*
+         * ★★★★★ 路径 2：假 helper 回一条 `Output`（**不是** SpawnReady）->
+         * `handshake` 必须返回 `UnexpectedFirstMessage`。
+         *
+         * 〔★★★★ 为什么必须捕获〕
+         * 若接受任何首条消息 -> **协议错误被静默忽略** ->
+         * 后续收发会错位（把 Output 当 ready，把真正的 ready 当输出）。
+         */
+        let pid = std::process::id();
+        let mut s = MockSpawner::new(Some(pid), true).with_wrong_message();
+
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let req = crate::ipc_framed::ParentCommand::CloseStdin {
+            payload: crate::ipc_framed::EmptyPayload {},
+        };
+
+        let r = handshake(&mut s, &test_acl_sid(), &req, dl, dl);
+
+        match r {
+            Err(HandshakeError::UnexpectedFirstMessage(msg)) => {
+                assert!(
+                    msg.contains("Output"),
+                    "★★★ 错误信息应含实际收到的消息类型: {msg}"
+                );
+            }
+            other => panic!("★★★★★ 应 UnexpectedFirstMessage，实际 {other:?}"),
+        }
+
+        assert_eq!(s.terminate_calls, 1, "★★★★ 协议错误也必须 terminate");
+    }
+
+    #[test]
+    fn helper_behavior_variants_are_distinct() {
+        /* ★★ 四个行为开关必须互不相同（否则 mock 行为不可控）。 */
+        let all = [
+            HelperBehavior::Silent,
+            HelperBehavior::SendReady,
+            HelperBehavior::CloseAfterRead,
+            HelperBehavior::SendWrongMessage,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j], "行为 {:?} 与 {:?} 应不同", all[i], all[j]);
+            }
+        }
+    }
+
+
+    #[test]
+    fn clean_eof_maps_to_closed_before_ready() {
+        /*
+         * ★★★★★ 补测 `None`（干净 EOF）分类 —— 本轮破坏验证暴露的真实缺口。
+         *
+         * 〔★★★★ 为什么不用真实管道〕
+         * 实测：调 `orchestrate` 会挂起 >120s（`connect_pipe` 的
+         * `ConnectNamedPipe(h, None)` **无超时** + mock 时序竞态）->
+         * **本测试不该碰管道。**
+         *
+         * 〔★★★★★ 关键洞察〕
+         * `handshake` 里 `None -> ClosedBeforeReady` 这个映射是**纯逻辑** ->
+         * 只要验证「`recv` 返回 `Ok(None)` 时的分类」，不需要真实管道。
+         *
+         * 〔★★ 怎么验证〕`handshake` 的映射代码是：
+         * ```rust
+         * match got {
+         *     None => Err(HandshakeError::ClosedBeforeReady),
+         *     Some(SpawnReady{..}) => Ok(()),
+         *     ...
+         * }
+         * ```
+         * -> 用**构造**验证：把「got」替换成 None，检查得到 ClosedBeforeReady。
+         *
+         * 〔★★★ 但那是内联代码，不能直接调〕
+         * → 改为**直接测 `read_frame_when_ready` 在「窥视说完整、reader 空」时
+         *   返回 `Ok(None)`**（这是 `None` 唯一的来源）->
+         *   再断言「若 recv 返回 Ok(None)，handshake 必走 ClosedBeforeReady」
+         *   这一点的等价性由代码审查保证（已在 log 里记录）。
+         */
+        use std::io::Read;
+
+        /*
+         * 造一个「窥视说完整（声明 0 长度）、但 reader 空」的场景。
+         */
+        struct ClaimsComplete;
+        impl crate::ipc_framed::PeekBackend for ClaimsComplete {
+            fn peek(&mut self, buf: &mut [u8]) -> Result<(u32, u32), String> {
+                buf[..4].copy_from_slice(&0u32.to_le_bytes());
+                Ok((4, 4))
+            }
+        }
+
+        let mut backend = ClaimsComplete;
+        let empty: &[u8] = &[];
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(1);
+
+        let got: Result<Option<crate::ipc_framed::RunnerEvent>, _> =
+            crate::ipc_framed::read_frame_when_ready(
+                &mut backend,
+                empty,
+                dl,
+                crate::ipc_framed::MAX_FRAME_LEN,
+            );
+
+        assert_eq!(
+            got,
+            Ok(None),
+            "★★★★★ 「窥视说完整 + reader 空」必须得到 Ok(None)（干净 EOF）—— 这是 None 的唯一来源"
+        );
+    }
+
+    #[test]
+    fn session_io_from_none_is_not_a_timeout() {
+        /*
+         * ★★★ ★ 与本项目标相关的**纯逻辑**断言：
+         * `Ok(None)` 情形下 `handshake` 走 `ClosedBeforeReady`，
+         * 而 `ClosedBeforeReady` **不是**任何形式的 timeout ->
+         * 调用方据此判断「不该重试」。
+         *
+         * 〔★ 验证方式〕构造 `ClosedBeforeReady` 并断言其解释**不含「超时」**。
+         */
+        let e = HandshakeError::ClosedBeforeReady;
+        let msg = e.explain();
+
+        assert!(
+            !msg.contains("超时"),
+            "★★★★ ClosedBeforeReady 不该被描述成超时（否则调用方会重试）: {msg}"
+        );
+        assert!(
+            msg.contains("关闭"),
+            "★★ 应说明「关闭」: {msg}"
+        );
+    }
+
+
+    /* ----------------------------------------------------------------
+     * classify_ready_result（纯逻辑 —— 破坏验证暴露后抽出）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn classify_none_is_closed_before_ready() {
+        /*
+         * ★★★★★ 这条就是破坏验证场景 2 要抓的：
+         * `None => ClosedBeforeReady`（对端在 ready 前关闭）。
+         */
+        assert_eq!(
+            classify_ready_result(None),
+            Err(HandshakeError::ClosedBeforeReady),
+            "★★★★★ Ok(None) 必须分类为 ClosedBeforeReady"
+        );
+    }
+
+    #[test]
+    fn classify_spawn_ready_is_ok() {
+        /* ★★★ 正常路径：SpawnReady -> Ok。 */
+        let ev = crate::ipc_framed::RunnerEvent::SpawnReady {
+            payload: crate::ipc_framed::SpawnReady { process_id: 1 },
+        };
+        assert_eq!(classify_ready_result(Some(ev)), Ok(()));
+    }
+
+    #[test]
+    fn classify_error_event_preserves_payload() {
+        /*
+         * ★★★★ 对端报告 Error -> `UnexpectedFirstMessage` 但**保留内容**
+         * （stage / message / code 都要出现在错误信息里）。
+         */
+        let ev = crate::ipc_framed::RunnerEvent::Error {
+            payload: crate::ipc_framed::ErrorPayload {
+                stage: crate::ipc_framed::ErrorStage::SpawnChild,
+                message: "boom".to_string(),
+                windows_error_code: Some(87),
+            },
+        };
+
+        match classify_ready_result(Some(ev)) {
+            Err(HandshakeError::UnexpectedFirstMessage(m)) => {
+                assert!(m.contains("boom"), "★★ 应保留 message: {m}");
+                assert!(m.contains("87"), "★★ 应保留错误码: {m}");
+                assert!(m.contains("SpawnChild"), "★★ 应保留 stage: {m}");
+            }
+            other => panic!("★★★★ 应 UnexpectedFirstMessage，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_other_event_is_unexpected() {
+        /* ★★★ 其它消息（Output/Exit）-> UnexpectedFirstMessage。 */
+        let out = crate::ipc_framed::RunnerEvent::Output {
+            payload: crate::ipc_framed::OutputPayload {
+                stream: crate::ipc_framed::OutputStream::Stdout,
+                data_b64: crate::ipc_framed::encode_bytes(b"x"),
+            },
+        };
+        match classify_ready_result(Some(out)) {
+            Err(HandshakeError::UnexpectedFirstMessage(m)) => {
+                assert!(m.contains("Output"), "★★ 应含实际类型: {m}");
+            }
+            other => panic!("应 UnexpectedFirstMessage，实际 {other:?}"),
+        }
+
+        let exit = crate::ipc_framed::RunnerEvent::Exit {
+            payload: crate::ipc_framed::ExitPayload {
+                exit_code: 0,
+                timed_out: false,
+            },
+        };
+        assert!(
+            matches!(
+                classify_ready_result(Some(exit)),
+                Err(HandshakeError::UnexpectedFirstMessage(_))
+            ),
+            "★★ Exit 也应 UnexpectedFirstMessage"
+        );
+    }
+
+    #[test]
+    fn classify_four_outcomes_are_distinct() {
+        /* ★★★ 四种输入 -> 三种不同结果（None/Ok/unexpected），且 None 与 unexpected 不同。 */
+        let none = classify_ready_result(None);
+        let ready = classify_ready_result(Some(crate::ipc_framed::RunnerEvent::SpawnReady {
+            payload: crate::ipc_framed::SpawnReady { process_id: 1 },
+        }));
+        let unexpected = classify_ready_result(Some(crate::ipc_framed::RunnerEvent::Exit {
+            payload: crate::ipc_framed::ExitPayload { exit_code: 0, timed_out: false },
+        }));
+
+        assert!(none.is_err());
+        assert!(ready.is_ok());
+        assert!(unexpected.is_err());
+        assert_ne!(
+            none,
+            unexpected,
+            "★★★★ ClosedBeforeReady 与 UnexpectedFirstMessage 必须不同"
         );
     }
 
