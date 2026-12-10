@@ -248,7 +248,27 @@ pub trait DenyAclBackend {
     /// 写 Deny ACE（**`DENY_ACCESS`**）。
     ///
     /// 来源：codex `acl.rs:961`（`explicit.grfAccessMode = DENY_ACCESS`）
-    fn write_deny_ace(&mut self, path: &Path, sid: &str, kind: DenyAceKind) -> Result<(), String>;
+    /// ★★★★★ 写 Deny ACE。
+    ///
+    /// # 返回
+    /// - `Ok(true)`：**真的加了**
+    /// - `Ok(false)`：**本来就有**（没做任何事）
+    ///
+    /// 〔★★★★★ 为什么必须区分（codex `acl.rs:918-920` 的语义）〕
+    /// 若「本来就有」也返回 `Ok(())` -> 调用方以为真的加了 ->
+    /// **写持久日志** -> 实际什么都没做 -> 卸载时撤销一个自己没加的 ACE。
+    ///
+    /// 〔★★★ 竞态场景（这是本改动的核心动机）〕
+    /// `add_deny_ace_persisted` 先 `has_deny_ace` 得到「不存在」->
+    /// 另一个进程在此期间加了同一个 ACE ->
+    /// 本函数内部的 `already()` 检测到 -> **必须返回 `false`**，
+    /// 否则两边都会持久化，撤销时重复。
+    fn write_deny_ace(
+        &mut self,
+        path: &Path,
+        sid: &str,
+        kind: DenyAceKind,
+    ) -> Result<bool, String>;
 
     /// 撤销该 SID 的 Deny ACE。
     ///
@@ -334,9 +354,37 @@ pub fn add_deny_ace_persisted(
     }
 
     /* ── ③ 写 DACL（`DENY_ACCESS`） ── */
-    backend.write_deny_ace(path, sid, kind)?;
+    /*
+     * ★★★★★ 用返回值决定是否真加了（本轮修的缺陷）。
+     *
+     * 〔★★★★ 原实现的问题〕
+     * `backend.write_deny_ace(...)?;` 然后**无条件** `Ok(DenyOutcome::Added)` ->
+     * 若底层发现「本来就有」（`write_ace_with` 内部的 `already()` 检测）->
+     * **没做任何事** -> 但仍返回 `Added` -> 调用方据此认为需要持久化 ->
+     * 而**日志已经在 ② 写过了** -> 卸载时会撤销一个自己没加的 ACE。
+     *
+     * 〔★★★★★ 竞态场景（本改动的核心动机）〕
+     * ① `has_deny_ace`（行 316）返回「不存在」
+     * ② 另一个进程在此期间加了同一个 ACE
+     * ③ 本行 `write_deny_ace` 内部的 `already()` 检测到「已存在」
+     * -> 返回 `Ok(false)` -> **必须如实反映为 `AlreadyPresent`**，
+     * 否则两边都持久化，撤销时重复。
+     *
+     * 〔★★★★ 与 codex `acl.rs:918-920` 对齐〕
+     * codex 在 `deny_ace_already_present` 为真时 `return Ok(false)`；
+     * 我方把同样的信息通过 `Result<bool>` 传出。
+     *
+     * 〔★★ 注意：日志已在 ② 写过 —— 这是「先写日志再授予」原则的代价〕
+     * 若这里发现「本来就有」-> 日志多了一条记录 ->
+     * 但那条记录**指向真实存在的 ACE** -> 撤销时能找到并删掉 -> **不会泄漏**。
+     */
+    let added = backend.write_deny_ace(path, sid, kind)?;
 
-    Ok(DenyOutcome::Added)
+    Ok(if added {
+        DenyOutcome::Added
+    } else {
+        DenyOutcome::AlreadyPresent
+    })
 }
 
 /* ────────────────────────────────────────────────────────────
@@ -601,7 +649,7 @@ mod tests {
             path: &Path,
             sid: &str,
             kind: DenyAceKind,
-        ) -> Result<(), String> {
+    ) -> Result<bool, String> {
             if self.fail_write {
                 return Err("写失败".to_string());
             }
@@ -609,7 +657,7 @@ mod tests {
                 .push((path.display().to_string(), sid.to_string(), kind));
             self.existing
                 .insert((path.display().to_string(), sid.to_string(), kind));
-            Ok(())
+            Ok(true)
         }
         fn revoke_deny_ace(&mut self, path: &Path, sid: &str) -> Result<(), String> {
             self.revokes
@@ -825,5 +873,103 @@ mod tests {
             D1_DESCRIPTION.contains("Everyone"),
             "★ 必须说明为什么 codex 的做法不适用"
         );
+    }
+
+    /* ----------------------------------------------------------------
+     * codex acl.rs:918-920 —— 「本函数内部发现已存在」必须如实反映
+     * ---------------------------------------------------------------- */
+
+    /// mock：has_deny_ace 说「不存在」，但 write_deny_ace 返回 false
+    /// （模拟「查完之后、写之前，另一个进程加上了同一个 ACE」）。
+    struct RaceMockBackend {
+        write_calls: u32,
+    }
+
+    impl RaceMockBackend {
+        fn new() -> Self {
+            Self { write_calls: 0 }
+        }
+    }
+
+    impl DenyAclBackend for RaceMockBackend {
+        fn has_deny_ace(&mut self, _: &Path, _: &str, _: DenyAceKind) -> Result<bool, String> {
+            /* 关键：说「不存在」（模拟查到之后被别人加上的竞态） */
+            Ok(false)
+        }
+        fn write_deny_ace(&mut self, _: &Path, _: &str, _: DenyAceKind) -> Result<bool, String> {
+            self.write_calls += 1;
+            /* 返回 false = 「本来就有，没做任何事」 */
+            Ok(false)
+        }
+        fn revoke_deny_ace(&mut self, _: &Path, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_returning_false_yields_already_present() {
+        /*
+         * 这是 codex acl.rs:918-920 的语义验收：
+         * 底层 write 发现「本来就有」-> 返回 false ->
+         * 上层必须得到 AlreadyPresent（不是 Added）。
+         *
+         * 为什么这至关重要：
+         * 若得到 Added -> 调用方认为「需要持久化」->
+         * 写一条指向别人加的 ACE 的记录 -> 卸载时撤销它 -> 破坏别人的 ACL。
+         */
+        let mut be = RaceMockBackend::new();
+        let dir = Path::new("C:\\fake\\deny");
+
+        let out = add_deny_ace_persisted(&mut be, dir, "S-1-1-0", DenyAceKind::Read, None)
+            .expect("应成功");
+
+        assert_eq!(
+            out,
+            DenyOutcome::AlreadyPresent,
+            "write 返回 false 时必须得到 AlreadyPresent"
+        );
+        assert_eq!(be.write_calls, 1, "应调用 write 一次");
+    }
+
+    struct AddedMock {
+        write_calls: u32,
+    }
+
+    impl DenyAclBackend for AddedMock {
+        fn has_deny_ace(&mut self, _: &Path, _: &str, _: DenyAceKind) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn write_deny_ace(&mut self, _: &Path, _: &str, _: DenyAceKind) -> Result<bool, String> {
+            self.write_calls += 1;
+            Ok(true)
+        }
+        fn revoke_deny_ace(&mut self, _: &Path, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_returning_true_yields_added() {
+        /* 对照：write 返回 true -> Added。 */
+        let mut be = AddedMock { write_calls: 0 };
+        let out = add_deny_ace_persisted(
+            &mut be,
+            Path::new("C:\\fake\\deny2"),
+            "S-1-1-0",
+            DenyAceKind::Read,
+            None,
+        )
+        .expect("应成功");
+
+        assert_eq!(out, DenyOutcome::Added, "write 返回 true 时必须是 Added");
+        assert_eq!(be.write_calls, 1);
+    }
+
+    #[test]
+    fn added_and_already_present_are_distinct() {
+        /* 两个变体必须不同（否则无法区分是否真加了）。 */
+        assert_ne!(DenyOutcome::Added, DenyOutcome::AlreadyPresent);
+        assert!(DenyOutcome::Added.did_add());
+        assert!(!DenyOutcome::AlreadyPresent.did_add());
     }
 }

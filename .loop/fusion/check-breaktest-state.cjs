@@ -100,6 +100,8 @@ const MAPPING = {
   '.bt-backup-cancel': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-job': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-jobwire': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-ace916-a': 'sandbox/src/acl_win.rs',
+  '.bt-backup-ace916-d': 'sandbox/src/deny_ace.rs',
   '.bt-backup-ipcd-p': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ipcd-f': 'sandbox/src/ipc_framed.rs',
   '.bt-backup-g1p': 'sandbox/src/deny_ace.rs',

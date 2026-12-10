@@ -765,14 +765,27 @@ fn write_ace_with(
     mask: u32,
     access_mode: windows::Win32::Security::Authorization::ACCESS_MODE,
     already: impl Fn(*mut ACL, *mut c_void) -> bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let path_s = path.to_string_lossy().into_owned();
     let info = read_dacl_raw(&path_s)?;
     let owned = sid_from_string(sid)?;
 
     /* 幂等快速路径：已有该 ACE → 不写（省系统调用 + 避免继承传播） */
     if !info.dacl.is_null() && unsafe { already(info.dacl, owned.psid.0) } {
-        return Ok(());
+        /*
+         * ★★★★★ 返回 `false` 表示「**没有真的加**」（本来就有）。
+         *
+         * 〔★★★★ 为什么必须区分（这是 codex `acl.rs:918-920` 的语义）〕
+         * 原实现返回 `Ok(())` -> 调用方以为「真的加了」-> 写持久日志 ->
+         * **实际什么都没做** -> 卸载时会尝试撤销一个自己没加的 ACE。
+         *
+         * 〔★★★ 竞态场景〕
+         * `add_deny_ace_persisted` 先 `has_deny_ace`（不存在）->
+         * 另一个进程在这期间加了同一个 ACE ->
+         * 本函数的 `already()` 检测到 -> **必须返回 `false`**，
+         * 否则两边都会持久化，撤销时重复。
+         */
+        return Ok(false);
     }
 
     let mut ea: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
@@ -826,7 +839,7 @@ fn write_ace_with(
         ));
     }
 
-    Ok(())
+    Ok(true) /* ★ 真的加了 */
 }
 
 /// ★★★★★ 真实实现 `DenyAclBackend`（G13）。
@@ -891,7 +904,7 @@ impl crate::deny_ace::DenyAclBackend for WinDenyBackend {
         path: &std::path::Path,
         sid: &str,
         kind: crate::deny_ace::DenyAceKind,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         /*
          * ★★★★★ G13-read-write：D2（deny-read）的写入现在已实现。
          *
@@ -2561,8 +2574,13 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
         );
 
         match r {
-            Ok(()) => {
-                /* 提权环境 → 真的写成功了。不算失败。 */
+            /*
+             * ★★★★★ `Ok(true)` = 真的加了；`Ok(false)` = 本来就有。
+             *
+             * 〔★★ 两种都不算失败〕本测试只关心「不该被 root 检查误拒」。
+             */
+            Ok(_added) => {
+                /* 真的写成功（true）或本来就有（false）→ 都不算失败。 */
             }
             Err(msg) => {
                 assert!(
@@ -3072,5 +3090,106 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             let _ = LocalFree(HLOCAL(nd as *mut c_void));
         }
         c
+    }
+
+    /* ----------------------------------------------------------------
+     * write_ace_with 的返回值语义（codex acl.rs:918-920）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn write_deny_returns_true_first_time_then_false() {
+        /*
+         * ★★★★★ 这是「Ok(true) / Ok(false)」的直接验收：
+         *
+         * 第一次写（ACE 不存在）-> 必须返回 true（真的加了）
+         * 第二次写（ACE 已存在）-> 必须返回 false（本来就有）
+         *
+         * 〔★★★★ 为什么必须测真实路径〕
+         * mock backend 只验证了「上层如何使用这个 bool」，
+         * **没有验证「底层是否真的返回正确的 bool」** ->
+         * 破坏 `write_ace_with` 的返回值时测试抓不到（本轮破坏验证暴露）。
+         *
+         * 〔★★ 环境依赖〕自建目录我们是 owner -> 有 WRITE_DAC ->
+         * 不需要提权 -> 这条路径可测。
+         */
+        let dir = isolated_dir("write-ace-bool");
+        let mut be = WinDenyBackend::new();
+
+        /* ① 第一次：ACE 不存在 -> true */
+        let first = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Read,
+        );
+
+        match first {
+            Ok(true) => { /* ★ 期望：真的加了 */ }
+            Ok(false) => {
+                panic!("★★★★★ 第一次写必须返回 true（ACE 原本不存在）");
+            }
+            Err(e) => {
+                /* 无 WRITE_DAC 的环境 -> 跳过（不算失败） */
+                println!("（注：无法写 DACL -> 跳过：{e}）");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        }
+
+        /* ② 第二次：ACE 已存在 -> false */
+        let second = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Read,
+        );
+
+        match second {
+            Ok(false) => { /* ★★★★★ 期望：本来就有 */ }
+            Ok(true) => {
+                panic!("★★★★★ 第二次写必须返回 false（ACE 已存在）—— 否则会误持久化");
+            }
+            Err(e) => panic!("第二次写不该报错: {e}"),
+        }
+
+        /* 清理：先撤销 ACE 再删目录 */
+        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_deny_write_kind_also_returns_bool_correctly() {
+        /* ★★★ 对照：Write 类型的 deny 也要返回正确的 bool（不只是 Read）。 */
+        let dir = isolated_dir("write-ace-bool-w");
+        let mut be = WinDenyBackend::new();
+
+        let first = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Write,
+        );
+
+        match first {
+            Ok(true) => { /* 期望 */ }
+            Ok(false) => panic!("★★★★ 第一次写必须 true"),
+            Err(e) => {
+                println!("（注：跳过：{e}）");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        }
+
+        let second = crate::deny_ace::DenyAclBackend::write_deny_ace(
+            &mut be,
+            &dir,
+            "S-1-1-0",
+            crate::deny_ace::DenyAceKind::Write,
+        );
+
+        assert_eq!(second, Ok(false), "★★★★ 第二次写必须 false（已存在）");
+
+        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
