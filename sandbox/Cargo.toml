@@ -48,6 +48,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_System_JobObjects",
     "Win32_System_Diagnostics_ToolHelp",
+    # SetErrorMode（第 81 项）：启动 helper 时抑制错误对话框
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
     # U7：网络过滤平台。只是**探测**能不能开引擎，不装规则。

@@ -1537,6 +1537,79 @@ pub enum SpawnOutcome {
 /// `STARTUPINFOW` 的 `cb` 字段是**结构体大小**，用于版本区分；
 /// 若为 0 -> `CreateProcess*` 返回 `ERROR_INVALID_PARAMETER`（87）->
 /// **所有启动都失败**。
+/// ★★★★★ `SEM_FAILCRITICALERRORS`（`0x0001`）。
+///
+/// 来源：codex `elevated/runner_client.rs:59`（`RUNNER_ERROR_MODE_FLAGS = 0x0001 | 0x0002`）
+///
+/// 〔★★★★ 作用〕让系统**不弹出**「严重错误」对话框 ->
+/// 服务端/后台进程必需 —— 否则创建进程失败时会**卡住等人点确定**。
+pub const SEM_FAILCRITICALERRORS_VALUE: u32 = 0x0001;
+
+/// ★★★★★ `SEM_NOGPFAULTERRORBOX`（`0x0002`）。
+///
+/// 来源：codex `runner_client.rs:59`（同上）
+///
+/// 〔★★★★ 作用〕让系统**不弹出**「一般保护错误」对话框 ->
+/// 同上：后台进程不该被 GUI 弹窗阻塞。
+pub const SEM_NOGPFAULTERRORBOX_VALUE: u32 = 0x0002;
+
+/// ★★★★★ 启动 helper 时设置的错误模式（照 codex `:59`）。
+///
+/// 〔★★★★ 为什么是这两位〕
+/// · `SEM_FAILCRITICALERRORS` —— 不弹「严重错误」框
+/// · `SEM_NOGPFAULTERRORBOX` —— 不弹「GPF」框
+/// **→ 后台启动失败时立即返回错误码，而不是阻塞在对话框上。**
+pub const HELPER_ERROR_MODE: u32 = SEM_FAILCRITICALERRORS_VALUE | SEM_NOGPFAULTERRORBOX_VALUE;
+
+/// ★★★★★ **保留错误码**的顺序保证（纯逻辑，可测）。
+///
+/// 来源：codex `runner_client.rs:439-442`
+/// ```rust
+/// // Preserve the failure code before SetErrorMode can overwrite it.
+/// let spawn_error = (spawn_res == 0).then(|| unsafe { GetLastError() });
+/// unsafe { SetErrorMode(previous_error_mode); }
+/// ```
+///
+/// 〔★★★★★ 为什么必须抽成纯函数〕
+/// `GetLastError` 是**线程局部**的，**任何**后续 API 调用都会覆盖它 ->
+/// 若先 `SetErrorMode` 再 `GetLastError` -> **读到的是 `SetErrorMode` 的错误码** ->
+/// 报给调用方一个**完全无关**的错误（例如把「找不到文件」报成「参数无效」）。
+///
+/// 〔★★★ 为什么不能直接测真实的 `SetErrorMode`〕
+/// `SetErrorMode` 改变**进程全局**状态 -> 在测试里调用会污染其它测试 ->
+/// **→ 把「先取错误码、再恢复」这个顺序抽象成纯函数，用回调注入。**
+///
+/// # 参数
+/// - `is_failure`：启动是否失败
+/// - `read_last_error`：读错误码（模拟 `GetLastError`）
+/// - `restore`：恢复错误模式（模拟 `SetErrorMode(previous)`）
+///
+/// # 返回
+/// - `Some(code)`：失败且**在读错误码之后、恢复之前**拿到
+/// - `None`：成功
+pub fn capture_spawn_error(
+    is_failure: bool,
+    read_last_error: impl FnOnce() -> u32,
+    restore: impl FnOnce(),
+) -> Option<u32> {
+    /*
+     * 〔★★★★★ 核心顺序：**先读错误码，再恢复**〕
+     *
+     * 若把 `restore()` 放在 `read_last_error()` 之前 ->
+     * 读到的是 restore 内部的错误码 -> **报错错误码**。
+     * **→ 这个顺序是本函数的唯一价值。**
+     */
+    if !is_failure {
+        /* 〔★★ 成功也要恢复错误模式 —— 否则污染后续启动〕 */
+        restore();
+        return None;
+    }
+
+    let code = read_last_error(); /* ★ 先在恢复之前读 */
+    restore();                   /* ★ 再恢复 */
+    Some(code)
+}
+
 pub fn build_startup_info() -> windows::Win32::System::Threading::STARTUPINFOW {
     let mut si = windows::Win32::System::Threading::STARTUPINFOW::default();
     si.cb = std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32;
@@ -1609,7 +1682,27 @@ pub fn spawn_helper(
 
     let mut pi = PROCESS_INFORMATION::default();
 
-    /* ③ 启动 */
+    /*
+     * ★★★★★ ③ 先设置错误模式（照 codex `:416`）。
+     *
+     * 〔★★★★ 为什么必须在启动**之前**〕
+     * `CreateProcessWithLogonW` 失败时，若错误模式没设 ->
+     * 系统可能弹出「严重错误」对话框 -> **后台进程卡住等人点确定**。
+     *
+     * 〔★★★ 为什么业务模式 ``SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX``〕
+     * 见 [`HELPER_ERROR_MODE`] 的说明。
+     *
+     * 〔★★★★ 返回值是**旧的**错误模式 -> 必须恢复〕
+     * 否则污染进程内后续的启动（例如主程序自己的其它 `CreateProcess`）。
+     */
+    use windows::Win32::System::Diagnostics::Debug::SetErrorMode;
+    let previous_mode = unsafe {
+        SetErrorMode(windows::Win32::System::Diagnostics::Debug::THREAD_ERROR_MODE(
+            HELPER_ERROR_MODE,
+        ))
+    };
+
+    /* ④ 启动 */
     let spawn_result = unsafe {
         CreateProcessWithLogonW(
             PCWSTR(user_wide.as_ptr()),
@@ -1637,12 +1730,27 @@ pub fn spawn_helper(
         )
     };
 
-    /* ④ ★★★ 先取错误码（在任何其它 API 调用之前） */
-    if spawn_result.is_err() {
-        let e = unsafe { GetLastError() };
+    /*
+     * ★★★★★ ⑤ 保留错误码 -> 恢复错误模式（照 codex `:439-442`）。
+     *
+     * 〔★★★★★ 用 [`capture_spawn_error`] 保证顺序〕
+     * 它把「先读 `GetLastError`、再 `SetErrorMode(previous)`」这个顺序固化 ->
+     * **顺序错了测试立刻抓到**（见该函数的说明）。
+     */
+    let spawn_error = capture_spawn_error(
+        spawn_result.is_err(),
+        || unsafe { GetLastError() }.0,
+        || {
+            unsafe {
+                SetErrorMode(previous_mode);
+            }
+        },
+    );
+
+    if let Some(code) = spawn_error {
         return SpawnOutcome::Failed {
-            win32_code: e.0,
-            message: format!("CreateProcessWithLogonW 失败: Win32 {}", e.0),
+            win32_code: code,
+            message: format!("CreateProcessWithLogonW 失败: Win32 {code}"),
         };
     }
 
@@ -6387,5 +6495,131 @@ mod tests {
         unsafe {
             let _ = windows::Win32::Foundation::CloseHandle(h);
         }
+    }
+
+    /* ----------------------------------------------------------------
+     * SetErrorMode（第 81 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn error_mode_constants_match_codex() {
+        /*
+         * ★★★★★ 逐行对照 codex `:59`（`RUNNER_ERROR_MODE_FLAGS = 0x0001 | 0x0002`）。
+         *
+         * 〔★★★★ 为什么必须精确〕
+         * 若常量错 -> `SetErrorMode` 设置的是**别的标志** ->
+         * 「不弹对话框」的效果**没生效** -> 后台启动失败时**卡住等人点确定**。
+         */
+        assert_eq!(SEM_FAILCRITICALERRORS_VALUE, 0x0001, "codex :59");
+        assert_eq!(SEM_NOGPFAULTERRORBOX_VALUE, 0x0002, "codex :59");
+        assert_eq!(HELPER_ERROR_MODE, 0x0003, "codex :59 = 0x0001 | 0x0002");
+    }
+
+    #[test]
+    fn error_mode_constants_agree_with_windows_crate() {
+        /*
+         * ★★★★★ 我方常量必须与 windows crate 的 `THREAD_ERROR_MODE` 数值一致。
+         *
+         * 〔★★★★ 为什么这条至关重要〕
+         * 若文档常量与实际传的值不一致 -> 文档误导后续维护者。
+         */
+        use windows::Win32::System::Diagnostics::Debug::{
+            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+        };
+        assert_eq!(SEM_FAILCRITICALERRORS_VALUE, SEM_FAILCRITICALERRORS.0);
+        assert_eq!(SEM_NOGPFAULTERRORBOX_VALUE, SEM_NOGPFAULTERRORBOX.0);
+        assert_eq!(
+            HELPER_ERROR_MODE,
+            SEM_FAILCRITICALERRORS.0 | SEM_NOGPFAULTERRORBOX.0
+        );
+    }
+
+    #[test]
+    fn capture_spawn_error_reads_before_restore() {
+        /*
+         * ★★★★★ 核心验收：**先读错误码、再恢复**。
+         *
+         * 〔★★★★ 用「事件序列」验证顺序〕
+         * 记录每一步被调用的次序 -> 断言 `read` 在 `restore` 之前。
+         */
+        use std::cell::RefCell;
+
+        let log = RefCell::new(Vec::<&str>::new());
+
+        let r = capture_spawn_error(
+            true,
+            || {
+                log.borrow_mut().push("read");
+                1234
+            },
+            || {
+                log.borrow_mut().push("restore");
+            },
+        );
+
+        assert_eq!(r, Some(1234), "★★★ 应返回读到的错误码");
+        assert_eq!(
+            *log.borrow(),
+            vec!["read", "restore"],
+            "★★★★★ 必须先 read 再 restore（否则读到 restore 的错误码）"
+        );
+    }
+
+    #[test]
+    fn capture_spawn_error_restores_on_success() {
+        /*
+         * ★★★★ 成功也要恢复错误模式 —— 否则污染后续启动。
+         *
+         * 〔★★ 成功的路径**不该**读错误码（读了是浪费）〕
+         */
+        use std::cell::RefCell;
+
+        let log = RefCell::new(Vec::<&str>::new());
+
+        let r = capture_spawn_error(
+            false,
+            || {
+                log.borrow_mut().push("read");
+                0
+            },
+            || {
+                log.borrow_mut().push("restore");
+            },
+        );
+
+        assert_eq!(r, None, "★★★ 成功应返回 None");
+        assert_eq!(
+            *log.borrow(),
+            vec!["restore"],
+            "★★★★ 成功时必须恢复错误模式，但不该读错误码"
+        );
+    }
+
+    #[test]
+    fn capture_spawn_error_propagates_zero_code() {
+        /*
+         * ★★★★ 错误码为 0 也要如实返回 —— **不能当「没错误」**。
+         *
+         * 〔★★★★ 为什么〕
+         * `GetLastError` 返回 0 意味着「上一次调用没设置错误」->
+         * 在**失败**路径上拿到 0 -> 说明错误码**没被正确捕获** ->
+         * 仍需如实返回 `Some(0)` -> 调用方据此判断「失败但无错误码」。
+         */
+        let r = capture_spawn_error(true, || 0, || {});
+        assert_eq!(r, Some(0), "★★★★ 失败且错误码为 0 -> 仍应 Some(0)");
+    }
+
+    #[test]
+    fn capture_spawn_error_restore_called_exactly_once() {
+        /* ★★★ restore 恰好一次（不重复、不遗漏）。 */
+        use std::cell::Cell;
+
+        let n = Cell::new(0);
+        let _ = capture_spawn_error(true, || 5, || n.set(n.get() + 1));
+        assert_eq!(n.get(), 1, "★★★ 失败路径 restore 恰好一次");
+
+        let m = Cell::new(0);
+        let _ = capture_spawn_error(false, || 0, || m.set(m.get() + 1));
+        assert_eq!(m.get(), 1, "★★★ 成功路径 restore 恰好一次");
     }
 }
