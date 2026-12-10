@@ -550,16 +550,53 @@ impl LaunchVerdict {
 /// 〔★ 格式〕小写十六进制，64 字符。
 pub fn expected_helper_sha256() -> &'static str {
     /*
-     * 〔★★★ 为什么是占位符而不是真实哈希〕
-     * 真实哈希只能在**构建时**算出来（helper 是独立二进制）→
-     * 编译期无法知道 → 必须由 **build.rs 或打包脚本**注入。
+     * ★★★★★ **编译期注入**（第 73 项：接线 G4-wire）。
      *
-     * 〔本项的做法〕
-     * · 提供**校验机制**（算哈希 + 比对）→ 完整可测
-     * · 占位符明确标注「未注入」→ 校验时**报错而不是静默通过**
-     * **→ 这是「机制就绪 + 注入待接线」的诚实状态。**
+     * 〔★★★★★ 为什么用 `option_env!` 而不是 `env!`〕
+     * `env!` 在变量缺失时**编译失败** ->
+     * 开发构建（没打包 helper）就无法编译 -> **不可接受**。
+     * `option_env!` 缺失时返回 `None` -> 退化为 `UNPINNED`（校验时拒绝执行）->
+     * **开发构建能编，发布构建必须注入。**
+     *
+     * 〔★★★★ 用法（打包脚本）〕
+     * ```bat
+     * set JLC_HELPER_SHA256=<64 位小写十六进制>
+     * cargo build --release
+     * ```
+     * 打包脚本先算 helper 的 SHA-256，再带这个变量编译主程序。
+     *
+     * 〔★★★ 为什么不需要 build.rs〕
+     * `option_env!` 在编译期读取**环境变量** ->
+     * 打包脚本 `set` 一下即可 -> **不必写 build.rs**（少一个构建脚本，更简单）。
+     *
+     * 〔★★★★ 信任链边界（与第 56 项一致，如实标注）〕
+     * 注入的常量随主程序一起编译 ->
+     * · 攻击者只有 helper 写权限 -> **被检测到**（哈希不符）
+     * · 攻击者有主程序写权限 -> 改常量 + 改 helper -> **一起绕过**
+     * **→ 信任根是「主程序 exe 的完整性」（代码签名 / 安装包完整性），本项之外。**
      */
-    "UNPINNED"
+    const INJECTED: Option<&'static str> = option_env!("JLC_HELPER_SHA256");
+    match INJECTED {
+        /*
+         * ★★★★★ 空串也视为「未注入」（本轮实测发现的缺陷）。
+         *
+         * 〔★★★★ 为什么必须处理空串〕
+         * `option_env!` 在变量**存在但为空**时返回 `Some("")`（不是 `None`）->
+         * 若直接 `Some(v) => v` -> 返回空串 ->
+         * 而 `verify_helper_hash` 里「未注入」的判定是
+         * `expected == "UNPINNED" || expected.is_empty()` ->
+         * **两处对「未注入」的定义不一致** ->
+         * 调用方拿到的 `expected_helper_sha256()` 是空串，
+         * 但错误信息里会说「未注入」-> **语义混乱**。
+         *
+         * 〔★★ 什么情况会出现空串〕
+         * 打包脚本写 `set JLC_HELPER_SHA256=`（忘记填值）->
+         * 变量存在但为空 -> 必须**退化为 UNPINNED**（拒绝执行），
+         * 而不是拿空串去比对（那样 hash 校验会静默失败）。
+         */
+        Some(v) if !v.is_empty() => v,
+        _ => "UNPINNED",
+    }
 }
 
 /// 哈希校验的结果。
@@ -755,7 +792,6 @@ mod tests {
     #[test]
     fn find_in_dir_returns_not_bundled_when_missing() {
         let dir = std::env::temp_dir().join(format!("jlc-s1-empty-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let r = find_helper_in_dir(&dir);
@@ -1374,20 +1410,97 @@ mod tests {
     }
 
     #[test]
-    fn expected_helper_sha256_is_placeholder_for_now() {
+    fn expected_helper_sha256_reflects_injection_state() {
         /*
-         * ★★★ 当前是占位符 —— **如实记录**（不是缺陷，是未注入）。
+         * ★★★★★ 第 73 项：改成**编译期注入**（`option_env!("JLC_HELPER_SHA256")`）。
          *
-         * 〔为什么不直接给真实哈希〕
-         * helper 是独立二进制 → 编译期无法知道它的哈希 →
-         * 必须由 build.rs / 打包脚本注入。
-         * **→ 机制就绪，注入待接线。**
+         * 〔★★★★ 本测试必须**两种构建都能过**〕
+         * · 未注入（开发构建）→ `"UNPINNED"`
+         * · 已注入（发布构建）→ **64 位小写十六进制**
+         *
+         * 〔★★★ 为什么不能像原来那样硬断言 `UNPINNED`〕
+         * 注入后那个断言会**失败** -> 发布构建跑不了测试 ->
+         * **测试反而阻止了正确的发布流程。**
          */
+        let v = expected_helper_sha256();
+
+        if v == "UNPINNED" {
+            /* 未注入 -> 占位符（合法状态） */
+            return;
+        }
+
+        /* 已注入 -> 必须是合法的 SHA-256 十六进制 */
         assert_eq!(
-            expected_helper_sha256(),
-            "UNPINNED",
-            "★★★ 当前应为占位符（未注入）"
+            v.len(),
+            64,
+            "★★★★★ 注入的哈希必须是 64 位十六进制，实际 {}: {v}",
+            v.len()
         );
+        assert!(
+            v.chars().all(|c| c.is_ascii_hexdigit()),
+            "★★★★ 注入的哈希必须是十六进制: {v}"
+        );
+        assert_eq!(
+            v,
+            v.to_lowercase(),
+            "★★ 注入的哈希必须是**小写**（否则比对会失败，见 verify_helper_hash 的格式校验）"
+        );
+    }
+
+    #[test]
+    fn injected_hash_is_consistent_with_verify_helper_hash_format_rules() {
+        /*
+         * ★★★★★ 一致性检查：`expected_helper_sha256()` 的输出
+         * **必须能通过** `verify_helper_hash` 的格式校验（行 628-636）。
+         *
+         * 〔★★★★ 为什么这至关重要〕
+         * 若注入的值格式不对（长度错 / 含大写 / 含非十六进制）->
+         * `verify_helper_hash` 返回 `Err` -> **helper 永远启动不了** ->
+         * 而且错误发生在**校验阶段**（不是「拒绝执行」）->
+         * 用户看到的是「环境问题」而不是「哈希不符」-> **误导**。
+         *
+         * 〔★★ 未注入时跳过〕`UNPINNED` 走早返回，不进入格式校验。
+         */
+        let v = expected_helper_sha256();
+        if v == "UNPINNED" {
+            return;
+        }
+
+        /*
+         * ★★★ 构造一个临时文件（内容任意），只为触发格式校验。
+         *
+         * 〔★★★★ 为什么用 guard 而不是末尾 remove〕
+         * 测试里有多处 `panic!` -> panic 会**跳过**末尾的 `remove_dir_all` ->
+         * **目录残留**（实测发现：`jlc-hashfmt-*` 残留了 2 个）。
+         * **→ 用 Drop guard 保证 panic 时也清理。**
+         */
+        struct TempGuard(std::path::PathBuf);
+        impl Drop for TempGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("jlc-hashfmt-{}", std::process::id()));
+        let _guard = TempGuard(dir.clone());
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("h.bin");
+        let _ = std::fs::write(&f, b"x");
+
+        let r = verify_helper_hash(&f, v);
+        match r {
+            Ok(HashVerdict::Match) | Ok(HashVerdict::Mismatch { .. }) => {
+                /* ★ 进入比对阶段 -> 格式合法 */
+            }
+            Ok(HashVerdict::Unpinned) => {
+                panic!("★★★★ 已注入却得到 Unpinned: {v}");
+            }
+            Err(e) => {
+                panic!("★★★★★ 注入的哈希格式不合法（会让 helper 永远启动不了）: {e}");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /* ── ★★★★★ gate_helper_launch 组合门禁 ── */

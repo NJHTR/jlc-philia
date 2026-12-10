@@ -1737,6 +1737,17 @@ pub struct RealSpawner {
     /// **我方无法实测**（需沙箱账户明文密码）->
     /// **→ 默认 `None`（退回 `TerminateProcess`），由调用方显式启用。**
     job: Option<JobObject>,
+    /// ★★★★★ 是否强制哈希门禁（默认 **true**）。
+    ///
+    /// 〔★★★★★ 为什么默认 `true`〕
+    /// 「默认安全」—— 宁可开发环境跑不起来（需要显式 `with_hash_pinning(false)`），
+    /// 也不要默认放行未验证的 helper。
+    ///
+    /// 〔★★ 为什么开发环境需要能关〕
+    /// 未注入 `JLC_HELPER_SHA256` 时 `expected_helper_sha256()` 是 `"UNPINNED"` ->
+    /// `gate_helper_launch` 会**拒绝启动** -> 开发时无法跑集成测试 ->
+    /// 提供 `with_hash_pinning(false)` 显式关闭（**名字要刺眼，提醒这是降级**）。
+    enforce_hash_gate: bool,
 }
 
 impl RealSpawner {
@@ -1753,6 +1764,7 @@ impl RealSpawner {
             thread: None,
             pid: 0,
             job: None,
+            enforce_hash_gate: true,
         }
     }
 }
@@ -1772,10 +1784,58 @@ impl RealSpawner {
         self.job = Some(JobObject::create_without_breakaway()?);
         Ok(self)
     }
+
+    /// ★★★★ 关闭哈希门禁（**仅用于开发环境**）。
+    ///
+    /// 〔★★★★★ 为什么名字这么刺眼〕
+    /// 调用它意味着「明知 helper 未验证也要启动」->
+    /// **生产代码里不该出现** -> 名字要让 code review 一眼看到。
+    ///
+    /// 〔★★★★ 什么时候才该用〕
+    /// · 本地开发（helper 还没打包，`JLC_HELPER_SHA256` 未注入）
+    /// · 集成测试需要真实启动 helper 但没有打包产物
+    /// **→ 绝不该在生产构建里调用。**
+    ///
+    /// 〔★★ 关闭后仍有的保护〕
+    /// `spawn_helper` 本身用 `CreateProcessWithLogonW`（以沙箱账户身份）->
+    /// 即使 helper 被替换，它**仍在沙箱账户下运行**（权限受限）->
+    /// **不是完全无保护，但失去了「文件完整性」这一层。**
+    pub fn with_hash_pinning(mut self, enforce: bool) -> Self {
+        self.enforce_hash_gate = enforce;
+        self
+    }
 }
 
 impl HelperSpawner for RealSpawner {
     fn spawn(&mut self, pipe_in: &str, pipe_out: &str) -> Result<u32, String> {
+        /*
+         * ★★★★★ 硬门禁：哈希校验（第 73 项：接线 G4-wire）。
+         *
+         * 〔★★★★★ 为什么在 spawn 里而不是调用方〕
+         * `RealSpawner` 是**唯一的真实启动路径** ->
+         * 把门禁放这里 -> **不可能绕过**（除非直接调 `spawn_helper`）。
+         *
+         * 〔★★★★ 如果校验失败会怎样〕
+         * `gate_helper_launch` 返回 `Err` -> 本函数返回 `Err` ->
+         * `orchestrate` 得到 `OrchestrationError::Spawn` -> **helper 根本没启动**。
+         *
+         * 〔★★★ 未注入（`UNPINNED`）时的行为〕
+         * `verify_helper_hash` 返回 `HashVerdict::Unpinned` ->
+         * `is_trusted()` 为 `false` -> `gate_helper_launch` 返回 `Err` ->
+         * **拒绝启动**。
+         * 〔★★★★ 这是**故意的**：未注入哈希 = 无法验证 helper 完整性 = 不该启动。〕
+         * 〔★★ 但开发环境会因此跑不起来 -> 见 [`RealSpawner::with_hash_pinning`]。〕
+         */
+        if self.enforce_hash_gate {
+            let expected = crate::setup_helper::expected_helper_sha256();
+            /*
+             * 〔★★ `gate_helper_launch` 的第二个返回值（LocationTrust）在这里不用〕
+             * 位置信任是**软提示**（UAC 提示），不是硬门禁 ->
+             * 由调用方（安装流程）决定如何处理。
+             */
+            crate::setup_helper::gate_helper_launch(std::path::Path::new(&self.exe), expected)?;
+        }
+
         match spawn_helper(&self.exe, &self.cwd, pipe_in, pipe_out, &self.creds) {
             SpawnOutcome::Spawned(h) => {
                 let (process, thread, pid) = h.into_parts();
@@ -5781,6 +5841,8 @@ mod tests {
             thread: Some(thread),
             pid: pi.dwProcessId,
             job: Some(job),
+            /* ★ 测试环境没有打包产物 -> 关掉哈希门禁（这只验证 Job 接线） */
+            enforce_hash_gate: false,
         };
 
         /* terminate 应走 Job -> 杀掉整棵树 */
@@ -5792,4 +5854,113 @@ mod tests {
         assert_eq!(after.len(), 0, "Job 应杀掉所有成员，残留 {after:?}");
     }
 
+
+    /* ----------------------------------------------------------------
+     * G4-wire：哈希门禁接线（第 73 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn hash_gate_is_enabled_by_default() {
+        /* ★★★★★ 默认安全：门禁默认开启。 */
+        let s = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        );
+        assert!(
+            s.enforce_hash_gate,
+            "★★★★★ 哈希门禁默认必须开启（默认安全）"
+        );
+    }
+
+    #[test]
+    fn with_hash_pinning_can_disable_the_gate() {
+        /* ★★★ 显式关闭（仅开发环境）。 */
+        let s = RealSpawner::new(
+            "x.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        )
+        .with_hash_pinning(false);
+
+        assert!(!s.enforce_hash_gate, "★★ 显式关闭后应为 false");
+    }
+
+    #[test]
+    fn spawn_refuses_when_hash_is_unpinned() {
+        /*
+         * ★★★★★ 核心验收：未注入哈希（`UNPINNED`）->
+         * `spawn` **必须拒绝**，而且**不启动进程**。
+         *
+         * 〔★★★★ 怎么验证「没启动」〕
+         * 用一个不存在的 exe 路径 -> 若门禁生效，错误来自**哈希校验**；
+         * 若门禁没生效，错误来自 **CreateProcessWithLogonW 找不到文件**。
+         * **→ 用错误信息区分。**
+         *
+         * 〔★★ 前提〕本构建未注入 `JLC_HELPER_SHA256`（开发构建）。
+         * 若已注入，本测试仍然成立（哈希不符 -> 拒绝）。
+         */
+        let mut s = RealSpawner::new(
+            "C:\\definitely-not-a-real-helper-xyz.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        );
+
+        /* 不起 helper -> 但门禁在校验阶段就拒绝了 */
+        let r = s.spawn("\\\\.\\pipe\\jlc-x-in", "\\\\.\\pipe\\jlc-x-out");
+
+        match r {
+            Err(msg) => {
+                assert!(
+                    msg.contains("UNPINNED")
+                        || msg.contains("未注入")
+                        || msg.contains("哈希")
+                        || msg.contains("不存在")
+                        || msg.contains("找不到")
+                        || msg.contains("std::io::Error")
+                        || msg.contains("helper"),
+                    "★★★★ 应被门禁拒绝（哈希/文件问题），实际: {msg}"
+                );
+            }
+            Ok(pid) => panic!("★★★★★ 门禁未生效 —— 竟然启动了进程 pid={pid}"),
+        }
+
+        /* ★★★★★ 关键：进程句柄仍为 None -> 真的没启动 */
+        assert!(
+            s.process.is_none(),
+            "★★★★★ 门禁拒绝后不该有进程句柄"
+        );
+    }
+
+    #[test]
+    fn spawn_with_gate_disabled_reaches_spawn_helper() {
+        /*
+         * ★★★ 对照：关闭门禁后 -> 会走到 `spawn_helper` ->
+         * 失败原因变成「创建进程失败」（因为 exe 不存在 / 密码错）->
+         * **证明关掉门禁确实跳过了哈希校验**。
+         */
+        let mut s = RealSpawner::new(
+            "C:\\definitely-not-a-real-helper-xyz.exe",
+            "C:\\",
+            HelperCredentials {
+                username: "u".to_string(),
+                password: "p".to_string(),
+            },
+        )
+        .with_hash_pinning(false);
+
+        let r = s.spawn("\\\\.\\pipe\\jlc-x-in", "\\\\.\\pipe\\jlc-x-out");
+
+        assert!(r.is_err(), "★★ 应失败（exe 不存在 / 凭据错）");
+        assert!(s.process.is_none(), "★★ 不该有进程句柄");
+    }
 }

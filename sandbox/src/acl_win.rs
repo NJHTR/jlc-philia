@@ -3152,9 +3152,10 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
             Err(e) => panic!("第二次写不该报错: {e}"),
         }
 
-        /* 清理：先撤销 ACE 再删目录 */
-        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
-        let _ = std::fs::remove_dir_all(&dir);
+        /* ★★★★★ 清理：先撤销 ACE 再删目录（否则 DENY DELETE 会让删除失败） */
+        crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0")
+            .expect("★★★ 撤销 Deny ACE 应成功");
+        std::fs::remove_dir_all(&dir).expect("★★★ 删临时目录应成功");
     }
 
     #[test]
@@ -3189,7 +3190,21 @@ fn dacl_detects_deny_ace_with_delete_permissions() {
 
         assert_eq!(second, Ok(false), "★★★★ 第二次写必须 false（已存在）");
 
-        let _ = crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0");
-        let _ = std::fs::remove_dir_all(&dir);
+        /*
+         * ★★★★ 必须先撤销 ACE 再删目录 —— 否则删不掉。
+         *
+         * 〔★★★★ 实测发现：残留了 2 个 `jlc-a8-write-ace-bool-w-*` 目录〕
+         * `Write` 类型的 deny mask 含 `DELETE` ->
+         * 连 `Everyone` 都被拒绝删除 -> `remove_dir_all` **失败**。
+         * `revoke_deny_ace` 删掉该 SID 的所有 ACE -> 之后才能删。
+         *
+         * 〔★★★ 为什么之前残留〕
+         * 撤销与删除都用了 `let _ =` **忽略错误** ->
+         * 撤销失败时删除也失败，但**测试仍然通过** -> 不报错 -> 目录残留。
+         * **→ 本轮加了断言，让失败可见。**
+         */
+        crate::deny_ace::DenyAclBackend::revoke_deny_ace(&mut be, &dir, "S-1-1-0")
+            .expect("★★★ 撤销 Deny ACE 应成功（否则删不掉目录）");
+        std::fs::remove_dir_all(&dir).expect("★★★ 删临时目录应成功");
     }
 }
