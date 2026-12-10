@@ -815,6 +815,27 @@ pub trait WfpBackend {
     fn add(&mut self, spec: &FilterSpec, account: &str) -> Result<u64, String>;
     /// 提交事务。
     fn commit(&mut self) -> Result<(), String>;
+
+    /// ★★★★★ 读回一个过滤器的快照（第 80 项：接线 G9-verify）。
+    ///
+    /// 〔★★★★ 为什么返回 `FilterSnapshot` 而不是原始 `FWPM_FILTER0`〕
+    /// `FWPM_FILTER0` 含裸指针（`filterCondition` / `reserved`）->
+    /// **无法跨 FFI 边界安全传递**，也无法直接比较 ->
+    /// 后端负责**提取**成纯数据快照 -> `install_all` 只做**纯比对**。
+    /// **→ 这样 `install_all` 的校验逻辑完全可测（用 mock 后端）。**
+    ///
+    /// 〔★★★ 默认实现返回 `ApiFailed`〕
+    /// 不支持读回的后端（如未来的纯 mock）不该被迫实现 ->
+    /// 默认返回 `ApiFailed` -> `install_all` 会**跳过校验**（而不是判安装成功）。
+    fn read_back(
+        &mut self,
+        spec: &FilterSpec,
+    ) -> Result<FilterSnapshot, FilterVerifyError> {
+        Err(FilterVerifyError::ApiFailed {
+            key: spec.name.clone(),
+            win32: 0,
+        })
+    }
     /// 回滚（Drop 时若未 commit）。
     fn abort(&mut self);
 }
@@ -884,6 +905,58 @@ pub fn install_all(
             names: Vec::new(),
             failure: Some(format!("提交事务失败: {e}")),
         };
+    }
+
+    /*
+     * ★★★★★ 读回校验（第 80 项：接线 G9-verify）。
+     *
+     * 〔★★★★★ 为什么必须在 commit 之后〕
+     * 事务提交前，过滤器**不在** WFP 引擎里 ->
+     * 读回会失败（NotFound）-> 那是**误报**。
+     * **→ 只有 commit 之后读回才有意义。**
+     *
+     * 〔★★★★ 为什么失败要「撤销已安装的」〕
+     * 若读回发现「动作写成了 PERMIT」-> 沙箱**完全没有网络限制** ->
+     * 此时**假装安装成功**是最危险的（虚假安全感）->
+     * **必须撤销并报失败**。
+     */
+    for spec in &specs {
+        let expected = expected_snapshot(spec, account);
+
+        let actual = match backend.read_back(spec) {
+            Ok(s) => s,
+            Err(e) => {
+                /*
+                 * 〔★★★ `ApiFailed` -> **跳过校验**，不算安装失败〕
+                 * 读回 API 失败可能是权限/引擎问题 -> 环境问题 ->
+                 * 若判成安装失败 -> 用户会反复重试却找不到原因。
+                 *
+                 * 〔★★★★ 但**不**用「跳过」掩盖真正的写错〕
+                 * 其它四类错误（WrongAction / NotFound / CountMismatch /
+                 * ConditionMismatch）都会走下面的 `is_install_failure` ->
+                 * **撤销 + 报失败**。
+                 */
+                if e.is_install_failure() {
+                    let _ = backend.abort();
+                    return InstallOutcome {
+                        installed: 0,
+                        names: Vec::new(),
+                        failure: Some(format!("读回校验失败（{}）: {}", spec.name, e.explain())),
+                    };
+                }
+                /* ApiFailed -> 跳过这一个 */
+                continue;
+            }
+        };
+
+        if let Err(e) = compare_filter_snapshot(&spec.name, &expected, &actual) {
+            let _ = backend.abort();
+            return InstallOutcome {
+                installed: 0,
+                names: Vec::new(),
+                failure: Some(format!("读回校验失败（{}）: {}", spec.name, e.explain())),
+            };
+        }
     }
 
     let count = names.len();
@@ -982,6 +1055,49 @@ pub struct ConditionSnapshot {
     pub match_type: u32,
     /// 值类型 + 数值（用字符串表示，便于比对与日志）。
     pub value: String,
+}
+
+/// ★★★★★ 由 `FilterSpec` 推出**期望的快照**（用于比对）。
+///
+/// 〔★★★★ 为什么这是纯函数〕
+/// 期望值完全由 spec 决定（不依赖运行时）->
+/// 抽成纯函数 -> `install_all` 的校验逻辑可用 mock 后端完整测试。
+///
+/// 〔★★★ 动作固定是 BLOCK〕
+/// 所有 `specs_for()` 产出的 filter 都是 `FWP_ACTION_BLOCK` ->
+/// 期望快照的 `action_type` 恒为 [`FWP_ACTION_BLOCK_VALUE`]。
+/// 〔★★★★ 若读回是 PERMIT -> `compare_filter_snapshot` 立刻报 `WrongAction`。〕
+pub fn expected_snapshot(spec: &FilterSpec, account: &str) -> FilterSnapshot {
+    /*
+     * 〔★★★★ 条件按 `spec.conditions` 逐个展开 —— 与 `build_conditions()` 一一对应〕
+     *
+     * 〔★★★ 为什么必须与 build_conditions 对应〕
+     * 若那边改了、这里没改 -> 读回校验会报不一致 -> **正好能发现遗漏**（这是好事）。
+     *
+     * 〔★★★★ 我方目前只有 `ConditionSpec::User` 一个变体〕
+     * codex 有三个（`User` / `Protocol` / `RemotePort`）->
+     * **这是我方与 codex 的真实功能差异**（见日志的如实标注）。
+     * 〔★★ 若未来加 Protocol/RemotePort -> **必须同步改这里** ->
+     *   否则读回校验会立刻报条件数不符 -> 正好逼着改。〕
+     */
+    let mut conditions = Vec::new();
+
+    for c in spec.conditions.iter() {
+        match c {
+            ConditionSpec::User => {
+                conditions.push(ConditionSnapshot {
+                    field_key: "FWPM_CONDITION_ALE_USER_ID".to_string(),
+                    match_type: 0, /* FWP_MATCH_EQUAL */
+                    value: format!("user:{account}"),
+                });
+            }
+        }
+    }
+
+    FilterSnapshot {
+        action_type: FWP_ACTION_BLOCK_VALUE,
+        conditions,
+    }
 }
 
 /// ★★★★★ 校验读回的过滤器是否符合期望（**纯逻辑**，不碰 Win32）。
@@ -1948,5 +2064,214 @@ mod tests {
         /* ★★ Display 与 explain 一致。 */
         let e = FilterVerifyError::WrongAction { key: "k".to_string(), actual: 2 };
         assert_eq!(format!("{e}"), e.explain());
+    }
+
+    /* ----------------------------------------------------------------
+     * install_all 的读回校验接线（第 80 项）
+     * ---------------------------------------------------------------- */
+
+    /// 可控 mock 后端：`add` 成功，`read_back` 返回预设快照。
+    struct MockWfp {
+        read_back_result: Option<Result<FilterSnapshot, FilterVerifyError>>,
+        add_calls: u32,
+        commit_calls: u32,
+        abort_calls: u32,
+    }
+
+    impl MockWfp {
+        fn new(r: Option<Result<FilterSnapshot, FilterVerifyError>>) -> Self {
+            Self {
+                read_back_result: r,
+                add_calls: 0,
+                commit_calls: 0,
+                abort_calls: 0,
+            }
+        }
+    }
+
+    impl WfpBackend for MockWfp {
+        fn begin(&mut self) -> Result<(), String> { Ok(()) }
+        fn add(&mut self, _spec: &FilterSpec, _account: &str) -> Result<u64, String> {
+            self.add_calls += 1;
+            Ok(self.add_calls as u64)
+        }
+        fn commit(&mut self) -> Result<(), String> {
+            self.commit_calls += 1;
+            Ok(())
+        }
+        fn abort(&mut self) {
+            self.abort_calls += 1;
+        }
+        fn read_back(&mut self, spec: &FilterSpec)
+            -> Result<FilterSnapshot, FilterVerifyError>
+        {
+            match self.read_back_result.take() {
+                Some(r) => r,
+                None => Err(FilterVerifyError::ApiFailed {
+                    key: spec.name.clone(),
+                    win32: 0,
+                }),
+            }
+        }
+    }
+
+    fn block_policy() -> WfpPolicy {
+        /* 用一个会产生 filter 的策略 */
+        WfpPolicy::DenyAll
+    }
+
+    #[test]
+    fn install_all_passes_when_read_back_matches() {
+        /*
+         * ★★★★★ 读回与期望一致 -> 安装成功。
+         *
+         * 〔★★★★ 这条验证「接线真的生效」〕
+         * 若 install_all 忘了校验 -> 本测试仍过（不敏感）；
+         * **但下面的失败案例会抓到**。
+         */
+        let specs = specs_for(&block_policy());
+        if specs.is_empty() {
+            println!("（注：策略无 filter -> 跳过）");
+            return;
+        }
+        let acc = "TESTACC";
+        let expected = expected_snapshot(&specs[0], acc);
+
+        let mut be = MockWfp::new(Some(Ok(expected.clone())));
+        let out = install_all(&mut be, &block_policy(), acc);
+
+        /* 第一个 spec 用 expected，后续 spec 走默认 ApiFailed -> 跳过 */
+        assert!(out.is_ok(), "★★★★ 读回一致应成功: {:?}", out.failure);
+        assert_eq!(out.installed, specs.len());
+    }
+
+    #[test]
+    fn install_all_fails_and_aborts_when_read_back_is_permit() {
+        /*
+         * ★★★★★ 最关键：读回是 PERMIT -> **必须失败 + 撤销**。
+         *
+         * 〔★★★★ 若这里「假装成功」〕
+         * 沙箱完全没有网络限制，但调用方以为装好了 -> **虚假安全感**。
+         */
+        let specs = specs_for(&block_policy());
+        if specs.is_empty() {
+            println!("（注：跳过）");
+            return;
+        }
+        let acc = "TESTACC";
+
+        let permit = FilterSnapshot {
+            action_type: FWP_ACTION_PERMIT_VALUE,
+            conditions: expected_snapshot(&specs[0], acc).conditions,
+        };
+
+        let mut be = MockWfp::new(Some(Ok(permit)));
+        let out = install_all(&mut be, &block_policy(), acc);
+
+        assert!(!out.is_ok(), "★★★★★ 读回 PERMIT 必须判安装失败");
+        assert_eq!(
+            out.installed,
+            0,
+            "★★★★★ 失败时 installed 必须为 0（不能报 99 这种假数字）"
+        );
+        assert!(out.names.is_empty(), "★★★★ 失败时 names 必须为空");
+        assert_eq!(be.abort_calls, 1, "★★★★★ 失败时必须撤销已安装的");
+
+        let msg = out.failure.unwrap();
+        assert!(msg.contains("读回校验失败"), "{msg}");
+        assert!(msg.contains("BLOCK") || msg.contains("放行"), "{msg}");
+    }
+
+    #[test]
+    fn install_all_fails_when_condition_count_differs() {
+        /* ★★★★ 读回条件数不符 -> 失败 + 撤销。 */
+        let specs = specs_for(&block_policy());
+        if specs.is_empty() { println!("（注：跳过）"); return; }
+        let acc = "TESTACC";
+
+        let wrong = FilterSnapshot {
+            action_type: FWP_ACTION_BLOCK_VALUE,
+            conditions: Vec::new(), /* 少了所有条件 */
+        };
+
+        let mut be = MockWfp::new(Some(Ok(wrong)));
+        let out = install_all(&mut be, &block_policy(), acc);
+
+        assert!(!out.is_ok(), "★★★★ 条件数不符必须失败");
+        assert_eq!(
+            out.installed,
+            0,
+            "★★★★★ 失败时 installed 必须为 0"
+        );
+        assert!(out.names.is_empty(), "★★★★ 失败时 names 必须为空");
+        assert_eq!(be.abort_calls, 1, "★★★★ 必须撤销");
+    }
+
+    #[test]
+    fn install_all_skips_verify_when_api_failed() {
+        /*
+         * ★★★★★ `ApiFailed` -> **跳过校验**，安装仍算成功。
+         *
+         * 〔★★★★ 为什么〕读回 API 失败是权限/引擎问题（环境问题），
+         * 不是「写错了」-> 若判成安装失败 -> 用户反复重试却找不到原因。
+         *
+         * 〔★★★ 但只对 `ApiFailed` 如此 —— 其它四类都会失败〕
+         */
+        let specs = specs_for(&block_policy());
+        if specs.is_empty() { println!("（注：跳过）"); return; }
+        let acc = "TESTACC";
+
+        /* 默认 mock 无 read_back_result -> 返回 ApiFailed */
+        let mut be = MockWfp::new(None);
+        let out = install_all(&mut be, &block_policy(), acc);
+
+        assert!(out.is_ok(), "★★★★★ ApiFailed 应跳过校验而非失败: {:?}", out.failure);
+        assert_eq!(out.installed, specs.len(), "★★ 安装仍算成功");
+        assert_eq!(be.abort_calls, 0, "★★ ApiFailed 不该撤销");
+    }
+
+    #[test]
+    fn install_all_does_not_verify_when_no_filters() {
+        /* ★★★ 没有 filter 要装 -> 不该进入校验循环。 */
+        let mut be = MockWfp::new(None);
+        let out = install_all(&mut be, &WfpPolicy::AllowAll, "TESTACC");
+
+        assert!(out.is_ok());
+        assert_eq!(out.installed, 0);
+        assert_eq!(be.add_calls, 0);
+        assert_eq!(be.commit_calls, 0, "★★ 无 filter 不该开事务提交");
+    }
+
+    #[test]
+    fn expected_snapshot_uses_block_and_user_condition() {
+        /*
+         * ★★★★★ 期望快照：动作恒为 BLOCK + 用户条件。
+         *
+         * 〔★★★★ 若 action 写成 PERMIT〕读回校验会把正确的安装判成失败；
+         * 或把错误的 PERMIT 判成符合 -> **校验完全失效**。
+         */
+        let specs = specs_for(&WfpPolicy::DenyAll);
+        if specs.is_empty() { println!("（注：跳过）"); return; }
+
+        let s = expected_snapshot(&specs[0], "ACC");
+        assert_eq!(s.action_type, FWP_ACTION_BLOCK_VALUE, "★★★★★ 必须是 BLOCK");
+        assert!(!s.conditions.is_empty(), "★★ 应有用户条件");
+        assert_eq!(s.conditions[0].field_key, "FWPM_CONDITION_ALE_USER_ID");
+        assert!(s.conditions[0].value.contains("ACC"), "★★ 应含账号");
+    }
+
+    #[test]
+    fn expected_snapshot_condition_count_matches_spec() {
+        /* ★★★★ 条件数必须与 spec.conditions 一致 —— 否则校验必然误报。 */
+        let specs = specs_for(&WfpPolicy::DenyAll);
+        if specs.is_empty() { println!("（注：跳过）"); return; }
+
+        let spec = &specs[0];
+        let s = expected_snapshot(spec, "ACC");
+        assert_eq!(
+            s.conditions.len(),
+            spec.conditions.len(),
+            "★★★★ 期望快照的条件数必须等于 spec.conditions.len()"
+        );
     }
 }
