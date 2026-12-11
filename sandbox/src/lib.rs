@@ -27,6 +27,11 @@ pub mod acl_win;
 // 781 行**零单测**，1170 个库测试完全覆盖不到它。移入 lib 后其测试可被
 // `cargo test --lib` 执行。
 pub mod acl_repair;
+// ★★★★★ 第 87 项：同样从 bin 移入 lib —— 原先 `mod recon;`（194 行**零单测**）。
+// 〔★★ 注意：main.rs 里有一条**过时的注释**说「A10：模块在 lib.rs 里，
+//    bin 通过 use 引用，避免编译两份」—— 但当时 recon **并不**在 lib.rs 里。
+//    本项才真正把它放进 lib，那条注释才成立。〕
+pub mod recon;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;

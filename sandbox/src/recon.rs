@@ -160,7 +160,7 @@ pub fn list_local_groups() -> Result<Vec<String>, String> {
 ///   · 失败 → 我们不知道有没有规则（不能用"空"表示）
 ///   · 成功且空 → 确实没有规则
 /// 混在一起会让 doctor 把"查不到"报成"没装"。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WfpRecon {
     /// 采集成功，这是规则标识列表。
     Ok(Vec<String>),
@@ -168,6 +168,38 @@ pub enum WfpRecon {
     ///
     /// `doctor` 遇到这个必须报 `warn`（"查不到"），而不是当成"没有"。
     Unavailable(String),
+}
+
+impl WfpRecon {
+    /// ★★★★★ 是否是「真的没有规则」（而不是「查不到」）。
+    ///
+    /// 〔★★★★★ 为什么必须区分（doctor 的核心判据）〕
+    /// · **查不到** -> doctor 必须报 `warn`（信息缺失）
+    /// · **确实没有** -> doctor 报 `ok`（环境干净）
+    /// 若把两者混在一起 -> **doctor 把「查不到」报成「没装」** ->
+    /// 用户以为没问题，实际**根本没验证过**。
+    ///
+    /// 〔★★★ 本函数是**纯逻辑**（不碰 Win32）-> 完全可测。
+    ///   本项目第 8 次用「把不可观测的逻辑抽成可测纯函数」。〕
+    pub fn is_confirmed_empty(&self) -> bool {
+        matches!(self, Self::Ok(v) if v.is_empty())
+    }
+
+    /// ★★★★ 是否「查不到」（doctor 必须 warn）。
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable(_))
+    }
+
+    /// ★★★ 规则数量（`Unavailable` -> `None`，**不是 0**）。
+    ///
+    /// 〔★★★★ 为什么不是 0〕
+    /// 返回 0 会让调用方以为「有 0 条规则」-> 与「查不到」混淆。
+    pub fn rule_count(&self) -> Option<usize> {
+        match self {
+            Self::Ok(v) => Some(v.len()),
+            Self::Unavailable(_) => None,
+        }
+    }
 }
 
 /// 采集 WFP 规则。
@@ -190,4 +222,148 @@ pub fn list_wfp_rules() -> WfpRecon {
          无法区分参数错误与枚举受限，未定性"
             .to_string(),
     )
+}
+
+/* ----------------------------------------------------------------
+ * 测试（第 87 项：本文件此前**零单测**，194 行无覆盖）
+ * ---------------------------------------------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* ──────────────────────────────────────────────────────────
+     * WfpRecon 三态区分（纯逻辑）
+     * ────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn confirmed_empty_only_for_ok_with_no_rules() {
+        /*
+         * ★★★★★ 只有「采集成功且列表为空」才算「确实没有」。
+         *
+         * 〔★★★★ 若 `Unavailable` 也被判成「确实没有」〕
+         * doctor 会把「查不到」报成「没装」->
+         * 用户以为网络隔离已配置，实际**根本没验证过**。
+         */
+        assert!(
+            WfpRecon::Ok(vec![]).is_confirmed_empty(),
+            "★★★★ 成功且空 -> 确实没有"
+        );
+
+        assert!(
+            !WfpRecon::Ok(vec!["f1".to_string()]).is_confirmed_empty(),
+            "★★★ 成功且有规则 -> 不是空"
+        );
+
+        assert!(
+            !WfpRecon::Unavailable("x".to_string()).is_confirmed_empty(),
+            "★★★★★ 查不到 -> **绝不能**算「确实没有」"
+        );
+    }
+
+    #[test]
+    fn unavailable_is_flagged_for_doctor_warn() {
+        /*
+         * ★★★★ `Unavailable` 必须能被识别出来（doctor 要报 warn）。
+         *
+         * 〔★★★★ 若识别不出来〕doctor 无法区分「查不到」与「没有」->
+         * 两个状态在输出上等价 -> **信息丢失**。
+         */
+        assert!(WfpRecon::Unavailable("x".to_string()).is_unavailable());
+        assert!(!WfpRecon::Ok(vec![]).is_unavailable());
+        assert!(!WfpRecon::Ok(vec!["f".to_string()]).is_unavailable());
+    }
+
+    #[test]
+    fn rule_count_is_none_when_unavailable() {
+        /*
+         * ★★★★ `Unavailable` 的 `rule_count` 必须是 `None`，**不是 0**。
+         *
+         * 〔★★★★ 为什么〕返回 0 会让调用方以为「有 0 条规则」->
+         * 与「查不到」混淆 -> 同上面的问题。
+         */
+        assert_eq!(WfpRecon::Ok(vec![]).rule_count(), Some(0));
+        assert_eq!(WfpRecon::Ok(vec!["a".to_string(), "b".to_string()]).rule_count(), Some(2));
+        assert_eq!(
+            WfpRecon::Unavailable("x".to_string()).rule_count(),
+            None,
+            "★★★★★ 查不到 -> None（不是 0）"
+        );
+    }
+
+    #[test]
+    fn three_states_are_mutually_exclusive() {
+        /*
+         * ★★★★★ 三个状态两两互斥 —— 这是 doctor 输出正确性的基础。
+         *
+         * 〔★★★★ 状态〕
+         * ①确实没有（Ok 且空）②有规则（Ok 且非空）③查不到（Unavailable）
+         */
+        let empty = WfpRecon::Ok(vec![]);
+        let has = WfpRecon::Ok(vec!["f".to_string()]);
+        let unk = WfpRecon::Unavailable("e".to_string());
+
+        /* ①确实没有 */
+        assert!(empty.is_confirmed_empty() && !empty.is_unavailable());
+        assert_eq!(empty.rule_count(), Some(0));
+
+        /* ②有规则 */
+        assert!(!has.is_confirmed_empty() && !has.is_unavailable());
+        assert_eq!(has.rule_count(), Some(1));
+
+        /* ③查不到 */
+        assert!(!unk.is_confirmed_empty() && unk.is_unavailable());
+        assert_eq!(unk.rule_count(), None);
+    }
+
+    #[test]
+    fn list_wfp_rules_is_honest_about_unknown() {
+        /*
+         * ★★★★★ 真实调用：当前实现**如实返回** `Unavailable`（不假装成功）。
+         *
+         * 〔★★★★ 为什么这条测试重要〕
+         * 源码注释说「FwpmFilterEnum0 返回 0x8032xxxx（WFP 错误域，非 ACCESS_DENIED）——
+         * 无法区分参数错误与枚举受限，未定性」。
+         * → 若有人改成 `Ok(vec![])`（假装采集成功）-> doctor 会报「没规则」->
+         *   **把「查不到」变成「没装」** -> 误导。
+         * **→ 这条断言把「如实报告」固化下来。**
+         */
+        let r = list_wfp_rules();
+        assert!(
+            r.is_unavailable(),
+            "★★★★★ 未定性时必须如实报 Unavailable，不能假装成功: {r:?}"
+        );
+        assert!(
+            !r.is_confirmed_empty(),
+            "★★★★★ 查不到绝不能报成「确实没有规则」"
+        );
+
+        /* 原因里必须带上实测证据（错误码域） */
+        match r {
+            WfpRecon::Unavailable(msg) => {
+                assert!(!msg.is_empty(), "★★★ 应附原因");
+                assert!(
+                    msg.contains("0x8032") || msg.contains("未定性"),
+                    "★★★★ 原因应含实测证据: {msg}"
+                );
+            }
+            _ => panic!("应为 Unavailable"),
+        }
+    }
+
+    #[test]
+    fn wfp_recon_partial_eq_works() {
+        /* ★★ 相等性（供测试与日志比对）。 */
+        assert_eq!(WfpRecon::Ok(vec![]), WfpRecon::Ok(vec![]));
+        assert_ne!(
+            WfpRecon::Ok(vec![]),
+            WfpRecon::Unavailable("x".to_string()),
+            "★★★ 空列表 ≠ 查不到"
+        );
+        assert_ne!(
+            WfpRecon::Unavailable("a".to_string()),
+            WfpRecon::Unavailable("b".to_string()),
+            "★★ 不同原因不相等"
+        );
+    }
 }

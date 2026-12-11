@@ -72,8 +72,15 @@ use windows::Win32::System::JobObjects::{
  * 移入库后：①测试可执行 ②不会编译两份 ③库的测试能保护 CLI。
  */
 use jlc_sandbox::acl_repair;
-/* A10：模块在 lib.rs 里，bin 通过 use 引用，避免编译两份 */
-mod recon;
+/*
+ * ★★★★★ 第 87 项：`recon` 已移入库（`pub mod recon`）-> 这里改为**引用库**。
+ *
+ * 〔★★★★ 顺带修正一条**过时的注释**〕
+ * 原注释写「A10：模块在 lib.rs 里，bin 通过 use 引用，避免编译两份」——
+ * 但当时 `recon` **并不在** `lib.rs` 里（是 `mod recon;` 编译进 bin）。
+ * **注释声称的事实在当时是假的** -> 本项才真正把它放进 lib，注释才成立。
+ */
+use jlc_sandbox::recon;
 
 const EXIT_SANDBOX_FAILED: u8 = 125;
 const EXIT_SANDBOX_DENIED: u8 = 126;
