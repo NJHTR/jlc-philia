@@ -78,6 +78,21 @@ export const EXIT_SANDBOX_DENIED = 126;
 export const SANDBOX_STDERR_PREFIX = 'jlc-sandbox:';
 
 /**
+ * ★★★★★ 沙箱**拒绝**的前缀（第 92 项新增）。
+ *
+ * 〔★★★★ 为什么与下面前缀区分〕
+ * · **失败**（`jlc-sandbox:`）-> 沙箱自身出问题 -> 重试/降级/报环境问题
+ * · **拒绝**（`jlc-sandbox-denied:`）-> 策略决定 -> 改策略/升权
+ * 两者处置**完全不同** -> 必须可区分。
+ *
+ * 〔★★★ 与 Rust 侧一致〕`sandbox/src/exit_code.rs` 的
+ * `SANDBOX_DENIED_PREFIX = "jlc-sandbox-denied: "` ->
+ * Rust 的拒绝路径（`main.rs` 的 `REPAIR_REFUSED` / `--check-full-access` 参数错误）
+ * 现在打印这个前缀 -> TS 能识别出 `denied`。
+ */
+export const SANDBOX_DENIED_PREFIX = 'jlc-sandbox-denied:';
+
+/**
  * 沙箱**诊断/警告**的前缀（**不影响分类**）。
  *
  * 〔为什么单独一个前缀〕
@@ -115,7 +130,9 @@ export interface Classification {
     | 'exit-code-other'
     | 'no-exit-code'
     /** ★★★★★ 退出码是 125/126 但 **无 stderr 前缀** -> 数字不可信（第 91 项）。 */
-    | 'exit-code-ambiguous';
+    | 'exit-code-ambiguous'
+    /** ★★★★★ 有**拒绝**前缀 -> denied（第 92 项）。 */
+    | 'stderr-denied-prefix';
 }
 
 /** 判定的输入（只取需要的字段，便于测试）。 */
@@ -134,6 +151,7 @@ export interface ClassifyInput {
  * 三路判定。
  *
  * 〔顺序（第 91 项调整）〕
+ *   ⓪-1 stderr 以**拒绝**前缀开头 → denied（第 92 项新增）
  *   ⓪ stderr 以沙箱前缀开头 → sandbox-failed  **（必须在 125/126 之前）**
  *   ① 退出码 125 但**无前缀** → command-failed（数字不可信，basis=exit-code-ambiguous）
  *   ② 退出码 126 但**无前缀** → command-failed（同理）
@@ -176,6 +194,16 @@ export function classify(input: ClassifyInput): Classification {
   // Rust 侧由**产生退出码的地方**显式传 `from_sandbox`；
   // TS 侧拿不到那个参数 -> 用**可观测的等价信号**（stderr 前缀）推断。
   // **两条路径得到同一个结论。**
+  // ⓪-1 ★★★★★ **拒绝**前缀（第 92 项）：必须**先于**失败前缀检查
+  //
+  // 〔★★★★ 为什么先于失败〕两个前缀不互为前缀（`jlc-sandbox: ` vs
+  // `jlc-sandbox-denied: `）-> 技术上顺序无关；但**显式先查拒绝**更清晰，
+  // 且防止将来有人把失败前缀改成更宽的形式时把拒绝吞掉。
+  if (hasDeniedPrefix(stderr)) {
+    return { class: 'denied', exitCode, basis: 'stderr-denied-prefix' };
+  }
+
+  // ⓪ **失败**前缀 -> sandbox-failed
   if (hasSandboxPrefix(stderr)) {
     return { class: 'sandbox-failed', exitCode, basis: 'stderr-prefix' };
   }
@@ -261,6 +289,24 @@ export function hasSandboxPrefix(stderr: string): boolean {
      */
     if (line.startsWith(SANDBOX_STDERR_NOTE_PREFIX)) continue;
     if (line.startsWith(SANDBOX_STDERR_PREFIX)) return true;
+  }
+  return false;
+}
+
+/**
+ * ★★★★★ stderr 是否带**拒绝**前缀（第 92 项）。
+ *
+ * 〔★★★★ 与 [`hasSandboxPrefix`] 的区别〕
+ * · 失败前缀 `jlc-sandbox:` -> 沙箱坏了
+ * · 拒绝前缀 `jlc-sandbox-denied:` -> 策略拒绝
+ * 两者不互为前缀（后者以 `jlc-sandbox-` 开头，不含冒号）->
+ * **各自独立匹配，不会互吞**。
+ *
+ * 〔★★★ 同样只在行首匹配〕理由同 [`hasSandboxPrefix`]。
+ */
+export function hasDeniedPrefix(stderr: string): boolean {
+  for (const line of stderr.split('\n')) {
+    if (line.trimStart().startsWith(SANDBOX_DENIED_PREFIX)) return true;
   }
   return false;
 }

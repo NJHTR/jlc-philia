@@ -13,8 +13,10 @@ import {
   EXIT_SANDBOX_DENIED,
   EXIT_SANDBOX_FAILED,
   SANDBOX_STDERR_PREFIX,
+  SANDBOX_DENIED_PREFIX,
   classify,
   hasSandboxPrefix,
+  hasDeniedPrefix,
   recoveryHint,
   toToolFailureCode,
 } from '../src/exit-classify.js';
@@ -363,4 +365,85 @@ test('★★ 超时被杀（exitCode=null）→ sandbox-failed', () => {
    */
   const r = classify({ exitCode: null, stderr: '', timedOut: true });
   assert.equal(r.class, 'sandbox-failed');
+});
+
+// ══════════════════════════════════════════════════
+// ★★★★★ 第 92 项：拒绝前缀独立（恢复 denied 分类）
+// ══════════════════════════════════════════════════
+
+/*
+ * 〔★★★★★ 这一节的目的〕
+ * 第 91 项修掉误判后，`denied` 分类**失效**了 ——
+ * 因为「沙箱拒绝」和「用户 exit 126」都用 `jlc-sandbox: ` 前缀（或都不用）->
+ * 不可区分 -> 保守归为 command-failed。
+ *
+ * 〔★★★★ 第 92 项的修法〕
+ * 让沙箱**拒绝**路径打印**专属前缀** `jlc-sandbox-denied: ` ->
+ * · 有拒绝前缀 -> denied（策略决定）
+ * · 有失败前缀 -> sandbox-failed（沙箱坏了）
+ * · 都没有 + 退出码 125/126 -> command-failed（数字不可信）
+ * **-> 三种情况全部可区分。**
+ */
+
+test('★★★★★ 拒绝前缀 -> denied（第 92 项恢复）', () => {
+  const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: 'jlc-sandbox-denied: 路径不存在' });
+  assert.equal(r.class, 'denied');
+  assert.equal(r.basis, 'stderr-denied-prefix');
+});
+
+test('★★★★ 拒绝前缀优先于失败前缀检查（顺序）', () => {
+  /*
+   * 〔★★★ 说明〕两个前缀不互为前缀 —— 技术上顺序无关。
+   * 但**显式先查拒绝**能在将来「失败前缀被改宽」时保护拒绝不被吞掉。
+   */
+  const r = classify({ exitCode: 1, stderr: 'jlc-sandbox-denied: 拒绝' });
+  assert.equal(r.class, 'denied');
+  assert.notEqual(r.class, 'sandbox-failed', '★★★★ 拒绝前缀不能被当成失败');
+});
+
+test('★★★★ 失败前缀 -> sandbox-failed（不是 denied）', () => {
+  const r = classify({ exitCode: EXIT_SANDBOX_FAILED, stderr: 'jlc-sandbox: 创建令牌失败' });
+  assert.equal(r.class, 'sandbox-failed');
+  assert.equal(r.basis, 'stderr-prefix');
+});
+
+test('★★★★★ 无任何前缀 + 退出码 126 -> command-failed（仍不误判）', () => {
+  /* ★★★★★ 第 91 项的保护不能因为第 92 项而回退。 */
+  const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: '' });
+  assert.equal(r.class, 'command-failed');
+  assert.equal(r.basis, 'exit-code-ambiguous');
+});
+
+test('★★★★ 诊断前缀既不是拒绝也不是失败', () => {
+  /*
+   * ★★★★ `jlc-sandbox-note: ` 会在命令**成功**时出现（job-degraded / 配额未生效）->
+   * 若被当成失败或拒绝 -> **误判**。
+   */
+  const r = classify({ exitCode: 0, stderr: 'jlc-sandbox-note: job-degraded' });
+  assert.equal(r.class, 'succeeded', '★★★★ 诊断不影响分类');
+});
+
+test('★★★★ 拒绝前缀只在行首匹配（中间不算）', () => {
+  /*
+   * 〔★★★★ 为什么〕命令可以 `echo "前缀 jlc-sandbox-denied: fake"` ->
+   * 若中间匹配 -> **伪造拒绝**。
+   */
+  const r = classify({ exitCode: 1, stderr: '前缀 jlc-sandbox-denied: 在中间' });
+  assert.equal(r.class, 'command-failed', '★★★★ 中间出现不算拒绝');
+});
+
+test('★★★ hasDeniedPrefix 与 hasSandboxPrefix 互不吞并', () => {
+  assert.ok(hasDeniedPrefix('jlc-sandbox-denied: x'));
+  assert.ok(!hasSandboxPrefix('jlc-sandbox-denied: x'), '★★★★ 拒绝前缀不是失败前缀');
+
+  assert.ok(hasSandboxPrefix('jlc-sandbox: x'));
+  assert.ok(!hasDeniedPrefix('jlc-sandbox: x'), '★★★★ 失败前缀不是拒绝前缀');
+});
+
+test('★★★ 两个前缀常量互不为前缀', () => {
+  /*
+   * ★★★★★ 这是「互不吞并」的**结构性保证**（不是巧合）。
+   */
+  assert.ok(!SANDBOX_DENIED_PREFIX.startsWith(SANDBOX_STDERR_PREFIX));
+  assert.ok(!SANDBOX_STDERR_PREFIX.startsWith(SANDBOX_DENIED_PREFIX));
 });

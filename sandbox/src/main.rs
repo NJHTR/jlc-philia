@@ -168,7 +168,7 @@ fn main() -> ExitCode {
 /// 只有这样才能证明它真的在读 ACE，而不是只看 API 返回值。
 fn run_check_full_access(target: &Path) -> Res<u8> {
     if !target.is_dir() {
-        eprintln!("jlc-sandbox: --check-full-access 需要一个目录");
+        eprintln!("jlc-sandbox-denied: --check-full-access 需要一个目录");
         return Ok(EXIT_SANDBOX_DENIED);
     }
     let ok = acl_repair::check_full_access(target);
@@ -217,7 +217,7 @@ fn json_line(kind: &str, payload: &serde_json::Value) -> String {
 
 fn run_repair_grant(target: &Path) -> Res<u8> {
     if !target.exists() {
-        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 路径不存在: {}", target.display());
+        eprintln!("jlc-sandbox-denied: REPAIR_REFUSED —— 路径不存在: {}", target.display());
         return Ok(EXIT_SANDBOX_DENIED);
     }
     if !target.is_dir() {
@@ -226,7 +226,7 @@ fn run_repair_grant(target: &Path) -> Res<u8> {
          * 设计 §9.4 的修复对象是**目录**（补 ACE 会带继承标志）。
          * 对文件做继承 ACE 没有意义。
          */
-        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 不是目录: {}", target.display());
+        eprintln!("jlc-sandbox-denied: REPAIR_REFUSED —— 不是目录: {}", target.display());
         return Ok(EXIT_SANDBOX_DENIED);
     }
 
@@ -254,7 +254,7 @@ fn run_repair_grant(target: &Path) -> Res<u8> {
 /// **退出码必须与 verified 一致**（§9.4：信任 verification）。
 fn run_repair_remove_package(target: &Path) -> Res<u8> {
     if !target.is_dir() {
-        eprintln!("jlc-sandbox: REPAIR_REFUSED —— 不是目录: {}", target.display());
+        eprintln!("jlc-sandbox-denied: REPAIR_REFUSED —— 不是目录: {}", target.display());
         return Ok(EXIT_SANDBOX_DENIED);
     }
 

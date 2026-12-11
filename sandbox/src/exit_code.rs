@@ -19,6 +19,27 @@ pub const EXIT_SANDBOX_FAILED: u8 = 125;
 /// 被沙箱拒绝的退出码（设计 §9.1）。
 pub const EXIT_SANDBOX_DENIED: u8 = 126;
 
+/// ★★★★★ 沙箱**失败**的 stderr 前缀（诊断信息）。
+///
+/// 〔★★★★ 为什么需要两个前缀（第 92 项）〕
+/// 原来「失败」与「拒绝」**共用** `jlc-sandbox: ` ->
+/// 上层无法区分「沙箱坏了」与「策略拒绝」->
+/// 只能保守地把两者都当成「沙箱失败」。
+/// **-> 分离前缀，让「拒绝」可被识别。**
+pub const SANDBOX_FAILED_PREFIX: &str = "jlc-sandbox: ";
+
+/// ★★★★★ 沙箱**拒绝**的 stderr 前缀（第 92 项新增）。
+///
+/// 〔★★★★ 与 [`SANDBOX_FAILED_PREFIX`] 分开的理由〕
+/// · **失败** -> 沙箱自身出问题 -> 上层应「重试/降级/报环境问题」
+/// · **拒绝** -> 策略决定 -> 上层应「改策略/升权」
+/// 两者处置**完全不同** -> 必须可区分。
+///
+/// 〔★★★ 为什么不复用退出码 126〕
+/// 用户命令也能 `exit 126` -> 退出码**不唯一** ->
+/// **必须配 stderr 前缀才能证明「是沙箱拒绝」**（第 91 项的结论）。
+pub const SANDBOX_DENIED_PREFIX: &str = "jlc-sandbox-denied: ";
+
 /// ★★★★★ 一次执行的退出码**语义分类**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitClass {
@@ -329,4 +350,153 @@ mod tests {
             );
         }
     }
+
+    /* ──────────────────────────────────────────────────────────
+     * 两个 stderr 前缀（第 92 项）
+     * ────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn two_prefixes_are_distinct() {
+        /*
+         * ★★★★★ 「失败」与「拒绝」必须用**不同**前缀。
+         *
+         * 〔★★★★ 为什么〕两者处置完全不同：
+         * · 失败 -> 上层重试/降级/报环境问题
+         * · 拒绝 -> 上层改策略/升权
+         * 共用前缀 -> 上层只能保守都当「失败」-> **denied 分类失效**（第 91 项的代价）。
+         */
+        assert_ne!(SANDBOX_FAILED_PREFIX, SANDBOX_DENIED_PREFIX);
+        assert_eq!(SANDBOX_FAILED_PREFIX, "jlc-sandbox: ");
+        assert_eq!(SANDBOX_DENIED_PREFIX, "jlc-sandbox-denied: ");
+    }
+
+    #[test]
+    fn failed_prefix_is_not_a_prefix_of_denied() {
+        /*
+         * ★★★★★ 关键：`"jlc-sandbox: "` **不能**是 `"jlc-sandbox-denied: "` 的前缀 ->
+         * 否则「拒绝」会被「失败」检查误命中。
+         *
+         * 〔★★★★ 实测〕`"jlc-sandbox-denied: "` 以 `"jlc-sandbox-"` 开头，
+         * 而 `"jlc-sandbox: "` 含冒号 -> **不互为前缀** -> 安全。
+         */
+        assert!(
+            !SANDBOX_DENIED_PREFIX.starts_with(SANDBOX_FAILED_PREFIX),
+            "★★★★ 拒绝前缀不能以失败前缀开头"
+        );
+        assert!(
+            !SANDBOX_FAILED_PREFIX.starts_with(SANDBOX_DENIED_PREFIX),
+            "★★ 反向也不成立"
+        );
+    }
+
+    #[test]
+    fn stderr_says_denied_only_for_denied_prefix() {
+        /* ★★★★ 只有拒绝前缀才算拒绝。 */
+        assert!(stderr_says_denied("jlc-sandbox-denied: 路径不存在"));
+        assert!(!stderr_says_denied("jlc-sandbox: 创建令牌失败"), "★★★ 失败前缀不是拒绝");
+        assert!(!stderr_says_denied(""), "★★ 空不算");
+        assert!(!stderr_says_denied("普通输出"), "★★ 普通输出不算");
+    }
+
+    #[test]
+    fn stderr_says_failed_only_for_failed_prefix() {
+        /* ★★★★ 只有失败前缀才算失败。 */
+        assert!(stderr_says_failed("jlc-sandbox: 创建令牌失败"));
+        assert!(!stderr_says_failed("jlc-sandbox-denied: 路径不存在"), "★★★★ 拒绝不是失败");
+        assert!(!stderr_says_failed(""), "★★ 空不算");
+    }
+
+    #[test]
+    fn prefixes_matched_at_line_start_only() {
+        /*
+         * ★★★★★ 只在**行首**匹配 —— 命令自己输出中间含前缀不算。
+         *
+         * 〔★★★★ 为什么〕命令完全可以 `echo "jlc-sandbox: fake"` ->
+         * 若中间匹配 -> **误判成沙箱失败**。
+         */
+        assert!(stderr_says_failed("jlc-sandbox: 真问题"));
+        assert!(
+            !stderr_says_failed("前缀 jlc-sandbox: 在中间"),
+            "★★★★ 中间出现不算"
+        );
+        assert!(
+            !stderr_says_denied("前缀 jlc-sandbox-denied: 在中间"),
+            "★★★★ 同理"
+        );
+    }
+
+    #[test]
+    fn prefixes_match_on_any_line() {
+        /* ★★★ 多行里任意一行以行首前缀开头 -> 命中。 */
+        assert!(stderr_says_failed("第一行\njlc-sandbox: 第二行"));
+        assert!(stderr_says_denied("第一行\njlc-sandbox-denied: 第二行"));
+    }
+
+    #[test]
+    fn windows_crlf_is_handled() {
+        /*
+         * ★★★★ Windows 的 `eprintln!` 输出 `\r\n` ->
+         * 按 `\n` 切之后行尾带 `\r` ->
+         * **`trim_start()` 不处理行尾**，但前缀在**行首** -> 不受影响。
+         * 〔★★ 这条测试确认：带 `\r\n` 也能识别。〕
+         */
+        assert!(stderr_says_failed("jlc-sandbox: 失败\r\n第二行"));
+        assert!(stderr_says_denied("jlc-sandbox-denied: 拒绝\r\n第二行"));
+    }
+
+    #[test]
+    fn denied_and_failed_are_mutually_exclusive_per_line() {
+        /*
+         * ★★★★★ 同一行不能既是失败又是拒绝（前缀不同）。
+         *
+         * 〔★★★ 注意〕一个 stderr **可以同时含两行**（一行失败、一行拒绝）->
+         * 那是两个信号共存 -> 由调用方按优先级决定（拒绝优先，见 TS 侧）。
+         */
+        let denied_line = "jlc-sandbox-denied: 拒绝";
+        assert!(stderr_says_denied(denied_line));
+        assert!(!stderr_says_failed(denied_line));
+
+        let failed_line = "jlc-sandbox: 失败";
+        assert!(stderr_says_failed(failed_line));
+        assert!(!stderr_says_denied(failed_line));
+    }
+
+    #[test]
+    fn note_prefix_is_neither() {
+        /*
+         * ★★★★ `jlc-sandbox-note: ` 是**诊断**前缀，**既不是失败也不是拒绝**。
+         *
+         * 〔★★★★ 为什么重要〕诊断信息会在命令**成功**时也出现
+         * （如 job-degraded、配额未生效）->
+         * 若被当成失败 -> **每一次成功都被判成沙箱失败**（历史缺陷）。
+         */
+        let note = "jlc-sandbox-note: job-degraded";
+        assert!(!stderr_says_failed(note), "★★★★ 诊断不是失败");
+        assert!(!stderr_says_denied(note), "★★★ 诊断不是拒绝");
+    }}
+/// ★★★★★ 从 stderr 判断「是否沙箱拒绝」（纯逻辑，可测）。
+///
+/// 〔★★★★ 只在**行首**匹配〕命令自己输出 `... jlc-sandbox-denied: ...`
+/// （在一行中间）不算 -> 大幅降低误判。
+///
+/// 〔★★★ Windows 的 `\r\n`〕按 `\n` 切之后行尾带 `\r` ->
+/// 必须 trim 后再比较前綴。
+pub fn stderr_says_denied(stderr: &str) -> bool {
+    stderr.split('\n').any(|line| {
+        line.trim_start().starts_with(SANDBOX_DENIED_PREFIX)
+    })
+}
+
+/// ★★★★★ 从 stderr 判断「是否沙箱失败」（纯逻辑，可测）。
+///
+/// 〔★★★★ 关键：**必须排除拒绝前缀**〕
+/// `SANDBOX_FAILED_PREFIX` = `"jlc-sandbox: "`；
+/// `SANDBOX_DENIED_PREFIX` = `"jlc-sandbox-denied: "` ->
+/// 两者**不互为前缀**（后者以 `jlc-sandbox-` 开头，不是 `jlc-sandbox: `）->
+/// 天然不会混淆。**但仍显式排除以提高可读性与防御性。**
+pub fn stderr_says_failed(stderr: &str) -> bool {
+    stderr.split('\n').any(|line| {
+        let s = line.trim_start();
+        s.starts_with(SANDBOX_FAILED_PREFIX) && !s.starts_with(SANDBOX_DENIED_PREFIX)
+    })
 }
