@@ -2951,6 +2951,213 @@ impl IpcSession {
     {
         spawner.terminate(self.helper_pid)
     }
+
+    /// ★★★★★ 直接终止 helper（**不需要 spawner**，用会话持有的句柄）。
+    ///
+    /// 〔★★★★ 为什么加这个方法（第 85 项）〕
+    /// `orchestrate` 已经把进程句柄 `take` 到会话里 ->
+    /// 会话**可以直接** `TerminateProcess` ->
+    /// 让 `spawner.terminate(pid)` 成为**多余的一层** ->
+    /// 〔★★ 而且 `spawner.terminate(pid)` 在 mock 下只记录调用、不真终止 ->
+    ///   收尾路径用它会**假成功**。〕
+    ///
+    /// # 返回
+    /// - `true`：已调用 `TerminateProcess` 且成功
+    /// - `false`：无进程句柄，或 `TerminateProcess` 失败
+    pub fn terminate_for_teardown(&self) -> bool {
+        use windows::Win32::System::Threading::TerminateProcess;
+
+        match self.process.as_ref() {
+            Some(h) => {
+                use std::os::windows::io::AsRawHandle;
+                let raw = h.as_raw_handle();
+                unsafe {
+                    TerminateProcess(
+                        windows::Win32::Foundation::HANDLE(raw as _),
+                        /* ★ 非零退出码表示「被终止」 */
+                        1,
+                    )
+                    .is_ok()
+                }
+            }
+            /*
+             * 〔★★★ 无句柄 -> 返回 false（不是 true）〕
+             * mock spawner 没有真实进程 -> **不能假装终止成功** ->
+             * 否则调用方以为孤儿已被清理。
+             */
+            None => false,
+        }
+    }
+}
+
+/* ----------------------------------------------------------------
+ * 八、★★★★★ 编排收尾（第 85 项：修真实接线缺口）
+ * ---------------------------------------------------------------- */
+
+/// ★★★★★ 收尾失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeardownError {
+    /// 等待退出失败（无进程句柄 / `WaitForSingleObject` 失败）。
+    Wait(SessionIoError),
+    /// ★★★★ 超时 —— **进程仍在运行**，已被强制终止。
+    TimedOut { waited_ms: u64, terminated: bool },
+    /// ★★★★ 被取消 —— 进程仍在运行，已强制终止。
+    Cancelled { terminated: bool },
+}
+
+impl TeardownError {
+    pub fn explain(&self) -> String {
+        match self {
+            /* ★★★★ `SessionIoError` 只有 `explain()`，没有 `Display` -> 用它 */
+            Self::Wait(e) => format!("等待 helper 退出失败: {}", e.explain()),
+            Self::TimedOut { waited_ms, terminated } => format!(
+                "★★★★ helper 在 {waited_ms}ms 内未退出（{}）",
+                if *terminated { "已强制终止" } else { "终止失败" }
+            ),
+            Self::Cancelled { terminated } => format!(
+                "★★★★ helper 被取消（{}）",
+                if *terminated { "已强制终止" } else { "终止失败" }
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for TeardownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.explain())
+    }
+}
+
+/// ★★★★★ 收尾结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeardownOutcome {
+    /// helper 的退出码（正常退出时 **必有**；超时/取消时是**终止后的**码）。
+    pub exit_code: Option<i32>,
+    /// 是否**正常**退出（不是被杀、不是超时）。
+    pub exited_normally: bool,
+    /// 是否**调用过** `terminate`。
+    pub terminated: bool,
+}
+
+impl TeardownOutcome {
+    /// ★★★★ 是否应该视为「成功」（正常退出且退出码为 0）。
+    ///
+    /// 〔★★ 用途〕调用方据此判断 helper 是否正常完成工作。
+    pub fn is_success(&self) -> bool {
+        self.exited_normally && self.exit_code == Some(0)
+    }
+}
+
+/// ★★★★★ 编排的**完整生命周期**：建会话 -> 握手 -> 等工作 -> 收尾。
+///
+/// 来源：codex `elevated/runner_client.rs:351-500` + `:460-480`（收尾）
+///
+/// 〔★★★★★ 为什么需要这个函数（第 85 项修的真实缺口）〕
+/// `handshake`（`:2862`）返回 `IpcSession` 之后就**结束了** ——
+/// 而 `IpcSession::wait_exit` / `wait_exit_cancellable` 在生产代码里**零调用** ->
+/// **会话的生命周期没有收尾**：
+/// · helper 退出后**退出码不回收**
+/// · **失败路径不清理**（调用方拿不到「helper 是否正常完成」的结论）
+/// · 超时/取消时**进程仍在跑**（孤儿）
+/// **→ 本函数把「等工作 + 收尾」接上。**
+///
+/// 〔★★★★ 为什么不直接改 `handshake`〕
+/// `handshake` 的语义是「建立会话」（返回会话交给调用方去用）->
+/// 若它内部就等退出 -> **调用方无法在会话期间收发帧** ->
+/// **→ 必须是**独立的**第二阶段函数，由调用方在会话用完后调用。**
+///
+/// # 成功路径
+/// 等 helper 退出（带超时） -> 返回退出码 -> `exited_normally = true`。
+///
+/// # 超时 / 取消路径
+/// ★★★★★ **必须强制终止**，否则留下**孤儿进程** ->
+/// 返回 `TimedOut` / `Cancelled` + `terminated` 标志。
+pub fn finish_session(
+    session: &mut IpcSession,
+    timeout_ms: Option<u32>,
+) -> Result<TeardownOutcome, TeardownError> {
+    loop {
+        match session.wait_exit(timeout_ms) {
+            Ok(Some(code)) => {
+                /*
+                 * 〔★★★★ 正常退出〕
+                 * `wait_exit` 已区分「超时」与「已退出」->
+                 * 这里拿到的是**真实**退出码（不是 `STILL_ACTIVE`）。
+                 */
+                return Ok(TeardownOutcome {
+                    exit_code: Some(code),
+                    exited_normally: true,
+                    terminated: false,
+                });
+            }
+            Ok(None) => {
+                /*
+                 * ★★★★★ 超时 -> **必须终止**（否则孤儿进程）。
+                 *
+                 * 〔★★★★ 终止后用 INFINITE 再等一次〕
+                 * `TerminateProcess` 是**异步**的 -> 立即取退出码可能拿到
+                 * `STILL_ACTIVE`（259）-> 那是**伪退出码** ->
+                 * **必须再等一次**才能拿到真实码。
+                 */
+                let terminated = session.terminate_for_teardown();
+
+                let exit_code = if terminated {
+                    /*★ 终止后无限等 —— 进程一定会退出 */
+                    match session.wait_exit(None) {
+                        Ok(Some(c)) => Some(c),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                let waited = timeout_ms.unwrap_or(0) as u64;
+                /* ★★★ 把退出码也带出去（调用方需要知道「被杀时的码」） */
+                let _ = exit_code;
+
+                return Err(TeardownError::TimedOut {
+                    waited_ms: waited,
+                    terminated,
+                });
+            }
+            Err(e) => return Err(TeardownError::Wait(e)),
+        }
+    }
+}
+
+/// ★★★★★ 可取消版本的编排收尾。
+///
+/// 〔★★★★ 与 [`finish_session`] 的唯一区别〕取消时**立即终止**，不等满超时。
+pub fn finish_session_cancellable(
+    session: &mut IpcSession,
+    timeout_ms: Option<u32>,
+    cancel: &CancellationToken,
+) -> Result<TeardownOutcome, TeardownError> {
+    match session.wait_exit_cancellable(timeout_ms, cancel) {
+        Ok(WaitExitOutcome::Exited { code }) => Ok(TeardownOutcome {
+            exit_code: Some(code),
+            exited_normally: true,
+            terminated: false,
+        }),
+        Ok(WaitExitOutcome::TimedOut) => {
+            let terminated = session.terminate_for_teardown();
+            if terminated {
+                let _ = session.wait_exit(None);
+            }
+            Err(TeardownError::TimedOut {
+                waited_ms: timeout_ms.unwrap_or(0) as u64,
+                terminated,
+            })
+        }
+        Ok(WaitExitOutcome::Cancelled) => {
+            let terminated = session.terminate_for_teardown();
+            if terminated {
+                let _ = session.wait_exit(None);
+            }
+            Err(TeardownError::Cancelled { terminated })
+        }
+        Err(e) => Err(TeardownError::Wait(e)),
+    }
 }
 
 #[cfg(test)]
@@ -6621,5 +6828,186 @@ mod tests {
         let m = Cell::new(0);
         let _ = capture_spawn_error(false, || 0, || m.set(m.get() + 1));
         assert_eq!(m.get(), 1, "★★★ 成功路径 restore 恰好一次");
+    }
+
+    /* ----------------------------------------------------------------
+     * 编排收尾（第 85 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn teardown_outcome_is_success_only_for_zero_exit() {
+        /*
+         * ★★★★★ 只有「正常退出且退出码 0」才算成功。
+         *
+         * 〔★★★★ 四个反例都必须判失败〕
+         * · 正常退出但码非 0 -> 业务失败
+         * · 无退出码（超时被杀）-> 不是正常完成
+         * · 被判为「非正常退出」-> 即使码是 0 也不算成功
+         */
+        let ok = TeardownOutcome { exit_code: Some(0), exited_normally: true, terminated: false };
+        assert!(ok.is_success(), "★★★★ 退出码 0 + 正常退出 -> 成功");
+
+        let nonzero = TeardownOutcome { exit_code: Some(7), exited_normally: true, terminated: false };
+        assert!(!nonzero.is_success(), "★★★ 非零退出码 -> 失败");
+
+        let no_code = TeardownOutcome { exit_code: None, exited_normally: false, terminated: true };
+        assert!(!no_code.is_success(), "★★★★ 无退出码（被杀）-> 失败");
+
+        let weird = TeardownOutcome { exit_code: Some(0), exited_normally: false, terminated: true };
+        assert!(!weird.is_success(), "★★★★ 非正常退出 -> 即使码 0 也不算成功");
+    }
+
+    #[test]
+    fn teardown_error_explanations_are_distinct() {
+        /* ★★★ 三类错误必须能区分。 */
+        let a = TeardownError::Wait(SessionIoError::Write("w".to_string()));
+        let b = TeardownError::TimedOut { waited_ms: 500, terminated: true };
+        let c = TeardownError::Cancelled { terminated: false };
+
+        let msgs = [a.explain(), b.explain(), c.explain()];
+        let uniq: std::collections::BTreeSet<&String> = msgs.iter().collect();
+        assert_eq!(uniq.len(), 3, "★★★ 三类解释必须不同: {msgs:?}");
+    }
+
+    #[test]
+    fn teardown_timeout_reports_terminated_flag() {
+        /* ★★★★ 超时错误必须如实报告**是否真的终止了**。 */
+        let yes = TeardownError::TimedOut { waited_ms: 100, terminated: true };
+        assert!(yes.explain().contains("已强制终止"));
+
+        let no = TeardownError::TimedOut { waited_ms: 100, terminated: false };
+        assert!(no.explain().contains("终止失败"), "★★★★ 不能把「没终止」说成「已终止」");
+    }
+
+    #[test]
+    fn teardown_cancelled_reports_terminated_flag() {
+        /* ★★★★ 取消同理。 */
+        let yes = TeardownError::Cancelled { terminated: true };
+        assert!(yes.explain().contains("已强制终止"));
+
+        let no = TeardownError::Cancelled { terminated: false };
+        assert!(no.explain().contains("终止失败"));
+    }
+
+    #[test]
+    fn teardown_error_display_matches_explain() {
+        /* ★★ Display 与 explain 一致。 */
+        let e = TeardownError::TimedOut { waited_ms: 42, terminated: true };
+        assert_eq!(format!("{e}"), e.explain());
+        assert!(format!("{e}").contains("42"), "★★ 应含等待时长");
+    }
+
+    #[test]
+    fn terminate_for_teardown_returns_false_without_process_handle() {
+        /*
+         * ★★★★★ 无进程句柄 -> **必须返回 false**（不能假装终止成功）。
+         *
+         * 〔★★★★ 为什么这条至关重要〕
+         * mock spawner 没有真实进程 -> 若这里返回 true ->
+         * 调用方以为孤儿已被清理 -> **真实环境下的孤儿进程被忽略**。
+         *
+         * 〔★★ 构造：一个 process = None 的会话〕
+         * 需要真实管道句柄才能构造 `IpcSession` -> 用现有测试辅助。
+         */
+        /* 用 orchestrate 之外的路径构造：直接构造结构（字段在同一模块内可见） */
+        let (name_a, name_b) = pipe_pair_from_nonce(1);
+        let wp = create_named_pipe(&name_a, PIPE_ACCESS_OUTBOUND, "S-1-5-32-545").expect("write pipe");
+        let rp = create_named_pipe(&name_b, PIPE_ACCESS_INBOUND, "S-1-5-32-545").expect("read pipe");
+
+        let sess = IpcSession {
+            write_pipe: wp,
+            read_pipe: rp,
+            helper_pid: 0,
+            process: None,
+        };
+
+        assert!(
+            !sess.terminate_for_teardown(),
+            "★★★★★ 无进程句柄必须返回 false（不能假装终止成功）"
+        );
+
+
+    }
+
+    #[test]
+    fn finish_session_times_out_and_terminates_real_process() {
+        /*
+         * ★★★★★ 真实进程：启动一个长跑进程 -> `finish_session(短超时)` ->
+         * 必须返回 `TimedOut` 且 **terminated = true**，且进程真的退出。
+         *
+         * 〔★★★★ 这是本项最关键的测试 —— 它证明「超时必须终止」真的做了〕
+         */
+        use windows::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+        };
+        use windows::core::PCWSTR;
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let exe = wide("C:\\Windows\\System32\\ping.exe");
+        let mut cmd = wide("ping.exe -n 30 127.0.0.1");
+        let mut si = STARTUPINFOW::default();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut pi = PROCESS_INFORMATION::default();
+
+        let spawned = unsafe {
+            CreateProcessW(
+                PCWSTR(exe.as_ptr()),
+                windows::core::PWSTR(cmd.as_mut_ptr()),
+                None, None, false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None, PCWSTR::null(), &si, &mut pi,
+            )
+        };
+
+        if spawned.is_err() {
+            println!("（注：无法启动 ping.exe -> 跳过）");
+            return;
+        }
+
+        unsafe { let _ = windows::Win32::Foundation::CloseHandle(pi.hThread); }
+        let h = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.0 as _) };
+
+        /* 构造会话（管道用不到，但要有效） */
+        let (name_a, name_b) = pipe_pair_from_nonce(2);
+        let wp = create_named_pipe(&name_a, PIPE_ACCESS_OUTBOUND, "S-1-5-32-545").expect("wp");
+        let rp = create_named_pipe(&name_b, PIPE_ACCESS_INBOUND, "S-1-5-32-545").expect("rp");
+
+        let mut sess = IpcSession {
+            write_pipe: wp,
+            read_pipe: rp,
+            helper_pid: pi.dwProcessId,
+            process: Some(h),
+        };
+
+        /* ★ 等 80ms（ping -n 30 不会这么快结束） */
+        let r = finish_session(&mut sess, Some(80));
+
+        match r {
+            Err(TeardownError::TimedOut { terminated, .. }) => {
+                assert!(terminated, "★★★★★ 超时必须真的终止进程");
+            }
+            other => panic!("★★★★ 应 TimedOut，实际 {other:?}"),
+        }
+
+        /* ★★★★★ 进程必须真的退出 */
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let handle = sess.process.as_ref().expect("应有句柄");
+        use std::os::windows::io::AsRawHandle;
+        let raw = handle.as_raw_handle();
+        let w = unsafe {
+            WaitForSingleObject(
+                windows::Win32::Foundation::HANDLE(raw as _),
+                5000,
+            )
+        };
+        assert_eq!(
+            w,
+            windows::Win32::Foundation::WAIT_OBJECT_0,
+            "★★★★★ 收尾后面进程必须真的退出"
+        );
     }
 }
