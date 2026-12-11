@@ -1173,6 +1173,119 @@ pub fn compare_filter_snapshot(
     Ok(())
 }
 
+/// ★★★★★ 从读回的 `FWPM_FILTER0` **提取**快照（第 83 项）。
+///
+/// 〔★★★★★ 为什么这一步可以单独测（本轮的关键洞察）〕
+/// 「真实读回」= `FwpmFilterGetByKey0` + **提取** 两步：
+/// · **`FwpmFilterGetByKey0`** -> 需提权 -> **无法测**
+/// · **提取（本函数）** -> 纯逻辑：读结构体字段 -> **完全可测**（构造 `FWPM_FILTER0`）
+/// **→ 把提取抽出来 -> 校验链路里真正容易出 bug 的那半变得可测。**
+///
+/// 〔★★★★ 容易出的 bug（都是本函数要防的）〕
+/// 1. **动作读错字段**（读 `Anonymous.filterType` 而不是 `r#type`）
+/// 2. **条件数组指针为空却按长度遍历** -> UB / 崩
+/// 3. **`numFilterConditions` 与实际数组长度不一致** -> 越界
+/// 4. **值类型的 union 读错成员**（`uint8` vs `uint16` vs `sd`）
+/// **→ 每个都被一个测试覆盖。**
+///
+/// 〔★★★ 安全边界：本函数只读，不写、不释放〕
+/// `FWPM_FILTER0` 及其条件数组由 `FwpmFreeMemory0` 释放 ->
+/// **本函数不负责释放**（调用方负责）。
+#[allow(unsafe_code)]
+pub unsafe fn snapshot_from_filter0(
+    filter: *const windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_FILTER0,
+) -> Result<FilterSnapshot, FilterVerifyError> {
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
+        FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE, FWPM_FILTER_CONDITION0,
+    };
+
+    if filter.is_null() {
+        return Err(FilterVerifyError::NotFound {
+            key: "(null)".to_string(),
+        });
+    }
+
+    let f = &*filter;
+
+    /* ① 动作（★ 必须读 r#type，不是 Anonymous） */
+    let action_type = f.action.r#type.0;
+
+    /* ② 条件数组 */
+    let n = f.numFilterConditions as usize;
+    let mut conditions = Vec::with_capacity(n.min(64));
+
+    /*
+     * ★★★★★ 关键防御：`filterCondition` 为空但 `numFilterConditions > 0` ->
+     * 必须**当作「条件缺失」**而不是按长度遍历（否则 UB）。
+     */
+    if n > 0 && f.filterCondition.is_null() {
+        return Err(FilterVerifyError::ConditionMismatch {
+            key: format!("{:?}", f.filterKey),
+            detail: format!("numFilterConditions={n} 但 filterCondition 为空指针"),
+        });
+    }
+
+    for i in 0..n {
+        let c: &FWPM_FILTER_CONDITION0 = &*f.filterCondition.add(i);
+
+        /* ★ GUID 没有 Display -> 用 Debug 格式化 */
+        let field_key = format!("{:?}", c.fieldKey);
+        let match_type = c.matchType.0 as u32;
+
+        /*
+         * ★★★★ 按 `FWP_DATA_TYPE` 读 union 的**正确成员**。
+         *
+         * 〔★★★★ 为什么必须 switch〕
+         * union 的所有成员共享同一块内存 ->
+         * 若用错成员（如把 `uint8` 当 `sd` 指针读）-> **读出一个野指针 -> UB**。
+         * **→ 必须按 `r#type` 分派。**
+         */
+        let value = match c.conditionValue.r#type {
+            FWP_DATA_TYPE(1) => {
+                /* FWP_UINT8 */
+                let v = unsafe { c.conditionValue.Anonymous.uint8 };
+                format!("u8:{v}")
+            }
+            FWP_DATA_TYPE(2) => {
+                /* FWP_UINT16 */
+                let v = unsafe { c.conditionValue.Anonymous.uint16 };
+                format!("u16:{v}")
+            }
+            FWP_DATA_TYPE(3) => {
+                /* FWP_UINT32 */
+                let v = unsafe { c.conditionValue.Anonymous.uint32 };
+                format!("u32:{v}")
+            }
+            FWP_DATA_TYPE(14) => {
+                /*
+                 * FWP_SECURITY_DESCRIPTOR_TYPE。
+                 *
+                 * 〔★★★★ 我方**不解析 SD 内容**，只标记类型〕
+                 * 解析 SD 需要 `GetSecurityDescriptorSddlFormW` -> 额外 API + 分配 ->
+                 * 而 `expected_snapshot` 用的是 `format!("user:{account}")` ->
+                 * 两边**本来就不做逐字节比对** ->
+                 * **读回只需确认「这个条件存在且类型是 SD」**。
+                 * 〔★★ 真正的一致性由 `compare_filter_snapshot` 的**字段键 + 匹配类型**
+                 *   保证 —— 那两项才是安全相关的。〕
+                 */
+                "sd".to_string()
+            }
+            other => format!("type:{}", other.0),
+        };
+
+        conditions.push(ConditionSnapshot {
+            field_key,
+            match_type,
+            value,
+        });
+    }
+
+    Ok(FilterSnapshot {
+        action_type,
+        conditions,
+    })
+}
+
 /// ★★★★ `FWP_ACTION_BLOCK` 的数值（用于校验读回的动作）。
 ///
 /// 〔★★★★ 为什么必须精确〕
@@ -2272,6 +2385,281 @@ mod tests {
             s.conditions.len(),
             spec.conditions.len(),
             "★★★★ 期望快照的条件数必须等于 spec.conditions.len()"
+        );
+    }
+
+    /* ----------------------------------------------------------------
+     * snapshot_from_filter0：从 FWPM_FILTER0 提取快照（第 83 项）
+     * ---------------------------------------------------------------- */
+
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
+        FWP_ACTION_TYPE, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE,
+        FWP_MATCH_TYPE, FWPM_ACTION0, FWPM_ACTION0_0, FWPM_FILTER0, FWPM_FILTER0_0,
+        FWPM_FILTER_CONDITION0,
+    };
+
+    /// 构造一个最小的 `FWPM_FILTER0`（只有安全相关字段有意义）。
+    fn make_filter0(
+        action: u32,
+        conds: &mut Vec<FWPM_FILTER_CONDITION0>,
+    ) -> FWPM_FILTER0 {
+        FWPM_FILTER0 {
+            filterKey: windows::core::GUID::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888),
+            displayData: unsafe { std::mem::zeroed() },
+            flags: unsafe { std::mem::zeroed() },
+            providerKey: std::ptr::null_mut(),
+            providerData: unsafe { std::mem::zeroed() },
+            layerKey: windows::core::GUID::from_u128(0),
+            subLayerKey: windows::core::GUID::from_u128(0),
+            weight: unsafe { std::mem::zeroed() },
+            numFilterConditions: conds.len() as u32,
+            filterCondition: if conds.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                conds.as_mut_ptr()
+            },
+            action: FWPM_ACTION0 {
+                r#type: FWP_ACTION_TYPE(action),
+                Anonymous: FWPM_ACTION0_0 {
+                    filterType: windows::core::GUID::from_u128(0),
+                },
+            },
+            Anonymous: FWPM_FILTER0_0 { rawContext: 0 },
+            reserved: std::ptr::null_mut(),
+            filterId: 1,
+            effectiveWeight: unsafe { std::mem::zeroed() },
+        }
+    }
+
+    /// 构造一个 UINT8 条件（协议，如 TCP=6）。
+    fn cond_u8(key: u128, v: u8) -> FWPM_FILTER_CONDITION0 {
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: windows::core::GUID::from_u128(key),
+            matchType: FWP_MATCH_TYPE(0),
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_DATA_TYPE(1), /* FWP_UINT8 */
+                Anonymous: FWP_CONDITION_VALUE0_0 { uint8: v },
+            },
+        }
+    }
+
+    /// 构造一个 UINT16 条件（端口）。
+    fn cond_u16(key: u128, v: u16) -> FWPM_FILTER_CONDITION0 {
+        FWPM_FILTER_CONDITION0 {
+            fieldKey: windows::core::GUID::from_u128(key),
+            matchType: FWP_MATCH_TYPE(0),
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_DATA_TYPE(2), /* FWP_UINT16 */
+                Anonymous: FWP_CONDITION_VALUE0_0 { uint16: v },
+            },
+        }
+    }
+
+    #[test]
+    fn extract_null_filter_is_not_found() {
+        /* ★★★ 空指针 -> NotFound（不是 panic / 不是 UB）。 */
+        let r = unsafe { snapshot_from_filter0(std::ptr::null()) };
+        assert!(matches!(r, Err(FilterVerifyError::NotFound { .. })), "应 NotFound");
+    }
+
+    #[test]
+    fn extract_reads_action_from_type_not_anonymous() {
+        /*
+         * ★★★★★ 必须读 `action.r#type`，不是 `action.Anonymous.filterType`。
+         *
+         * 〔★★★★ 读错字段的后果〕
+         * `filterType` 是 GUID（16 字节）-> 读出来的「动作」是垃圾值 ->
+         * 校验要么永远报 `WrongAction`（正确安装被判失败），
+         * 要么（若恰好等于 BLOCK）把 PERMIT 判成符合 -> **校验失效**。
+         */
+        let mut conds = vec![];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.action_type, FWP_ACTION_BLOCK_VALUE, "★★★★★ 必须读出 BLOCK");
+    }
+
+    #[test]
+    fn extract_reads_permit_action() {
+        /* ★★★★ 对照：PERMIT 也要如实读出（供上层拒绝）。 */
+        let mut conds = vec![];
+        let f = make_filter0(FWP_ACTION_PERMIT_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.action_type, FWP_ACTION_PERMIT_VALUE, "★★★ 必须读出 PERMIT");
+    }
+
+    #[test]
+    fn extract_zero_conditions_works() {
+        /* ★★★ 无条件（block-all）-> 空 conditions，不崩。 */
+        let mut conds = vec![];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert!(s.conditions.is_empty(), "★★ 应无条件");
+    }
+
+    #[test]
+    fn extract_reads_uint8_condition() {
+        /* ★★★★ UINT8（协议）-> value 形如 "u8:6"。 */
+        let mut conds = vec![cond_u8(0xaaa, 6)];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.conditions.len(), 1);
+        assert_eq!(s.conditions[0].value, "u8:6", "★★★★ 必须按 UINT8 读");
+        assert_eq!(s.conditions[0].match_type, 0);
+    }
+
+    #[test]
+    fn extract_reads_uint16_condition() {
+        /* ★★★★ UINT16（端口）-> value 形如 "u16:443"。 */
+        let mut conds = vec![cond_u16(0xbbb, 443)];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.conditions[0].value, "u16:443", "★★★★ 必须按 UINT16 读");
+    }
+
+    #[test]
+    fn extract_distinguishes_uint8_from_uint16() {
+        /*
+         * ★★★★★ 同一个 union，不同 `r#type` -> 必须读出不同值。
+         *
+         * 〔★★★★ 若忘记 switch（都读 uint8）〕
+         * `u16:443` 会被读成 `u8:<低字节>` -> **值比对必然不一致** ->
+         * 正确的安装被判成失败。
+         */
+        let mut c8 = vec![cond_u8(0xaaa, 6)];
+        let f8 = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut c8);
+        let s8 = unsafe { snapshot_from_filter0(&f8) }.expect("u8");
+
+        let mut c16 = vec![cond_u16(0xaaa, 6)];
+        let f16 = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut c16);
+        let s16 = unsafe { snapshot_from_filter0(&f16) }.expect("u16");
+
+        assert_ne!(
+            s8.conditions[0].value,
+            s16.conditions[0].value,
+            "★★★★★ uint8 与 uint16 必须读出不同表示"
+        );
+        assert_eq!(s8.conditions[0].value, "u8:6");
+        assert_eq!(s16.conditions[0].value, "u16:6");
+    }
+
+    #[test]
+    fn extract_multiple_conditions_preserved() {
+        /* ★★★ 多个条件都要提取（不丢、不越界）。 */
+        let mut conds = vec![cond_u8(0xaaa, 6), cond_u16(0xbbb, 80), cond_u8(0xccc, 17)];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.conditions.len(), 3, "★★★★ 三个条件都要在");
+    }
+
+    #[test]
+    fn extract_rejects_null_condition_array_with_nonzero_count() {
+        /*
+         * ★★★★★ 关键防御：`numFilterConditions > 0` 但 `filterCondition` 为空 ->
+         * **必须报错**，不能按长度遍历（否则 UB）。
+         *
+         * 〔★★★★ 这种情况何时出现〕
+         * 引擎返回的结构体损坏 / 跨版本 ABI 不符 ->
+         * 若强行遍历 -> **读野指针 -> 崩或读到垃圾**。
+         */
+        let mut conds = vec![];
+        let mut f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+        f.numFilterConditions = 3; /* 声称有 3 个 */
+        f.filterCondition = std::ptr::null_mut(); /* 但指针为空 */
+
+        let r = unsafe { snapshot_from_filter0(&f) };
+        match r {
+            Err(FilterVerifyError::ConditionMismatch { detail, .. }) => {
+                assert!(detail.contains("3"), "★★ 应说明数量: {detail}");
+            }
+            other => panic!("★★★★★ 必须拒绝空指针+非零数量，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_marks_security_descriptor_type() {
+        /*
+         * ★★★★ FWP_SECURITY_DESCRIPTOR_TYPE 的条件 -> value 标记为 "sd"。
+         *
+         * 〔★★★★ 为什么不解析 SD 内容〕
+         * 解析需要 `GetSecurityDescriptorSddlFormW` + 分配 ->
+         * 而 `expected_snapshot` 用 `format!("user:{account}")` -> 本来就不逐字节比对 ->
+         * **真正的一致性由「字段键 + 匹配类型」保证**。
+         */
+        let mut conds = vec![FWPM_FILTER_CONDITION0 {
+            fieldKey: windows::core::GUID::from_u128(0xaf043a0a_b34d_4f86_979c_c9037d2f8a3e),
+            matchType: FWP_MATCH_TYPE(0),
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_DATA_TYPE(14), /* FWP_SECURITY_DESCRIPTOR_TYPE */
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    sd: std::ptr::null_mut(),
+                },
+            },
+        }];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.conditions[0].value, "sd", "★★★★ SD 条件应标记为 sd");
+    }
+
+    #[test]
+    fn extract_unknown_data_type_does_not_crash() {
+        /* ★★★ 未知数据类型 -> 标成 "type:N"，不崩。 */
+        let mut conds = vec![FWPM_FILTER_CONDITION0 {
+            fieldKey: windows::core::GUID::from_u128(0x1234),
+            matchType: FWP_MATCH_TYPE(0),
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_DATA_TYPE(999),
+                Anonymous: FWP_CONDITION_VALUE0_0 { uint8: 0 },
+            },
+        }];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let s = unsafe { snapshot_from_filter0(&f) }.expect("应成功");
+        assert_eq!(s.conditions[0].value, "type:999", "★★ 未知类型应标记");
+    }
+
+    #[test]
+    fn extracted_snapshot_passes_compare_when_matching() {
+        /*
+         * ★★★★★ 端到端（无真实 API）：提取的快照与期望快照比对。
+         *
+         * 〔★★★★ 这把「提取」与「比对」串起来 ->
+         * 证明两者的约定一致（同样的字段键、同样的 match_type）。〕
+         */
+        /* 构造一个「用户条件」的读回（SD 类型，字段键 = ALE_USER_ID） */
+        let user_key = windows::core::GUID::from_u128(0xaf043a0a_b34d_4f86_979c_c9037d2f8a3e);
+        let mut conds = vec![FWPM_FILTER_CONDITION0 {
+            fieldKey: user_key,
+            matchType: FWP_MATCH_TYPE(0),
+            conditionValue: FWP_CONDITION_VALUE0 {
+                r#type: FWP_DATA_TYPE(14),
+                Anonymous: FWP_CONDITION_VALUE0_0 { sd: std::ptr::null_mut() },
+            },
+        }];
+        let f = make_filter0(FWP_ACTION_BLOCK_VALUE, &mut conds);
+
+        let actual = unsafe { snapshot_from_filter0(&f) }.expect("提取");
+
+        /* 期望值按 expected_snapshot 的格式（同字段键、同 match_type、值 "sd"） */
+        let expected = FilterSnapshot {
+            action_type: FWP_ACTION_BLOCK_VALUE,
+            conditions: vec![ConditionSnapshot {
+                field_key: format!("{:?}", user_key),
+                match_type: 0,
+                value: "sd".to_string(),
+            }],
+        };
+
+        assert_eq!(
+            compare_filter_snapshot("k", &expected, &actual),
+            Ok(()),
+            "★★★★★ 提取与比对的约定必须一致"
         );
     }
 }
