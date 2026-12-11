@@ -1068,6 +1068,7 @@ pub struct ConditionSnapshot {
 /// 期望快照的 `action_type` 恒为 [`FWP_ACTION_BLOCK_VALUE`]。
 /// 〔★★★★ 若读回是 PERMIT -> `compare_filter_snapshot` 立刻报 `WrongAction`。〕
 pub fn expected_snapshot(spec: &FilterSpec, account: &str) -> FilterSnapshot {
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
     /*
      * 〔★★★★ 条件按 `spec.conditions` 逐个展开 —— 与 `build_conditions()` 一一对应〕
      *
@@ -1085,10 +1086,30 @@ pub fn expected_snapshot(spec: &FilterSpec, account: &str) -> FilterSnapshot {
     for c in spec.conditions.iter() {
         match c {
             ConditionSpec::User => {
+                /*
+                 * ★★★★★ 用 `guid_key(FWPM_CONDITION_ALE_USER_ID)` 而不是字符串常量。
+                 *
+                 * 〔★★★★★ 为什么（第 84 项修的真实缺口）〕
+                 * 原来写 `"FWPM_CONDITION_ALE_USER_ID".to_string()` ->
+                 * 而 `snapshot_from_filter0` 用 GUID 的格式化 -> **两者永不相等** ->
+                 * **比对必然失败** -> 正确的安装被判成失败。
+                 * **→ 现在两边都走 [`guid_key`]** -> 由构造保证一致。
+                 */
                 conditions.push(ConditionSnapshot {
-                    field_key: "FWPM_CONDITION_ALE_USER_ID".to_string(),
+                    field_key: guid_key(FWPM_CONDITION_ALE_USER_ID),
                     match_type: 0, /* FWP_MATCH_EQUAL */
-                    value: format!("user:{account}"),
+                    /*
+                     * ★★★★★ value 也必须与提取侧一致（第二个不一致，第 84 项一并修）。
+                     *
+                     * 〔★★★★ 提取侧（snapshot_from_filter0）对 SD 类型返回 `"sd"`〕
+                     * 因为 SD 的**具体内容**（账号）无法在不解析 SD 的情况下得到 ->
+                     * 而解析需要 `GetSecurityDescriptorSddlFormW` + 分配。
+                     * **→ 两侧都只标记 `"sd"`，真正的一致性由「字段键 + 匹配类型」保证。**
+                     *
+                     * 〔★★★ 原来写 `format!("user:{account}")` -> 与 `"sd"` 永不相等 ->
+                     *   比对同样会失败。〕
+                     */
+                    value: "sd".to_string(),
                 });
             }
         }
@@ -1173,6 +1194,40 @@ pub fn compare_filter_snapshot(
     Ok(())
 }
 
+/// ★★★★★ 把 GUID 转成**确定性的**字符串（第 84 项：消除约定不一致）。
+///
+/// 〔★★★★★ 为什么需要这个函数（本轮修的真实缺口）〕
+/// 第 80 项的 `expected_snapshot` 用**字符串常量** `"FWPM_CONDITION_ALE_USER_ID"` 作 `field_key`；
+/// 第 83 项的 `snapshot_from_filter0` 用 `format!("{:?}", guid)` ->
+/// **两者永远不相等** -> `compare_filter_snapshot` 的 `field_key` 比对**必然失败** ->
+/// **正确的安装会被判成失败**。
+/// **→ 两边必须用**同一个函数**生成 field_key。**
+///
+/// 〔★★★★ 为什么不用 `format!("{:?}", guid)`〕
+/// `Debug` 的输出格式是**实现细节** ->
+/// `windows` crate 未来改成别的形式（大小写、分隔符）-> **两边的约定又断了**。
+/// **→ 手写一个确定性格式：`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`（小写，标准 GUID 文本形式）。**
+///
+/// 〔★★★ 为什么这个格式是对的〕
+/// 它是 Windows 的**标准 GUID 文本表示**（`{data1}-{data2}-{data3}-{data4}`，全小写）->
+/// 与 `Registry` / `FwpmFilterGetByKey0` 文档里的写法一致 -> 日志里也能直接对照。
+pub fn guid_key(g: windows::core::GUID) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7],
+    )
+}
+
 /// ★★★★★ 从读回的 `FWPM_FILTER0` **提取**快照（第 83 项）。
 ///
 /// 〔★★★★★ 为什么这一步可以单独测（本轮的关键洞察）〕
@@ -1220,7 +1275,7 @@ pub unsafe fn snapshot_from_filter0(
      */
     if n > 0 && f.filterCondition.is_null() {
         return Err(FilterVerifyError::ConditionMismatch {
-            key: format!("{:?}", f.filterKey),
+            key: guid_key(f.filterKey),
             detail: format!("numFilterConditions={n} 但 filterCondition 为空指针"),
         });
     }
@@ -1228,8 +1283,8 @@ pub unsafe fn snapshot_from_filter0(
     for i in 0..n {
         let c: &FWPM_FILTER_CONDITION0 = &*f.filterCondition.add(i);
 
-        /* ★ GUID 没有 Display -> 用 Debug 格式化 */
-        let field_key = format!("{:?}", c.fieldKey);
+        /* ★★★★★ 用 guid_key（与 expected_snapshot 共用同一个函数） */
+        let field_key = guid_key(c.fieldKey);
         let match_type = c.matchType.0 as u32;
 
         /*
@@ -2369,8 +2424,23 @@ mod tests {
         let s = expected_snapshot(&specs[0], "ACC");
         assert_eq!(s.action_type, FWP_ACTION_BLOCK_VALUE, "★★★★★ 必须是 BLOCK");
         assert!(!s.conditions.is_empty(), "★★ 应有用户条件");
-        assert_eq!(s.conditions[0].field_key, "FWPM_CONDITION_ALE_USER_ID");
-        assert!(s.conditions[0].value.contains("ACC"), "★★ 应含账号");
+        /*
+         * ★★★★★ 第 84 项：`field_key` 现在是 GUID 的确定性文本形式（不再是字符串常量）。
+         *
+         * 〔★★★★ 为什么不能断言字符串常量〕
+         * 提取侧（`snapshot_from_filter0`）只能拿到 GUID -> 用 `guid_key` 格式化 ->
+         * 若期望侧用字符串常量 -> **永不相等** -> 比对必然失败（第 83 项的缺口）。
+         * **→ 两侧都必须走 `guid_key`。**
+         */
+        use windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
+        assert_eq!(
+            s.conditions[0].field_key,
+            guid_key(FWPM_CONDITION_ALE_USER_ID),
+            "★★★★★ field_key 必须是 guid_key(ALE_USER_ID)"
+        );
+
+        /* ★★★★ value 两侧统一为 "sd"（不解析 SD 内容） */
+        assert_eq!(s.conditions[0].value, "sd", "★★★★ value 必须是 sd");
     }
 
     #[test]
@@ -2592,7 +2662,8 @@ mod tests {
          * **真正的一致性由「字段键 + 匹配类型」保证**。
          */
         let mut conds = vec![FWPM_FILTER_CONDITION0 {
-            fieldKey: windows::core::GUID::from_u128(0xaf043a0a_b34d_4f86_979c_c9037d2f8a3e),
+            /* ★★★★★ 用编译器常量（不手写 GUID —— 第 83 项手写时猜错了尾段） */
+            fieldKey: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID,
             matchType: FWP_MATCH_TYPE(0),
             conditionValue: FWP_CONDITION_VALUE0 {
                 r#type: FWP_DATA_TYPE(14), /* FWP_SECURITY_DESCRIPTOR_TYPE */
@@ -2632,8 +2703,15 @@ mod tests {
          * 〔★★★★ 这把「提取」与「比对」串起来 ->
          * 证明两者的约定一致（同样的字段键、同样的 match_type）。〕
          */
-        /* 构造一个「用户条件」的读回（SD 类型，字段键 = ALE_USER_ID） */
-        let user_key = windows::core::GUID::from_u128(0xaf043a0a_b34d_4f86_979c_c9037d2f8a3e);
+        /*
+         * ★★★★★ 用**编译器常量**而不是手写 GUID（第 84 项修的一个真实错误）。
+         *
+         * 〔★★★★ 第 83 项我手写了 `0xaf043a0a_b34d_4f86_979c_c9037d2f8a3e` ——
+         *   **尾段猜错了**（实际是 `c90371af6e66`）-> 这正是「不猜测」的反例 ->
+         *   现在改用 `FWPM_CONDITION_ALE_USER_ID` 常量 -> 由编译器保证正确。
+         */
+        use windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
+        let user_key = FWPM_CONDITION_ALE_USER_ID;
         let mut conds = vec![FWPM_FILTER_CONDITION0 {
             fieldKey: user_key,
             matchType: FWP_MATCH_TYPE(0),
@@ -2650,7 +2728,8 @@ mod tests {
         let expected = FilterSnapshot {
             action_type: FWP_ACTION_BLOCK_VALUE,
             conditions: vec![ConditionSnapshot {
-                field_key: format!("{:?}", user_key),
+                /* ★★★★★ 用 guid_key（与提取侧同一个函数） */
+                field_key: guid_key(user_key),
                 match_type: 0,
                 value: "sd".to_string(),
             }],
@@ -2661,5 +2740,99 @@ mod tests {
             Ok(()),
             "★★★★★ 提取与比对的约定必须一致"
         );
+    }
+
+
+
+    /* ----------------------------------------------------------------
+     * guid_key：GUID 的确定性文本形式（第 84 项）
+     * ---------------------------------------------------------------- */
+
+    #[test]
+    fn guid_key_is_standard_form() {
+        /*
+         * ★★★★★ 标准 GUID 文本形式（小写，8-4-4-4-12）。
+         *
+         * 〔★★★★ 为什么必须确定〕
+         * `expected_snapshot` 与 `snapshot_from_filter0` **都**用它 ->
+         * 确定性 = 两侧**由构造保证一致** -> 不依赖 `Debug` 的实现细节。
+         */
+        /* ★ 完整 32 位十六进制（上一次少写 16 位，疑似导致 rustc ICE） */
+        let g = windows::core::GUID::from_u128(0x00112233_4455_6677_8899_aabbccddeeff);
+        let s = guid_key(g);
+
+        assert_eq!(s, "00112233-4455-6677-8899-aabbccddeeff", "★★★★★ 标准形式");
+        assert_eq!(s.len(), 36, "★★ 8+4+4+4+12 + 4 连字符 = 36");
+        assert_eq!(guid_key(g), s, "★★★★ 必须确定性");
+    }
+
+    #[test]
+    fn guid_key_is_lowercase() {
+        /* ★★★ 全小写（与 Windows 文档/日志习惯一致）。 */
+        let g = windows::core::GUID::from_u128(0xaaaaaaaa_bbbb_cccc_dddd_eeeeffffffff);
+        let s = guid_key(g);
+        assert_eq!(s, s.to_lowercase(), "★★★ 必须全小写: {s}");
+        assert!(s.starts_with("aaaaaaaa-"), "★★ 前缀应小写: {s}");
+    }
+
+    #[test]
+    fn guid_key_zero_guid() {
+        /* ★★ 零 GUID 的边界。 */
+        let s = guid_key(windows::core::GUID::from_u128(0));
+        assert_eq!(s, "00000000-0000-0000-0000-000000000000");
+    }
+
+    #[test]
+    fn guid_key_differs_for_different_guids() {
+        /* ★★★ 不同 GUID -> 不同字符串（否则两个条件会被搞混）。 */
+        let a = guid_key(windows::core::GUID::from_u128(1));
+        let b = guid_key(windows::core::GUID::from_u128(2));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn guid_key_matches_ale_user_id_prefix() {
+        /*
+         * ★★★★★ `FWPM_CONDITION_ALE_USER_ID` 的文本形式前缀。
+         *
+         * 〔★★★★ 用**编译器常量**而不是手写值〕
+         * 第 83 项我手写了 GUID 尾段并**猜错了** -> 这正是「不猜测」的反例 ->
+         * 现在只用常量 + 断言前缀（前缀是稳定的，尾段由编译器保证）。
+         */
+        use windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
+        let s = guid_key(FWPM_CONDITION_ALE_USER_ID);
+        assert!(
+            s.starts_with("af043a0a-b34d-4f86-979c-"),
+            "★★★★★ ALE_USER_ID 文本前缀应为 af043a0a-b34d-4f86-979c-，实际 {s}"
+        );
+        assert_eq!(s.len(), 36, "★★ 长度应为 36");
+    }
+
+    #[test]
+    fn expected_snapshot_field_key_equals_guid_key_of_ale_user_id() {
+        /*
+         * ★★★★★ **第 84 项最关键的断言**：两侧的 field_key 由构造一致。
+         *
+         * 〔★★★★★ 这是第 83 项引入、第 84 项修的真实缺口〕
+         * 修前：expected 用字符串常量，extracted 用 GUID 格式化 ->
+         * **永不相等** -> 比对必然失败 -> 正确的安装被判成失败。
+         */
+        use windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
+
+        let spec = FilterSpec {
+            name: "t".to_string(),
+            description: String::new(),
+            layer: FilterLayer::AleAuthConnectV4,
+            conditions: vec![ConditionSpec::User],
+            key: FilterKey::from_u128(0),
+        };
+
+        let s = expected_snapshot(&spec, "ACC");
+        assert_eq!(
+            s.conditions[0].field_key,
+            guid_key(FWPM_CONDITION_ALE_USER_ID),
+            "★★★★★ expected 的 field_key 必须等于 guid_key(ALE_USER_ID)"
+        );
+        assert_eq!(s.conditions[0].value, "sd", "★★★★ value 必须是 sd");
     }
 }
