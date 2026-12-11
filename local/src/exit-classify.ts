@@ -36,15 +36,27 @@
  * 用关键词判断会把这类输出误判成拒绝。
  *
  * ══════════════════════════════════════════════════
- * 三路优先级（顺序不能反）
+ * 三路优先级（第 91 项**重排了顺序**）
  * ══════════════════════════════════════════════════
  *
- * ① 沙箱进程退出码（最强，先看）
- * ② 沙箱内部失败标记 stderr 前缀
- * ③ 命令自身退出码
+ * ★★★★★ 旧顺序（**已废弃**）：①退出码 -> ②stderr 前缀 -> ③命令退出码
+ * 〔★★★★ 为什么废弃〕退出码与「命令自己的退出码」**是同一个数** ->
+ * 把「退出码」放第一位等于**先看一个不可信的信号** ->
+ * 用户命令 `exit 126` 被误判成「沙箱拒绝」。
+ *
+ * ★★★★★ 新顺序：
+ * ⓪ 沙箱**故障** stderr 前缀（`jlc-sandbox: `）—— **最强的来源证据**
+ * ① 沙箱进程退出码 125/126 —— **但必须有前缀才算数**
+ * ② 命令自身退出码
  *
  * 〔为什么 ① 先于 ②〕退出码是**离散的、由我们控制的**信号；
- * 前缀是**文本**，可能被命令的输出伪造。离散信号优先。
+ * 〔★★★★★ 第 91 项反转了这里原来的结论〕
+ * **原结论**：「前缀是文本、可能被伪造 -> 离散信号（退出码）优先」。
+ * **为什么原结论错**：**退出码同样能被伪造** —— 用户命令 `exit 126` 与
+ * 「沙箱拒绝」位数值完全相同 -> 离散信号并不比前缀更可信。
+ * **→ 正确判据不是「谁优先」，而是「哪个能证明来源」。**
+ * 实测：沙箱失败路径**必然**打印 `jlc-sandbox: `（见 `main.rs` 的 `Err(e)` 分支），
+ * 而用户 `exit 125/126` **不会** -> **前缀才是来源证据** -> 前缀优先。
  */
 
 // ── 退出码约定 ──────────────────────────────────────
@@ -97,7 +109,13 @@ export interface Classification {
    * 〔为什么要有这个字段〕事后要能回答"为什么这条被判成沙箱失败"。
    * 只给结论不给依据，等于无法复核。
    */
-  basis: 'exit-code' | 'stderr-prefix' | 'exit-code-other' | 'no-exit-code';
+  basis:
+    | 'exit-code'
+    | 'stderr-prefix'
+    | 'exit-code-other'
+    | 'no-exit-code'
+    /** ★★★★★ 退出码是 125/126 但 **无 stderr 前缀** -> 数字不可信（第 91 项）。 */
+    | 'exit-code-ambiguous';
 }
 
 /** 判定的输入（只取需要的字段，便于测试）。 */
@@ -115,34 +133,87 @@ export interface ClassifyInput {
 /**
  * 三路判定。
  *
- * 〔顺序〕
- *   ① 退出码 125 → sandbox-failed
- *   ② 退出码 126 → denied
- *   ③ stderr 以沙箱前缀开头 → sandbox-failed
+ * 〔顺序（第 91 项调整）〕
+ *   ⓪ stderr 以沙箱前缀开头 → sandbox-failed  **（必须在 125/126 之前）**
+ *   ① 退出码 125 但**无前缀** → command-failed（数字不可信，basis=exit-code-ambiguous）
+ *   ② 退出码 126 但**无前缀** → command-failed（同理）
+ *   ③ 无退出码 → sandbox-failed
  *   ④ 退出码 0 → succeeded
  *   ⑤ 其它 → command-failed
  *
- * 〔注意 ③ 的位置〕它在 0 之前。
+ * 〔★★★★★ 为什么 ⓪ 必须在 ①②③ 之前（第 91 项修的真实缺陷）〕
+ * 退出码是**单一整数**，无法表达「谁设的」->
+ * 用户命令 `exit 125/126` 与沙箱的 125/126 **数字完全相同**。
+ * 旧实现先判数字 -> **用户命令 exit 126 被误判成「被沙箱拒绝」**。
+ * **→ 用 stderr 前缀（沙箱失败路径必然打印 `jlc-sandbox: `）区分来源。**
+ *
+ * 〔注意 ⓪ 的位置〕它在 0 之前。
  * 因为沙箱可能在**命令成功但收尾失败**时返回 0 并打前缀
  * （例如 ACL 撤销失败）—— 那种情况必须报"沙箱问题"而不是"成功"。
+ * 〔★★★★ 而且它也在 125/126 之前 —— 那才是第 91 项的核心修复。〕
  */
 export function classify(input: ClassifyInput): Classification {
   const { exitCode, stderr } = input;
 
-  // ① 沙箱自身失败
-  if (exitCode === EXIT_SANDBOX_FAILED) {
-    return { class: 'sandbox-failed', exitCode, basis: 'exit-code' };
-  }
-
-  // ② 被沙箱拒绝
-  if (exitCode === EXIT_SANDBOX_DENIED) {
-    return { class: 'denied', exitCode, basis: 'exit-code' };
-  }
-
-  // ③ 沙箱内部失败标记（stderr 前缀）
+  // ⓪ ★★★★★ 沙箱内部失败标记（stderr 前缀）—— **必须在 125/126 之前**
+  //
+  // 〔★★★★★ 为什么必须在前面（第 91 项修的真实缺陷）〕
+  // 退出码是**单一整数**，无法表达「谁设的」->
+  // 用户命令自己 `exit 125` / `exit 126` 与「沙箱失败」/「沙箱拒绝」**数字完全相同**。
+  //
+  // 〔★★★★ 旧实现〕先判 `exitCode === 125/126` ->
+  // **用户命令 `exit 126` 被直接判成 denied** -> 上层去改策略/降级 -> 而实际只是命令失败。
+  //
+  // 〔★★★ 为什么 stderr 前缀是**可靠**的判据〕
+  // `sandbox/src/main.rs` 的沙箱失败路径**总是**打印 `jlc-sandbox: {e}`：
+  // ```rust
+  // Err(e) => { eprintln!("jlc-sandbox: {e}"); ExitCode::from(EXIT_SANDBOX_FAILED) }
+  // ```
+  // -> 「沙箱自己产生 125」**必然**带前缀；「命令自己 exit 125」**不会**带。
+  // **-> 用前缀区分来源，而不是靠数字。**
+  //
+  // 〔★★ 与 Rust 侧 `classify_exit(code, from_sandbox)` 的对应关系〕
+  // Rust 侧由**产生退出码的地方**显式传 `from_sandbox`；
+  // TS 侧拿不到那个参数 -> 用**可观测的等价信号**（stderr 前缀）推断。
+  // **两条路径得到同一个结论。**
   if (hasSandboxPrefix(stderr)) {
     return { class: 'sandbox-failed', exitCode, basis: 'stderr-prefix' };
   }
+
+  // ① 沙箱自身失败（**仅在无前缀时**才靠数字 —— 见下方「保守降级」）
+  if (exitCode === EXIT_SANDBOX_FAILED) {
+    /*
+     * ★★★★★ 走到这里说明：**退出码是 125 但 stderr 无沙箱前缀**。
+     *
+     * 〔★★★★ 两种可能，无法区分〕
+     * · 用户命令自己 `exit 125`
+     * · 沙箱失败但**前缀被截断/丢失**（如 stderr 截断、命令自己清空了 stderr）
+     *
+     * 〔★★★★★ 保守选择：按 **command-failed** 处理〕
+     * 理由：「把命令失败误报成沙箱失败」比反过来更危险 ——
+     * 前者会让上层以为「沙箱坏了」-> 去降级/重试/改配置，
+     * 而实际只是命令自己退出了 125。
+     * **-> 宁可漏报沙箱问题，也不误报。**
+     *
+     * 〔★★★ 但**保留** 125 这个退出码〕调用方仍能看到数字，
+     * 结合 `basis: 'exit-code-ambiguous'` 判断「这个 125 不可信」。
+     */
+    return { class: 'command-failed', exitCode, basis: 'exit-code-ambiguous' };
+  }
+
+  // ② 被沙箱拒绝（同理：无前缀时不信任数字）
+  if (exitCode === EXIT_SANDBOX_DENIED) {
+    /*
+     * ★★★★★ 与 ① 同理：无前缀的 126 **不可信**。
+     *
+     * 〔★★★★ 为什么这里也保守〕用户命令 `exit 126` 很常见
+     * （例如某些工具用 126 表示「命令不可执行」，与 shell 约定一致）。
+     */
+    return { class: 'command-failed', exitCode, basis: 'exit-code-ambiguous' };
+  }
+
+  // ③ 沙箱**拒绝**的可靠信号（无退出码 126 但 stderr 有前缀已在 ⓪ 处理）——
+  // 这里无需再判。
 
   // ④ 没跑起来（spawn 失败 / 被信号杀）
   if (exitCode === null) {

@@ -7,6 +7,7 @@
  */
 
 import { test } from 'node:test';
+import { recoveryHint } from '../src/exit-classify.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -89,16 +90,36 @@ test('★★★ 命令自己失败 → command-failed', { timeout: TEST_TIMEOUT 
   assert.equal(r.basis, 'exit-code-other');
 });
 
-test('★★★ 退出码 125 → sandbox-failed', { timeout: TEST_TIMEOUT }, async () => {
+test('★★★★★ 用户命令 exit 125（无前缀）-> command-failed（第 91 项反转）', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * ★★★★★ **这条测试原本是「误判的活证据」。**
+   *
+   * 〔旧断言〕`process.exit(125)` -> `sandbox-failed`。
+   * 〔★★★★ 为什么那是错的〕这里 125 是**用户命令自己**退出的 ——
+   * 只是**数字碰巧等于**沙箱约定的 125 ->
+   * 断言成 `sandbox-failed` 等于**把命令失败误报成沙箱坏了** ->
+   * 上层会去降级/重试/改配置。
+   *
+   * 〔★★★★ 第 91 项修法〕退出码 125 但 **stderr 无沙箱前缀** -> 判 `command-failed`
+   * + `basis = exit-code-ambiguous`（数字不可信）。
+   */
   const r = await run([nodeExe, '-e', 'process.exit(125)']);
-  assert.equal(r.class, 'sandbox-failed');
-  assert.equal(r.basis, 'exit-code');
+  assert.equal(r.exitCode, 125, '★★ 退出码保留原值');
+  assert.equal(r.class, 'command-failed', '★★★★★ 命令自己 exit 125 不是沙箱失败');
+  assert.equal(r.basis, 'exit-code-ambiguous', '★★★★ 数字不可信');
 });
 
-test('★★★ 退出码 126 → denied', { timeout: TEST_TIMEOUT }, async () => {
+test('★★★★★ 用户命令 exit 126（无前缀）-> command-failed（第 91 项反转）', { timeout: TEST_TIMEOUT }, async () => {
+  /*
+   * ★★★★★ 与上一条同理 —— 这条原本断言 `denied`，也是**误判的活证据**。
+   *
+   * 〔★★★★ 现实影响〕很多工具用 126 表示「命令不可执行」（shell 约定）->
+   * 把它判成「被沙箱拒绝」会让上层**去改策略/降级权限**，而实际只是命令不可执行。
+   */
   const r = await run([nodeExe, '-e', 'process.exit(126)']);
-  assert.equal(r.class, 'denied');
-  assert.equal(r.basis, 'exit-code');
+  assert.equal(r.exitCode, 126, '★★ 退出码保留原值');
+  assert.equal(r.class, 'command-failed', '★★★★★ 命令自己 exit 126 不是沙箱拒绝');
+  assert.equal(r.basis, 'exit-code-ambiguous', '★★★★ 数字不可信');
 });
 
 test('★★★ 命令不存在 → sandbox-failed（不是 command-failed）', { timeout: TEST_TIMEOUT }, async () => {
@@ -177,14 +198,30 @@ test('★★★ jlc-sandbox-note: 前缀不影响分类', { timeout: TEST_TIMEOU
 // ★★ hint
 // ══════════════════════════════════════════════════
 
-test('★★ denied 的 hint 说明可以升权', { timeout: TEST_TIMEOUT }, async () => {
-  const r = await run([nodeExe, '-e', 'process.exit(126)']);
-  assert.match(r.hint, /升权重试/);
+test('★★★★ denied 的 hint 说明可以升权（第 91 项：改为直测函数）', () => {
+  /*
+   * ★★★★★ **这条测试原本依赖一个误判**。
+   *
+   * 〔旧写法〕`process.exit(126)` -> 断言 hint 含「升权重试」。
+   * 〔★★★★ 为什么那条不成立（第 91 项）〕用户命令 `exit 126` **不再**被判成 `denied`
+   * -> 那条路根本产不出 denied 的 hint -> 断言会失败。
+   *
+   * 〔★★★★ 更重要的是：那条测试断言的是「误判带来的假象」〕
+   * 真实环境里**沙箱拒绝**的 hint 才是要验的 ->
+   * **直接测 `recoveryHint('denied', ...)`** —— 不依赖任何误判路径。
+   */
+  const h = recoveryHint('denied', 'workspace-write');
+  assert.match(h, /升权重试/);
+  assert.match(h, /workspace-write/);
 });
 
-test('★★ sandbox-failed 的 hint 说明"命令没有运行"', { timeout: TEST_TIMEOUT }, async () => {
-  const r = await run([nodeExe, '-e', 'process.exit(125)']);
-  assert.match(r.hint, /命令没有运行/);
+test('★★★★ sandbox-failed 的 hint 说明"命令没有运行"（第 91 项：改为直测函数）', () => {
+  /*
+   * ★★★★ 与上一条同理：用户命令 `exit 125` **不再**被判成 `sandbox-failed` ->
+   * 旧写法依赖误判 -> 改为**直接测函数**。
+   */
+  const h = recoveryHint('sandbox-failed', 'workspace-write');
+  assert.match(h, /命令没有运行/);
 });
 
 test('★★★ succeeded / command-failed 没有"恢复"提示（但可能有网络提示）', { timeout: TEST_TIMEOUT }, async () => {
@@ -215,7 +252,8 @@ test('★★★ 网络未强制时 hint 里带上这条事实', { timeout: TEST_
   assert.match(r.hint, /不要假设网络被隔离/);
 });
 
-test('★★ hint 里带上了模式名', { timeout: TEST_TIMEOUT }, async () => {
-  const r = await run([nodeExe, '-e', 'process.exit(126)']);
-  assert.match(r.hint, /workspace-write/);
+test('★★★★ hint 里带上了模式名（第 91 项：改为直测函数）', () => {
+  /* ★★★ 同样改为直测 —— 不依赖会因误判修复而改变的分类路径。 */
+  assert.match(recoveryHint('denied', 'workspace-write'), /workspace-write/);
+  assert.match(recoveryHint('sandbox-failed', 'workspace-write'), /workspace-write/);
 });

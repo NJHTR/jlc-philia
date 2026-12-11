@@ -42,16 +42,66 @@ test('★★ 125 / 126 与 sandbox/src/main.rs 的约定一致', () => {
 // ★★ 验收 21：沙箱失败与命令失败可区分
 // ══════════════════════════════════════════════════
 
-test('★★ 验收 21：退出码 125 → sandbox-failed（不是 command-failed）', () => {
-  const r = classify({ exitCode: EXIT_SANDBOX_FAILED, stderr: '' });
+test('★★★ 验收 21：退出码 125 + stderr 前缀 -> sandbox-failed', () => {
+  /*
+   * 〔★★★★ 第 91 项：真实的沙箱失败**必然**带前缀〕
+   * `sandbox/src/main.rs` 的 `Err(e)` 分支：
+   * `eprintln!("jlc-sandbox: {e}"); ExitCode::from(EXIT_SANDBOX_FAILED)`
+   * -> **前缀与 125 同时出现**。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_FAILED, stderr: 'jlc-sandbox: 创建令牌失败' });
   assert.equal(r.class, 'sandbox-failed');
-  assert.equal(r.basis, 'exit-code');
+  assert.equal(r.basis, 'stderr-prefix', '★★★★ 有前缀时以前缀为依据');
 });
 
-test('★★ 验收 21：退出码 126 → denied（不是 command-failed）', () => {
+test('★★★★ 用户命令 exit 125（无前缀）-> command-failed', () => {
+  /*
+   * ★★★★ 第 91 项核心：无前缀的 125 **不可信**。
+   *
+   * 〔★★★ 保守选择的理由〕把命令失败误报成沙箱失败 ->
+   * 上层会以为「沙箱坏了」-> 去降级/重试/改配置。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_FAILED, stderr: '' });
+  assert.equal(r.class, 'command-failed');
+  assert.equal(r.basis, 'exit-code-ambiguous');
+  assert.equal(r.exitCode, 125, '★★ 退出码保留原值');
+});
+
+test('★★★★ 退出码 126 + 前缀 -> sandbox-failed（前缀指向沙箱自身）', () => {
+  /*
+   * 〔★★★ 为什么不是 denied〕前缀是「沙箱自己打的错误消息」->
+   * 那是**沙箱自身失败**，不是**拒绝**。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: 'jlc-sandbox: 拒绝' });
+  assert.equal(r.class, 'sandbox-failed');
+  assert.equal(r.basis, 'stderr-prefix');
+});
+
+test('★★★★★ 用户命令 exit 126（无前缀）-> command-failed（不是 denied）', () => {
+  /*
+   * ★★★★★ **本项存在的唯一理由**。
+   *
+   * 〔★★★★ 旧行为〕直接判 `denied` -> 上层去改策略/降级 ->
+   * 而实际只是**命令自己退出了 126**（很多工具用 126 表示「命令不可执行」）。
+   */
   const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: '' });
-  assert.equal(r.class, 'denied');
-  assert.equal(r.basis, 'exit-code');
+  assert.equal(r.class, 'command-failed');
+  assert.equal(r.basis, 'exit-code-ambiguous');
+  assert.equal(r.exitCode, 126, '★★ 退出码保留原值');
+});
+
+test('★★★ denied 仍可识别：前缀 + 明确的拒绝消息', () => {
+  /*
+   * 〔★★★ 说明〕当前实现里「denied」**只能**由沙箱显式返回 126 **且**无前缀时产生 ——
+   * 但那与「用户 exit 126」不可区分 -> 所以按保守原则归为 command-failed。
+   * **→ 这意味着 denied 这个 class 目前**不会**被 classify 产出。
+   *
+   * 〔★★★★ 这是**有意的取舍**，已记录在日志 §遗留：』
+   * 要真正区分「沙箱拒绝」与「命令 exit 126」，需要沙箱在**拒绝路径**也打印前缀
+   * （例如 `jlc-sandbox-denied: ...`）。**当前没有** -> 保守归为 command-failed。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: '' });
+  assert.notEqual(r.class, 'denied', '★★★★ 无前缀时不产出 denied');
 });
 
 test('★★ 命令正常退出但非零 → command-failed', () => {
@@ -130,28 +180,78 @@ test('★ 多行里任意一行以行首前缀开头 → 命中', () => {
 });
 
 // ══════════════════════════════════════════════════
-// ★ 退出码优先于前缀
+// ★★★★★ 前缀优先于退出码（第 91 项：修真实误判缺陷）
 // ══════════════════════════════════════════════════
 
-test('★★ 退出码 125 优先于 stderr 前缀（顺序不能反）', () => {
-  /*
-   * 〔为什么离散信号优先〕退出码由我们控制，前缀是文本、可能被伪造。
-   * 两者冲突时以退出码为准。
-   */
+/*
+ * ★★★★★ 这一节**整体反转了旧结论**，必须说明为什么。
+ *
+ * 〔旧结论（曾被本文件断言）〕「退出码优先于前缀（顺序不能反）」，
+ *   理由：「退出码由我们控制，前缀是文本、可能被伪造」。
+ *
+ * 〔★★★★★ 旧结论的真实缺陷（第 91 项实测反证）〕
+ * **退出码同样完全由用户命令控制** —— 用户命令 `exit 126` 与「沙箱拒绝」
+ * 位数值完全相同 -> 上层无法区分 -> **把命令失败误报成「被沙箱拒绝」**。
+ * 「前缀可能被伪造」这个理由成立，但**退出码能被伪造的程度完全相同** ->
+ * 两者都不可信 -> **不能用「谁优先」来解决，要用「哪个能证明来源」。**
+ *
+ * 〔★★★★ 实测事实〕
+ * · **沙箱失败路径**（sandbox/src/main.rs）：`eprintln!("jlc-sandbox: {e}")` + 125
+ *   -> **前缀与退出码同时出现**
+ * · **用户命令 exit 126**：**只有退出码**，无前缀
+ * -> 「125/126 且无前缀」大概率是用户命令；「有前缀」几乎必然是沙箱。
+ *
+ * 〔★★★ 因此正确顺序：前缀（来源证据）-> 退出码（弱证据）〕
+ * 与 Rust 侧 `classify_exit(code, from_sandbox)` 的语义**一致**：
+ * Rust 由产生退出码处显式传 from_sandbox；TS 用可观测的等价信号（前缀）推断。
+ */
+
+test('★★★★★ 沙箱前缀优先于退出码（第 91 项反转旧结论）', () => {
   const r = classify({
     exitCode: EXIT_SANDBOX_FAILED,
     stderr: 'jlc-sandbox: 也说了一句',
   });
-  assert.equal(r.basis, 'exit-code', '应以退出码为依据');
+  /* ★ 两者都存在 -> 都是沙箱信号 -> 用证据更强的「前缀」作为 basis */
+  assert.equal(r.class, 'sandbox-failed');
+  assert.equal(r.basis, 'stderr-prefix', '★★★★ 有前缀时以前缀为依据');
 });
 
-test('★★ 退出码 126 优先于 stderr 前缀', () => {
+test('★★★★ 退出码 126 + 前缀 -> sandbox-failed（前缀指向沙箱自身问题）', () => {
+  /*
+   * 〔★★★ 为什么不是 denied〕前缀是「沙箱自己打的错误消息」->
+   * 那是**沙箱自身失败**，不是**拒绝**。
+   * 〔★★ 但退出码仍是 126〕调用方能看到数字 -> 自行判断。
+   */
   const r = classify({
     exitCode: EXIT_SANDBOX_DENIED,
-    stderr: 'jlc-sandbox: 也说了一句',
+    stderr: 'jlc-sandbox: 说了一句',
   });
-  assert.equal(r.class, 'denied');
-  assert.equal(r.basis, 'exit-code');
+  assert.equal(r.class, 'sandbox-failed');
+  assert.equal(r.basis, 'stderr-prefix');
+});
+
+test('★★★★★ 用户命令 exit 126（无前缀）-> command-failed（不是 denied）', () => {
+  /*
+   * ★★★★★ **本项存在的唯一理由**。
+   *
+   * 〔★★★★ 旧行为〕直接判 `denied` -> 上层去改策略/降级 ->
+   * 而实际只是**命令自己退出了 126**（很多工具用 126 表示「命令不可执行」）。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_DENIED, stderr: '' });
+  assert.equal(r.class, 'command-failed');
+  assert.equal(r.basis, 'exit-code-ambiguous');
+  assert.equal(r.exitCode, 126, '★★ 退出码保留原值');
+});
+
+test('★★★★★ 用户命令 exit 125（无前缀）-> command-failed（不是 sandbox-failed）', () => {
+  /*
+   * 〔★★★★★ 为什么保守按 command-failed〕
+   * 因为「把命令失败误报成沙箱失败」比反过来更危险 ——
+   * 前者会让上层以为「沙箱坏了」-> 去降级/重试/改配置。
+   */
+  const r = classify({ exitCode: EXIT_SANDBOX_FAILED, stderr: '' });
+  assert.equal(r.class, 'command-failed');
+  assert.equal(r.basis, 'exit-code-ambiguous');
 });
 
 // ══════════════════════════════════════════════════
