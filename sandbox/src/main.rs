@@ -1211,16 +1211,8 @@ unsafe fn deny_delete_child_for_world(path: &Path) -> Res<()> {
 /// 本函数不改变行为，只是把这个事实显式记下来供后续调整。
 const _DELETE_CHILD_NOTE: () = ();
 
-/// 脚本类型（由扩展名决定）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScriptKind {
-    /// 可执行映像（PE）：直接 spawn。
-    Native,
-    /// 批处理：需要 cmd.exe。
-    Batch,
-    /// PowerShell：需要 powershell.exe。
-    PowerShell,
-}
+/* ★★★★★ 第 95 项：`ScriptKind` 与 `classify_script` 已移入库（`jlc_sandbox::process_tree`）。 */
+use jlc_sandbox::process_tree::{classify_script, descendants_from_snapshot, ScriptKind};
 
 /// 按 PATHEXT 在 PATH 里探测一个无扩展名的程序。
 ///
@@ -1289,20 +1281,7 @@ fn probe_with_pathext(program: &str) -> Option<PathBuf> {
 /// 〔为什么不搜索 PATH〕
 /// CreateProcessAsUserW 自己会按 PATH 搜索（lpApplicationName 为 null 时）。
 /// 我们只需要**改写**，不需要解析成绝对路径。
-fn classify_script(program: &str) -> ScriptKind {
-    /*
-     * 〔为什么要小写比较〕Windows 路径不区分大小写，
-     * 实际文件可能是 NPM.CMD。
-     */
-    let lower = program.to_ascii_lowercase();
-    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-        ScriptKind::Batch
-    } else if lower.ends_with(".ps1") {
-        ScriptKind::PowerShell
-    } else {
-        ScriptKind::Native
-    }
-}
+/* ★★★★★ classify_script 已移入库（见上方 use）。 */
 
 /// 把一条 argv 重写成"解释器 + 脚本 + 参数"。
 ///
@@ -1508,36 +1487,14 @@ fn snapshot_processes() -> Vec<(u32, u32)> {
 ///
 /// 〔为什么不递归只一遍〕用一个显式的待处理队列，避免踩爆栈；
 /// 同时用 visited 防环（理论上 PID 树无环，但快照可能不一致）。
+/// ★★★★★ `root` 的全部后代（深 -> 浅）。
+///
+/// 〔★★★★ 第 95 项：图遍历已移入库（`descendants_from_snapshot`）->
+/// 这里只负责**取快照**（不可测的那一步）。
+/// 〔★★★ 为什么这样拆〕`snapshot_processes()` 依赖真实系统进程 -> 测不了；
+/// 图遍历（环安全/多子进程/不含 root/深->浅）**完全可测** -> 移入库后被 11 个测试钉住。
 fn descendants_of(root: u32) -> Vec<u32> {
-    let procs = snapshot_processes();
-    let mut by_parent: std::collections::HashMap<u32, Vec<u32>> =
-        std::collections::HashMap::new();
-    for (pid, ppid) in procs {
-        by_parent.entry(ppid).or_default().push(pid);
-    }
-
-    let mut ordered: Vec<u32> = Vec::new();
-    let mut queue: Vec<u32> = vec![root];
-    let mut visited: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    while let Some(cur) = queue.pop() {
-        if !visited.insert(cur) {
-            continue;
-        }
-        if cur != root {
-            ordered.push(cur);
-        }
-        if let Some(children) = by_parent.get(&cur) {
-            for c in children {
-                queue.push(*c);
-            }
-        }
-    }
-    /*
-     * 反转：DFS 收集顺序是"浅→深"，反转后是"深→浅"。
-     * 这正好是我们要的杀顺序。
-     */
-    ordered.reverse();
-    ordered
+    descendants_from_snapshot(&snapshot_processes(), root)
 }
 
 /// 按 PID 树杀掉 root 的所有子孙 + root 自己。

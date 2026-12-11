@@ -37,6 +37,9 @@ pub mod recon;
 pub mod win_quote;
 // ★★★★★ 第 89 项：退出码语义分类（修「用户命令 exit 126 被误判成沙箱拒绝」）。
 pub mod exit_code;
+// ★★★★★ 第 95 项：进程树的纯逻辑（图遍历）+ 脚本类型判断。
+// 〔★★★ 原来在 main.rs（bin）-> 纯逻辑测不了。〕
+pub mod process_tree;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;
