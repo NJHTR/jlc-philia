@@ -35,6 +35,8 @@ pub mod recon;
 // ★★★★★ 第 88 项：Windows 命令行引号（CRT 规则 + cmd /s 规则）。
 // 来源：codex winutil.rs:76-112 + cmd_script.rs:6-19。
 pub mod win_quote;
+// ★★★★★ 第 89 项：退出码语义分类（修「用户命令 exit 126 被误判成沙箱拒绝」）。
+pub mod exit_code;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;

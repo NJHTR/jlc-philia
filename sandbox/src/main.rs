@@ -82,8 +82,8 @@ use jlc_sandbox::acl_repair;
  */
 use jlc_sandbox::recon;
 
-const EXIT_SANDBOX_FAILED: u8 = 125;
-const EXIT_SANDBOX_DENIED: u8 = 126;
+/* ★★★★★ 第 89 项：改为引用库里的同一份（避免两处漂移；design.md:2141-2142）。 */
+use jlc_sandbox::exit_code::{EXIT_SANDBOX_DENIED, EXIT_SANDBOX_FAILED};
 
 /// 沙箱策略。字段名与 docs/sandbox-language-choice.md §5.2 一致。
 #[derive(Debug, Deserialize)]
@@ -625,7 +625,16 @@ fn run() -> Res<u8> {
     unsafe { let _ = CloseHandle(token); }
     drop((logon_buf, ws_sid_buf, everyone_buf));
 
-    Ok(map_exit_code(code?))
+    /*
+     * ★★★★★ 第 89 项：这里的退出码来自**用户命令** -> `from_sandbox = false`。
+     *
+     * 〔★★★★ 关键修复〕原来直接 `map_exit_code(code?)` -> 用户命令 `exit 126`
+     * 会被上层当成「沙箱拒绝」-> **误判**。
+     *
+     * 〔★★★ 沙箱自己的失败走 `Err` 分支〕（见 `main()` 的 `Err(e)` 处理）->
+     * 那条路径的 125 才是**沙箱失败**。
+     */
+    Ok(classify_exit(code?, false).code)
 }
 
 /// 打开当前进程令牌。
@@ -727,15 +736,21 @@ unsafe fn sid_from_sddl(sddl: &str) -> Res<(Vec<u8>, PSID)> {
 }
 
 /// 被拒绝时统一映射到 126，其余原样透出。
+/*
+ * ★★★★★ 第 89 项：退出码语义分类已移入库（`jlc_sandbox::exit_code`）。
+ *
+ * 〔★★★★ 为什么移入库〕main.rs 是 bin -> `cargo test --lib` **编译不到它** ->
+ * 纯逻辑**测不了**（第 86/87 项修的同一类问题）。
+ *
+ * 〔★★★★★ 原实现的真实缺陷〕`map_exit_code` 把用户命令的退出码**原样透出** ->
+ * 用户命令 `exit 126` 会被上层当成「沙箱拒绝」-> **误判**。
+ * 〔★★★ 而 `docs/permission-sandbox-design.md:2160` 声称「误判：无」—— 那条是错的。〕
+ */
+use jlc_sandbox::exit_code::{classify_exit, map_spawn_failure, ExitClass};
+
+/* 兼容包装：既有的调用点按退出码判定 -> 保留这个名字。 */
 fn map_exit_code(code: u32) -> u8 {
-    // Windows 的 ERROR_ACCESS_DENIED = 5
-    if code == 5 {
-        EXIT_SANDBOX_DENIED
-    } else if code <= 255 {
-        code as u8
-    } else {
-        1
-    }
+    classify_exit(code, false).code
 }
 
 #[allow(dead_code)]
