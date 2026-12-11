@@ -501,11 +501,42 @@ pub fn grant_current_user_full_control(path: &std::path::Path) -> RepairOutcome 
 ///
 /// 〔怎么判断〕包 SID 的字符串形式以 `S-1-15-2-` 开头。
 /// 我们用 `ConvertSidToStringSidW` 转换后比对前缀。
+/// ★★★★★ 外来包 SID 的**文本前缀**（纯逻辑，可测）。
+///
+/// 〔★★★★ 来源〕Windows AppContainer / 包 SID 的固定前缀 ——
+/// `S-1-15-2-<package-id>`（`SECURITY_APP_PACKAGE_AUTHORITY` = 15，RID 2 = 包）
+///
+/// 〔★★★★ 为什么只删这一类（设计 §9.4）〕
+/// 其它 SID 可能是有意的授权 -> **盲删会把别人的合法权限弄坏**。
+///
+/// 〔★★★ 为什么前缀是 `S-1-15-2-` 而不是 `S-1-15-`〕
+/// `S-1-15-1-*` 是 **capability SID**（能力），不是包 SID ->
+/// 若只匹配 `S-1-15-` -> **会误删能力 ACE**。
+///
+/// ★★★★★ 本函数是**纯函数**（本项目第 7 次用「把不可观测的逻辑抽成可测纯函数」）。
+///
+/// 〔★★★★ 为什么必须纯〕
+/// 原函数要 `ConvertSidToStringSidW`（Win32）+ `LocalFree` ->
+/// 要测它必须构造真实 SID -> **测试依赖系统状态** ->
+/// 而**真正的逻辑**只是「字符串前缀判断」-> **抽出来后完全可测**。
+pub fn is_foreign_package_sid_text(txt: &str) -> bool {
+    txt.starts_with("S-1-15-2-")
+}
+
+/// 判断一个 SID 是否是「外来包 SID」。
+///
+/// 〔★★★ 本函数只做「SID -> 文本」的转换，判断逻辑在
+/// [`is_foreign_package_sid_text`] 里（可测）。〕
 fn is_foreign_package_sid(sid: PSID) -> bool {
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     unsafe {
         let mut s: PWSTR = PWSTR::null();
         if ConvertSidToStringSidW(sid, &mut s).is_err() {
+            /*
+             * 〔★★★ 转换失败 -> 返回 false（不删）〕
+             * 转换失败意味着我们**不知道**这是什么 SID ->
+             * 保守选择：**不删**（宁可留下外来 ACE，也不误删合法 ACE）。
+             */
             return false;
         }
         let mut len = 0usize;
@@ -515,7 +546,7 @@ fn is_foreign_package_sid(sid: PSID) -> bool {
         let slice = std::slice::from_raw_parts(s.0, len);
         let txt = String::from_utf16_lossy(slice);
         let _ = LocalFree(HLOCAL(s.0 as *mut c_void));
-        txt.starts_with("S-1-15-2-")
+        is_foreign_package_sid_text(&txt)
     }
 }
 
@@ -776,5 +807,169 @@ fn find_foreign_package_sids(path: &std::path::Path) -> Option<Vec<(Vec<u8>, Str
 
         let _ = LocalFree(HLOCAL(sd.0));
         Some(out)
+    }
+}
+
+/* ----------------------------------------------------------------
+ * 测试（第 86 项：本文件此前**零单测**，781 行无覆盖）
+ * ---------------------------------------------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* ──────────────────────────────────────────────────────────
+     * is_foreign_package_sid_text（纯函数）
+     * ────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn foreign_package_sid_prefix_is_matched() {
+        /*
+         * ★★★★★ 核心判据：`S-1-15-2-*` 是包 SID。
+         *
+         * 〔★★★★ 破坏这个判据的后果（两个方向）〕
+         * · 判据太宽（如只匹配 `S-1-15-`）-> **误删 capability ACE** ->
+         *   沙箱进程丢掉能力 -> **功能异常**
+         * · 判据太窄（如要求固定长度）-> **漏删外来包 ACE** ->
+         *   设计 §9.4 的「移除来源处的外来包 ACE」失效 ->
+         *   外部包仍能访问工作区 -> **隔离被绕过**
+         */
+        assert!(is_foreign_package_sid_text("S-1-15-2-1"));
+        assert!(is_foreign_package_sid_text("S-1-15-2-1234567890-1234567890-1234567890-1234567890"));
+        assert!(is_foreign_package_sid_text("S-1-15-2-")); /* 边界：只有前缀 */
+    }
+
+    #[test]
+    fn capability_sid_is_not_foreign_package() {
+        /*
+         * ★★★★★ `S-1-15-1-*` 是 **capability SID**，不是包 SID -> **不能删**。
+         *
+         * 〔★★★★ 这是最容易错的边界 —— 只写 `S-1-15-` 就会把能力也删掉〕
+         */
+        assert!(!is_foreign_package_sid_text("S-1-15-1-1"));
+        assert!(!is_foreign_package_sid_text("S-1-15-1-1234567890"));
+        assert!(!is_foreign_package_sid_text("S-1-15-3-1"), "S-1-15-3 也不是包");
+    }
+
+    #[test]
+    fn normal_user_sid_is_not_foreign_package() {
+        /* ★★★ 普通用户 / 组 SID 不能被误删。 */
+        assert!(!is_foreign_package_sid_text("S-1-5-21-1-2-3-1001"));
+        assert!(!is_foreign_package_sid_text("S-1-5-32-545"), "Users 组");
+        assert!(!is_foreign_package_sid_text("S-1-5-18"), "SYSTEM");
+        assert!(!is_foreign_package_sid_text("S-1-1-0"), "Everyone");
+    }
+
+    #[test]
+    fn malformed_sid_text_is_not_foreign_package() {
+        /*
+         * ★★★ 畸形输入 -> **不删**（保守）。
+         *
+         * 〔★★★★ 为什么保守是对的〕
+         * 判断不了就不动手 -> 宁可留下外来 ACE（可后续人工清理），
+         * 也不误删合法 ACE（可能破坏用户环境）。
+         */
+        assert!(!is_foreign_package_sid_text(""));
+        assert!(!is_foreign_package_sid_text("S-1-15-2"), "少了尾部连字符");
+        assert!(!is_foreign_package_sid_text("s-1-15-2-1"), "大小写敏感");
+        assert!(!is_foreign_package_sid_text("X-1-15-2-1"));
+        /*
+         * ★★★★★ 注意：`S-1-15-2-x` **是**包 SID（前缀匹配不看后缀）。
+         *
+         * 〔★★★★ 这条原本被我写成 `assert!(!...)` 且注释「前缀匹配不看后缀」——
+         *   **断言与注释自相矛盾**（注释说不看后缀，断言却要求 false）。
+         *   实测失败后修正：这是一个**正向**用例，不是畸形输入。
+         *   〔★★ 后缀非法与否由 Windows 的 SID 校验负责，本函数只判前缀。〕
+         */
+        assert!(
+            is_foreign_package_sid_text("S-1-15-2-x"),
+            "★★★★ 前缀匹配不看后缀 -> S-1-15-2-x 应被判为包 SID"
+        );
+    }
+
+    #[test]
+    fn prefix_match_is_position_zero_only() {
+        /*
+         * ★★★★★ 必须是**开头**匹配，不是「包含」。
+         *
+         * 〔★★★★ 若用 contains〕
+         * `S-1-5-21-...-S-1-15-2-1`（嵌入子串）会被误判 ->
+         * 虽然 SID 文本不会这样，但**判据应该精确**。
+         */
+        assert!(is_foreign_package_sid_text("S-1-15-2-1"));
+        assert!(
+            !is_foreign_package_sid_text("XS-1-15-2-1"),
+            "★★★★ 必须开头匹配，不能包含匹配"
+        );
+        assert!(!is_foreign_package_sid_text("prefix S-1-15-2-1"));
+    }
+
+    /* ──────────────────────────────────────────────────────────
+     * RepairOutcome 构造器（纯逻辑）
+     * ────────────────────────────────────────────────────────── */
+
+    #[test]
+    fn refused_outcome_is_never_verified() {
+        /*
+         * ★★★★★ `Refused` 必须 `completed=false` 且 `verified=false`。
+         *
+         * 〔★★★★ 为什么不能是 completed=true〕
+         * 拒绝修复 = **什么都没做** ->
+         * 若报 completed=true -> 调用方以为「修复已完成」-> **静默失败**。
+         */
+        let o = RepairOutcome::refused(Some(5));
+        assert!(!o.completed, "★★★★ 拒绝 -> completed 必须 false");
+        assert!(!o.verified, "★★★★ 拒绝 -> verified 必须 false");
+        assert_eq!(o.failure, Some(RepairFailure::Refused));
+        assert_eq!(o.ace_count_before, Some(5));
+        assert_eq!(o.ace_count_after, Some(5), "★★ 拒绝 -> ACE 数不变");
+    }
+
+    #[test]
+    fn grant_failed_outcome_is_never_verified() {
+        /* ★★★★ `GrantFailed` 同理：没改成 -> 不能报 verified。 */
+        let o = RepairOutcome::grant_failed(None);
+        assert!(!o.completed, "★★★★ 授权失败 -> completed 必须 false");
+        assert!(!o.verified, "★★★★ 授权失败 -> verified 必须 false");
+        assert_eq!(o.failure, Some(RepairFailure::GrantFailed));
+        assert_eq!(o.ace_count_before, None);
+        assert_eq!(o.ace_count_after, None);
+    }
+
+    #[test]
+    fn failure_variants_are_distinct() {
+        /*
+         * ★★★★ 三个变体必须能区分 —— 调用方据此决定退出码。
+         *
+         * 〔★★★★ 为什么不能合并〕
+         * `Refused` -> 退出码 126（沙箱拒绝）
+         * 其它 -> 退出码 125（沙箱失败）
+         * **→ 合并了会让调用方误判「是策略拒绝还是执行失败」。**
+         */
+        assert_ne!(RepairFailure::Refused, RepairFailure::GrantFailed);
+        assert_ne!(RepairFailure::GrantFailed, RepairFailure::VerificationFailed);
+        assert_ne!(RepairFailure::Refused, RepairFailure::VerificationFailed);
+    }
+
+    #[test]
+    fn verification_failed_is_the_dangerous_kind() {
+        /*
+         * ★★★★★ `VerificationFailed` 是「completed=true 但 verified=false」。
+         *
+         * 〔★★★★ 为什么最危险〕
+         * API 说成功 -> 若只看 `completed` -> **以为修好了** ->
+         * 但权限没变 -> **隔离没生效**。
+         * **→ 文档明确说「只有 verified 能作为成功依据」。**
+         */
+        let o = RepairOutcome {
+            completed: true,
+            verified: false,
+            ace_count_before: Some(3),
+            ace_count_after: Some(3),
+            failure: Some(RepairFailure::VerificationFailed),
+        };
+        assert!(o.completed, "★★ API 说成功");
+        assert!(!o.verified, "★★★★ 但验证失败 -> 不能当成功");
+        assert_eq!(o.failure, Some(RepairFailure::VerificationFailed));
     }
 }

@@ -62,7 +62,16 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
 };
 
-mod acl_repair;
+/*
+ * ★★★★★ 第 86 项：`acl_repair` 已移入库（`pub mod acl_repair`）->
+ * 这里改为**引用库**而不是编译第二份。
+ *
+ * 〔★★★★ 为什么（修的真实缺口）〕
+ * 原先是 `mod acl_repair;` -> 该模块**只属于 CLI** ->
+ * `cargo test --lib` **编译不到它** -> **781 行零单测**。
+ * 移入库后：①测试可执行 ②不会编译两份 ③库的测试能保护 CLI。
+ */
+use jlc_sandbox::acl_repair;
 /* A10：模块在 lib.rs 里，bin 通过 use 引用，避免编译两份 */
 mod recon;
 

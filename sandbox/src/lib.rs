@@ -23,6 +23,10 @@ pub mod deny_read_state;
 pub mod acl_grant;
 pub mod deny_ace;
 pub mod acl_win;
+// ★★★★★ 第 86 项：从 bin 移入 lib —— 原先是 `mod acl_repair;`（只属于 CLI），
+// 781 行**零单测**，1170 个库测试完全覆盖不到它。移入 lib 后其测试可被
+// `cargo test --lib` 执行。
+pub mod acl_repair;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;

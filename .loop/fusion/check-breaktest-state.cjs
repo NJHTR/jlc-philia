@@ -110,6 +110,7 @@ const MAPPING = {
   '.bt-backup-extract': 'sandbox/src/wfp.rs',
   '.bt-backup-guid': 'sandbox/src/wfp.rs',
   '.bt-backup-teardown': 'sandbox/src/ipc_pipe.rs',
+  '.bt-backup-aclrep': 'sandbox/src/acl_repair.rs',
   '.bt-backup-setem': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g4w-p': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ace916-d': 'sandbox/src/deny_ace.rs',
