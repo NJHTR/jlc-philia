@@ -32,6 +32,9 @@ pub mod acl_repair;
 //    bin 通过 use 引用，避免编译两份」—— 但当时 recon **并不**在 lib.rs 里。
 //    本项才真正把它放进 lib，那条注释才成立。〕
 pub mod recon;
+// ★★★★★ 第 88 项：Windows 命令行引号（CRT 规则 + cmd /s 规则）。
+// 来源：codex winutil.rs:76-112 + cmd_script.rs:6-19。
+pub mod win_quote;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;

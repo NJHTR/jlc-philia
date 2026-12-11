@@ -1324,16 +1324,20 @@ fn resolve_script_command(command: &[String]) -> Vec<String> {
              * 实测（probe-cmd ②）用的是 cmd.exe /c "npm --version" ——
              * 即一整条字符串作为单个参数。
              */
-            let mut out = vec![cmd_exe(), "/d".into(), "/c".into()];
             /*
-             * 〔为什么用探测到的绝对路径替换 argv[0]〕
-             * 相对名会被 cmd 再搜索一次，两次搜索的 PATH 可能不同
-             * （cmd 会重新读环境）。用绝对路径消除这个不确定性。
+             * 〔★★★★★ 第 88 项：`build_batch_command_line` 现在返回**完整命令行**〕
+             * 旧实现返回「只有脚本那一段」-> 调用方 push 进 `[cmd, /d, /c]`。
+             * 新实现内部已经拼好 `"cmd.exe" /s /c "<script>"`（照 codex）->
+             * 直接包成单元素 `Vec`。
+             *
+             * 〔★★★ 为什么必须是**单个元素**〕
+             * `CreateProcessAsUserW` 的 `lpCommandLine` 是**一整条字符串** ->
+             * 我们返回 `Vec<String>` 但最后会拼成命令行 ->
+             * 单元素保证「不会再被逐参数转义一次」。
              */
             let mut rewritten: Vec<String> = vec![effective.clone()];
             rewritten.extend(command.iter().skip(1).cloned());
-            out.push(build_batch_command_line(&rewritten));
-            out
+            vec![build_batch_command_line(&rewritten)]
         }
         ScriptKind::PowerShell => {
             /*
@@ -1354,9 +1358,52 @@ fn resolve_script_command(command: &[String]) -> Vec<String> {
     }
 }
 
-/// 拼出给 cmd /c 的一条命令行。
+/// ★★★★★ 拼出给 `cmd.exe` 的一条命令行（第 88 项：改用 `/s` 方式）。
+///
+/// 来源：codex `cmd_script.rs:6-19`（`cmd_script_command_line`）。
+///
+/// 〔★★★★★ 旧实现的**真实缺陷：命令注入**〕
+/// 旧实现：`command.iter().map(|p| quote(p)).join(" ")` -> 逐参数 CRT 转义再拼 ->
+/// 结果交给 `cmd /d /c <string>`。
+/// **问题**：cmd.exe 会**再解析一遍**这条字符串 ->
+/// `& | > < % ^ ( )` 都是 cmd 的元字符 ->
+/// 用户参数里的 `x & calc.exe` 会被**当成两条命令**执行。
+/// 〔★★★ 而 `quote` 只保护空格/制表/引号 -> **不保护这些元字符**。〕
+///
+/// 〔★★★★ codex 的解法（本项照抄）〕
+/// 用 **`/s`** 开关 —— codex 注释原文：
+/// > The script is shell syntax. CRT argument escaping would introduce
+/// > literal backslashes before its quotes. With /s, cmd strips exactly
+/// > the outer pair.
+///
+/// 〔★★★★ 两种做法对比〕
+/// · **错**（旧）：逐参数 CRT 转义再拼 -> 引号前出现**字面反斜杠** ->
+///   参数里多出反斜杠；且 cmd 元字符未被保护
+/// · **对**（新）：`"cmd.exe" /s /c "<整条脚本>"` -> cmd 只剥掉最外层一对引号
+///
+/// 〔★★★ 为什么这不引入注入〕
+/// 外层是**一对引号**包住整条脚本 -> `/s` 让 cmd **只剥最外层** ->
+/// 内层内容原样交给脚本解释器 -> 与 codex 完全一致的做法。
 fn build_batch_command_line(command: &[String]) -> String {
-    command.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ")
+    /*
+     * 〔★★ 拼成 `[cmd, /c, script]` 再走库的 `cmd_script_command_line`〕
+     * 这样「格式」本身也被库的测试覆盖（含 /s、含拒绝条件）。
+     */
+    let argv: Vec<String> = vec![
+        cmd_exe(),
+        "/c".to_string(),
+        jlc_sandbox::win_quote::argv_to_command_line(command),
+    ];
+
+    match jlc_sandbox::win_quote::cmd_script_command_line(&argv) {
+        Some(line) => line,
+        /*
+         * 〔★★★ 兜底：不可能走到（cmd_exe 不含引号，script 是我们拼的）〕
+         * 但仍**如实返回** CRT 转义结果而不是 panic ->
+         * 保持「不崩」优先。
+         */
+        None => jlc_sandbox::win_quote::argv_to_command_line(command),
+    }
 }
 
 /// cmd.exe 的路径。
@@ -1808,11 +1855,24 @@ unsafe fn spawn_with_token(token: HANDLE, command: &[String], policy: &Policy) -
 }
 
 /// 给命令行参数加引号（Windows 需要）。
+/// ★★★★★ 给单个参数加引号（CRT / `CommandLineToArgvW` 规则）。
+///
+/// 〔★★★★★ 第 88 项：改为委托库函数（原来这里是**有缺陷的实现**）〕
+/// 旧实现：
+/// ```rust
+/// if !s.contains(' ') && !s.contains('\t') && !s.contains('"') { return s.to_string(); }
+/// format!("\"{}\"", s.replace('"', "\\\""))
+/// ```
+/// 〔★★★★ 四个真实缺陷〕
+/// 1. **空串不加引号** -> 空参数在命令行里消失 -> 后续参数整体前移
+/// 2. **`\n` / `\r` 不加引号** -> 裸换行被 CRT 当分隔符 -> 一个参数被拆成两个
+/// 3. **引号前的反斜杠不加倍** -> `a\"b` 解析成 `a"b` -> 引号进到参数里
+/// 4. **结尾反斜杠不加倍** -> 收尾引号被转义 -> **参数不闭合，后续全乱**
+///
+/// 〔★★★ 修复〕委托 [`jlc_sandbox::win_quote::quote_windows_arg`]（照 codex
+/// `winutil.rs:76-112` 逐行实现，有 23 个测试）。
 fn quote(s: &str) -> String {
-    if !s.contains(' ') && !s.contains('\t') && !s.contains('"') {
-        return s.to_string();
-    }
-    format!("\"{}\"", s.replace('"', "\\\""))
+    jlc_sandbox::win_quote::quote_windows_arg(s)
 }
 
 // 未使用的导入：TOKEN_INFORMATION_CLASS 用于类型说明
