@@ -48,9 +48,40 @@ function cmdOf(policy: string, dir: string, argv: string[]): ConfinedCommand {
 
 /** 跑一条命令，返回结果。 */
 async function run(argv: string[]): Promise<Awaited<ReturnType<typeof execConfined>>> {
+  /*
+   * ★★★★★ 第 94 项：失败诊断（本项目曾观察到一次 `# fail 1`，9 轮无法复现）。
+   *
+   * 〔★★★★ 为什么加这些而不是「猜原因」〕
+   * 静态分析已排除：路径撞名（mkdtempSync 唯一）、并发（全部 spawnSync 串行）、
+   * 超时（实测最慢 118ms，阈值 30s）、cleanup 报错（用 force）。
+   * **-> 推不出具体原因 -> 加诊断让下次失败能定位。**
+   *
+   * 〔★★★ 输出格式〕失败/慢速时打一行 **可 grep** 的标记 ->
+   * 下次出现 `# fail 1` 时能直接从日志找到是哪条、耗时多少、stderr 是什么。
+   */
+  const t0 = Date.now();
   const s = setup();
   try {
-    return await execConfined(cmdOf(s.policy, s.dir, argv), {});
+    const r = await execConfined(cmdOf(s.policy, s.dir, argv), {});
+    const ms = Date.now() - t0;
+
+    /* ★★★★ 慢速预警：超过 5s 就记录（正常 <120ms） */
+    if (ms > 5000) {
+      console.log(`[diag-slow] ${ms}ms argv=${JSON.stringify(argv)} exit=${r.exitCode} class=${r.class}`);
+    }
+
+    /* ★★★★★ 分类异常预警：exitCode 与 class 明显不符时记录 */
+    if (r.exitCode === 0 && r.class !== 'succeeded') {
+      console.log(`[diag-odd] exit=0 but class=${r.class} argv=${JSON.stringify(argv)} stderr=${JSON.stringify(r.stderr.slice(0, 200))}`);
+    }
+    if (r.exitCode !== 0 && r.class === 'succeeded') {
+      console.log(`[diag-odd] exit=${r.exitCode} but class=succeeded argv=${JSON.stringify(argv)}`);
+    }
+
+    return r;
+  } catch (e) {
+    console.log(`[diag-throw] ${Date.now() - t0}ms argv=${JSON.stringify(argv)} err=${String(e).slice(0, 200)}`);
+    throw e;
   } finally {
     s.cleanup();
   }
