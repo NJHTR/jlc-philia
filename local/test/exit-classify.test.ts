@@ -14,6 +14,7 @@ import {
   EXIT_SANDBOX_FAILED,
   SANDBOX_STDERR_PREFIX,
   SANDBOX_DENIED_PREFIX,
+  SANDBOX_STDERR_NOTE_PREFIX,
   classify,
   hasSandboxPrefix,
   hasDeniedPrefix,
@@ -446,4 +447,107 @@ test('★★★ 两个前缀常量互不为前缀', () => {
    */
   assert.ok(!SANDBOX_DENIED_PREFIX.startsWith(SANDBOX_STDERR_PREFIX));
   assert.ok(!SANDBOX_STDERR_PREFIX.startsWith(SANDBOX_DENIED_PREFIX));
+});
+// ══════════════════════════════════════════════════
+// ★★★★★ 第 93 项：诊断前缀（note）的显式排除
+// ══════════════════════════════════════════════════
+
+/*
+ * 〔★★★★★ 为什么需要这一节〕
+ * 三个前缀在第 9 个字符处分叉：
+ *   `jlc-sandbox:`         （失败）
+ *   `jlc-sandbox-denied:`  （拒绝）
+ *   `jlc-sandbox-note:`    （诊断）
+ * **-> 天然互不匹配**。
+ *
+ * 〔★★★★ 但仍需要显式测试：**若有人把失败前缀改成 `jlc-sandbox`（去掉冒号）**，
+ * 诊断前缀就会被**吞掉** -> 每一次成功（带 job-degraded 诊断）都被判成失败。
+ * 这是**历史缺陷**（`exit-classify.ts` 的注释里记录了它曾经发生过）。
+ * **-> 用测试把这个结构性保证钉住。**
+ */
+
+test('★★★★★ 诊断前缀不算失败（hasSandboxPrefix 显式排除）', () => {
+  /*
+   * ★★★★★ 这是**历史缺陷**的回归测试。
+   *
+   * 〔★★★★ 曾经发生过〕诊断消息（job-degraded / 配额未生效）用了 `jlc-sandbox:` 前缀
+   * -> **每一次成功都被判成沙箱失败**。
+   * 修法是分两个前缀；本测试钉住「诊断不算失败」。
+   */
+  assert.ok(!hasSandboxPrefix('jlc-sandbox-note: job-degraded'), '★★★★ 诊断不是失败');
+  assert.ok(!hasSandboxPrefix('jlc-sandbox-note: 配额未生效'), '★★★ 同上');
+  assert.ok(hasSandboxPrefix('jlc-sandbox: 真失败'), '★★ 对照：真失败前缀要命中');
+});
+
+test('★★★★ 诊断前缀不算拒绝', () => {
+  /* ★★★★ 诊断也不是拒绝（否则上层会去改策略）。 */
+  assert.ok(!hasDeniedPrefix('jlc-sandbox-note: job-degraded'), '★★★★ 诊断不是拒绝');
+  assert.ok(hasDeniedPrefix('jlc-sandbox-denied: 路径不存在'), '★★ 对照');
+});
+
+test('★★★★★ 带诊断前缀的成功仍然判 succeeded', () => {
+  /*
+   * ★★★★★ 端到端：命令成功 + 有诊断 -> **必须** succeeded。
+   *
+   * 〔★★★★ 这正是历史缺陷的形态〕若诊断被当成失败 ->
+   * 这条会变成 sandbox-failed -> 上层以为沙箱坏了。
+   */
+  const r = classify({ exitCode: 0, stderr: 'jlc-sandbox-note: job-degraded' });
+  assert.equal(r.class, 'succeeded');
+  assert.equal(r.basis, 'exit-code');
+});
+
+test('★★★★ 多条诊断都不影响分类', () => {
+  /* 〔★★ 真实场景：一次执行可能打多条诊断〕 */
+  const stderr = [
+    'jlc-sandbox-note: job-degraded —— 本进程在外部 Job 内',
+    'jlc-sandbox-note: 配额未生效 —— CreateJobObjectW 失败',
+  ].join('\n');
+  const r = classify({ exitCode: 0, stderr });
+  assert.equal(r.class, 'succeeded', '★★★★ 多条诊断也不影响');
+});
+
+test('★★★★★ 诊断 + 真失败混合 -> 仍判 sandbox-failed', () => {
+  /*
+   * 〔★★★★ 关键边界〕不能因为「有诊断」就忽略「也有真失败」。
+   * 实现是逐行检查（note 行 continue，其它行照常）-> 真失败行仍会命中。
+   */
+  const stderr = [
+    'jlc-sandbox-note: job-degraded',
+    'jlc-sandbox: 保护 C:\\ws 失败',
+  ].join('\n');
+  const r = classify({ exitCode: 125, stderr });
+  assert.equal(r.class, 'sandbox-failed', '★★★★ 混合时有真失败 -> 失败');
+  assert.equal(r.basis, 'stderr-prefix');
+});
+
+test('★★★★★ 三个前缀精确值（结构性保证）', () => {
+  /*
+   * ★★★★★ 三个前缀在第 9 个字符处分叉 -> 天然互不匹配。
+   *
+   * 〔★★★★ 若有人改了任何一个前缀的值 -> 这条立刻失败〕
+   */
+  assert.equal(SANDBOX_STDERR_PREFIX, 'jlc-sandbox:', '★★ 失败前缀');
+  assert.equal(SANDBOX_DENIED_PREFIX, 'jlc-sandbox-denied:', '★★ 拒绝前缀');
+  assert.equal(SANDBOX_STDERR_NOTE_PREFIX, 'jlc-sandbox-note:', '★★ 诊断前缀');
+
+  /* 两两互不为前缀 */
+  const all = [SANDBOX_STDERR_PREFIX, SANDBOX_DENIED_PREFIX, SANDBOX_STDERR_NOTE_PREFIX];
+  for (const a of all) {
+    for (const b of all) {
+      if (a === b) continue;
+      assert.ok(!a.startsWith(b), `★★★★ ${JSON.stringify(a)} 不应以 ${JSON.stringify(b)} 开头`);
+    }
+  }
+});
+
+test('★★★★ 诊断前缀在行首才算（中间不算）', () => {
+  /*
+   * 〔★★★ 与其它前缀一致：只在行首匹配。
+   * 但注意 —— `hasSandboxPrefix` 的实现是「非 note 行才检查」，
+   * 所以中间出现 `jlc-sandbox-note:` 的行会被当作普通行 ->
+   * 若该行同时以 `jlc-sandbox:` 开头才会命中。
+   */
+  assert.ok(!hasSandboxPrefix('前缀 jlc-sandbox-note: 在中间'), '★★★ 中间不算');
+  assert.ok(!hasDeniedPrefix('前缀 jlc-sandbox-note: 在中间'));
 });

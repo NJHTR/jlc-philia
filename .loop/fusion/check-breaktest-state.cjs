@@ -116,6 +116,7 @@ const MAPPING = {
   '.bt-backup-exitc': 'sandbox/src/exit_code.rs',
   '.bt-backup-tsexit': 'local/src/exit-classify.ts',
   '.bt-backup-deniedp': 'sandbox/src/exit_code.rs',
+  '.bt-backup-notep': 'local/src/exit-classify.ts',
   '.bt-backup-setem': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g4w-p': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ace916-d': 'sandbox/src/deny_ace.rs',
