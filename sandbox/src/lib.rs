@@ -40,6 +40,9 @@ pub mod exit_code;
 // ★★★★★ 第 95 项：进程树的纯逻辑（图遍历）+ 脚本类型判断。
 // 〔★★★ 原来在 main.rs（bin）-> 纯逻辑测不了。〕
 pub mod process_tree;
+// ★★★★★ 第 96 项：路径派生写 SID（S-1-4-a-b）+ UTF-16 转换。
+// 〔★★★ 原来在 main.rs（bin）-> 纯逻辑测不了；SID 派生决定权限隔离正确性。〕
+pub mod write_sid;
 pub mod hide_users;
 pub mod hide_users_win;
 pub mod logon;

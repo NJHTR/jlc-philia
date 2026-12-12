@@ -24,6 +24,13 @@
 //!   125   沙箱自身失败（无法创建令牌等）
 //!   126   被沙箱拒绝（权限错误）
 
+
+/* ★★★★★ 第 96 项：别名保持既有调用点不变。 */
+fn workspace_write_sid(p: &Path) -> String { write_sid_for_path(p) }
+fn temp_write_sid(p: &Path) -> String { write_sid_for_path(p) }
+fn str_to_wide(s: &str) -> Vec<u16> { to_wide_str(s) }
+fn to_wide(p: &Path) -> Vec<u16> { to_wide_path(p) }
+use jlc_sandbox::write_sid::{default_write_scope, to_wide_path, to_wide_str, write_sid_for_path};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -140,9 +147,7 @@ struct Policy {
     max_cpu_time_ms: Option<u64>,
 }
 
-fn default_write_scope() -> String {
-    "workspace".to_string()
-}
+/* ★★★★★ 第 96 项：default_write_scope 已移入库。 */
 
 type Res<T> = Result<T, String>;
 
@@ -693,16 +698,7 @@ unsafe fn find_logon_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {
     }
 }
 
-/// 从工作区规范路径派生写 SID：`S-1-4-x-y`（照 DSH workspace-sid.ts）。
-fn workspace_write_sid(workspace: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(workspace.to_string_lossy().as_bytes());
-    let d = h.finalize();
-    let a = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) % (2u32.pow(30) - 1) + 1;
-    let b = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) % (2u32.pow(30) - 1) + 1;
-    format!("S-1-4-{a}-{b}")
-}
+/* ★★★★★ 第 96 项：SID 派生已移入库（jlc_sandbox::write_sid::write_sid_for_path）。 */
 
 /// ★ D3：从临时目录路径派生一个**独立的**写 SID。
 ///
@@ -713,15 +709,7 @@ fn workspace_write_sid(workspace: &Path) -> String {
 /// 〔为什么不加前缀区分〕
 /// 路径本身就是唯一输入。若担心"工作区恰好等于临时目录"，
 /// 那种情况会在调用方被拒绝（见 `run()` 里的检查）。
-fn temp_write_sid(temp_dir: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(temp_dir.to_string_lossy().as_bytes());
-    let d = h.finalize();
-    let a = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) % (2u32.pow(30) - 1) + 1;
-    let b = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) % (2u32.pow(30) - 1) + 1;
-    format!("S-1-4-{a}-{b}")
-}
+/* ★★★★★ 第 96 项：temp_write_sid 已合并进 write_sid_for_path —— 见下方 use。 */
 
 /// SDDL 字符串 → 二进制 SID。
 unsafe fn sid_from_sddl(sddl: &str) -> Res<(Vec<u8>, PSID)> {
@@ -849,17 +837,9 @@ unsafe fn token_user_sid(token: HANDLE) -> Res<(Vec<u8>, PSID)> {
 ///
 /// 〔为什么单独一个函数〕`to_wide` 接的是 `&Path`（路径专用）。
 /// SDDL 字符串不是路径，混用会让类型检查放过去但语义别扭。
-fn str_to_wide(s: &str) -> Vec<u16> {
-    let mut v: Vec<u16> = s.encode_utf16().collect();
-    v.push(0);
-    v
-}
+/* ★★★★★ 第 96 项：str_to_wide 已移入库（to_wide_str）。 */
 
-fn to_wide(path: &Path) -> Vec<u16> {
-    let mut v: Vec<u16> = OsStr::new(path).encode_wide().collect();
-    v.push(0);
-    v
-}
+/* ★★★★★ 第 96 项：to_wide 已移入库（to_wide_path）。 */
 
 const FILE_WRITE_MASK: u32 = 0x4000_0000 // GENERIC_WRITE
     | 0x0000_0002 // DELETE

@@ -119,6 +119,7 @@ const MAPPING = {
   '.bt-backup-notep': 'local/src/exit-classify.ts',
   '.bt-backup-flakediag': 'local/test/sandbox-exec-class.test.ts',
   '.bt-backup-ptree': 'sandbox/src/process_tree.rs',
+  '.bt-backup-wsid': 'sandbox/src/write_sid.rs',
   '.bt-backup-setem': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-g4w-p': 'sandbox/src/ipc_pipe.rs',
   '.bt-backup-ace916-d': 'sandbox/src/deny_ace.rs',
