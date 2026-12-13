@@ -43,9 +43,19 @@ function withFile(content, fn) {
   }
 }
 
+  /*
+   * ★★★★★ 第 99 项：timeout 240000 -> 60000。
+   *
+   * 〔★★★★ 实测根因〕场景 ⑦「不检查超时」的破坏**故意制造无限循环** ->
+   * 测试真的 hang（实测 60s 仍未返回）。
+   * 原 timeout=240s × 8 场景 = 最坏 1920s > 复核工具 1800s -> **必然超时**。
+   * 〔★★★ 修法〕hang 场景不需要 240s 就能判定；正常测试最慢 ~7s
+   * （改源码后重新编译）-> 60s 足够区分「慢」与「hang」；
+   * 8 × 60 = 480s，远低于 1800s。
+   */
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'ipc_framed'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 240000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');

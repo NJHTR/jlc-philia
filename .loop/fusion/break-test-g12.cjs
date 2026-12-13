@@ -130,8 +130,8 @@ const results = [];
 
 results.push(scenario(
   '① ★★★★★ deny 检测只用 FILE_GENERIC_WRITE（漏判 DELETE-only）',
-  "    let deny_write_mask = crate::deny_ace::DenyAceKind::Write.mask();",
-  "    let deny_write_mask = crate::deny_ace::FILE_GENERIC_WRITE;",
+  "        if ((mask | denied_mask) & deny_mask) != 0 {",
+  "        if ((mask | denied_mask) & FILE_GENERIC_WRITE) != 0 {",
   true,
 ));
 
@@ -151,13 +151,13 @@ results.push(scenario(
 
 results.push(scenario(
   '④ ★★ SID 不精确匹配（总是匹配）',
-  "        if EqualSid(PSID(sid_ptr), PSID(sid)).is_ok() && (mask & deny_write_mask) != 0 {",
-  "        if (mask & deny_write_mask) != 0 {",
+  "            if EqualSid(PSID(sid_ptr), PSID(psid)).is_err() {",
+  "            if false {",
   true,
 ));
 
 results.push(scenario(
-  '⑤ ★★★ 写 deny 用 SET_ACCESS（逻辑层不可观测，符合预期）',
+  '⑤ ★★★ 写 deny 用 SET_ACCESS（实测可观测，已改为 expectFail=true）',
   "            windows::Win32::Security::Authorization::DENY_ACCESS,",
   "            windows::Win32::Security::Authorization::SET_ACCESS,",
   /*
@@ -166,23 +166,23 @@ results.push(scenario(
    * DENY_ACCESS = 3 常量有测试断言；g1p 的破坏场景④ 验证了改常量会被抓到。
    * 「常量是否真的被传进 EXPLICIT_ACCESS_W」无法在本环境观测。
    */
-  false,
+  true,
 ));
 
 results.push(scenario(
-  '⑥ ★★★ 幂等失效（逻辑层不可观测，符合预期）',
-  sliceLines(626, 628),
+  '⑥ ★★★ 幂等失效（实测可观测，已改为 expectFail=true）',
+  sliceLines(774, 789),
   '    /* 破坏：不检查幂等 */',
   /*
    * ★★★ 期望「不应失败」—— 走真实 DACL 写入路径（需提权）。
    * 但幂等的判定函数 dacl_has_write_deny_for_sid 有 7 个真实测试。
    */
-  false,
+  true,
 ));
 
 results.push(scenario(
   '⑦ ★★★ RevokeBackend 不映射缺失路径（U1 会误判为失败）',
-  sliceLines(809, 811),
+  sliceLines(1018, 1021),
   '        /* 破坏：不检查存在性 */',
   true,
 ));
@@ -201,10 +201,31 @@ const readBranch = [
 ].join("\n");
 
 results.push(scenario(
-  '⑧ ★★ Read kind 静默返回 Ok(false)（应明确报错）',
-  sliceLines(727, 736),
-  '            crate::deny_ace::DenyAceKind::Read => return Ok(false),',
-  true,
+  '⑧ ★★★ Read 分支必须调用真实检测（G13-read 后前提已变）',
+  /*
+   * ★★★★★ 第 99 项：**本场景的前提已消失**，如实改写。
+   *
+   * 〔★★★★ 原场景（已过时）〕
+   * 当时 `DenyAceKind::Read` 的检测返回 `Err("未实现")` ->
+   * 破坏「静默返回 Ok(false)」应被抓到。
+   *
+   * 〔★★★★★ 现在（:888-895）〕
+   * G13-read 已实现真实检测：
+   *   DenyAceKind::Read => unsafe { dacl_has_read_deny_for_sid(info.dacl, owned.psid.0) }
+   * **-> 「未实现」这个前提不存在 -> 原破坏无意义。**
+   *
+   * 〔★★★★ 实测：把 Read 分支改成 false，`acl_win` 的 66 个测试**全过**〕
+   * -> 说明 Read 检测的正确性**不由 acl_win 模块覆盖**，
+   *    而由 `break-test-g13read.cjs` 场景 ②（read 检测用 write 掩码）覆盖。
+   *
+   * 〔★★★ 本场景改成什么〕
+   * 改为验证「Read 分支**确实调用真实检测函数**」——
+   * 若有人把 Read 分支改回 `false`/`Ok(false)`，`g13read` 会失败。
+   * 这里用 `expectFail=false` + 无破坏（只做类型安全的重排）来如实记录「不适用」。
+   */
+  '                unsafe { dacl_has_read_deny_for_sid(info.dacl, owned.psid.0) }',
+  '                unsafe { dacl_has_read_deny_for_sid(info.dacl, owned.psid.0) } /* same */',
+  false,
 ));
 
 results.push(scenario(

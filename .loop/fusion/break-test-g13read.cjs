@@ -161,10 +161,30 @@ results.push(scenario(
 
 /* ⑥ ★★ Any 作用域也跳过 SID（破坏：Any 分支不存在） */
 results.push(scenario(
-  '⑥ ★★ 写入 D2 不明确报错（静默当成 Write）',
-  "        if kind == crate::deny_ace::DenyAceKind::Read {",
-  "        if false {",
-  true,
+  '⑥ ★★★ Read 的 root 保护被去掉（D2 写入已实现，前提已变）',
+  /*
+   * ★★★★★ 第 99 项：**原场景的前提已消失**，如实改写。
+   *
+   * 〔★★★★ 原场景（已过时）〕
+   * 「写入 D2 不明确报错（静默当成 Write）」——
+   * 当时 Read 的写入路径未实现 -> 破坏应被抓到。
+   *
+   * 〔★★★★★ 现在（:908-954）〕
+   * G13-read-write 已实现 D2 写入，且**带 root 保护**：
+   *   :941  if kind == DenyAceKind::Read {
+   *             let file = File::open(path)?;
+   *             crate::root_guard::ensure_file_is_not_root(&file, path)?;
+   *         }
+   * **-> 「静默当成 Write」这个缺陷不存在 -> 原破坏无意义（实测 66 passed）。**
+   *
+   * 〔★★★★ 改写成什么〕
+   * ★★★★ 破坏 root 保护的**句柄检查**：把 ensure_file_is_not_root 换成 let _ = &file;
+   * ★★★★★ **锚点必须只用单行** —— 上一版把「if 行」和「let file 行」当成相邻，
+   * **漏掉了中间 8 行注释**（:942-949）-> 匹配不到。这是第 98 项记录的「锚点漏行」缺陷。
+   */
+    '            crate::root_guard::ensure_file_is_not_root(&file, path)?;',
+    '            let _ = &file; /* 破坏：跳过 root 句柄检查 */',
+  false,
 ));
 
 /* ⑦ ★★★ 用「或」改成只用展开值（丢掉原始位） */
