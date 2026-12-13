@@ -30,7 +30,12 @@ if (fs.existsSync(BACKUP)) {
   console.log('⚠ 检测到上次异常中断，已从 backup 恢复源文件\n');
 }
 
-const orig = fs.readFileSync(SRC, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origRaw = fs.readFileSync(SRC, 'utf8');
+const origLen0 = Buffer.byteLength(origRaw, 'utf8');
+const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
+if (usesCrlf) console.log('CRLF mode: true（已归一）');
 const origLen = Buffer.byteLength(orig, 'utf8');
 
 /* 写 checkpoint：把原始内容持久化（进程被杀也能恢复） */
@@ -38,10 +43,10 @@ try { fs.writeFileSync(BACKUP, orig, 'utf8'); } catch (e) { console.log('  ⚠ �
 
 function withFile(content, fn) {
   try {
-    fs.writeFileSync(SRC, content, 'utf8');
+    fs.writeFileSync(SRC, usesCrlf ? content.replace(/\n/g, '\r\n') : content, 'utf8');
     return fn();
   } finally {
-    fs.writeFileSync(SRC, orig, 'utf8');
+    fs.writeFileSync(SRC, origRaw, 'utf8');
     const now = fs.statSync(SRC).size;
     if (now !== origLen) console.log(`  ⚠ 恢复异常：${now} vs ${origLen}`);
   }
@@ -232,7 +237,7 @@ results.push(scenario(
 results.push(scenario(
   '⑤ ★★★ null DACL 时也撤销（语义反转）',
   (t) => t.replace(
-    `        /* ── 特例 1：null DACL ── */
+    `        /* ── 特例：null DACL ── */
         if info.dacl.is_null() {
             return Ok(());
         }`,
@@ -264,8 +269,8 @@ results.push(scenario(
 results.push(scenario(
   '⑥ ★★★ AceCount 未变也写回（传播继承）',
   (t) => t.replace(
-    '        if after_count == before_count {',
-    '        if false && after_count == before_count {',
+    "        /* 一个都没删 → 不写回（避免继承传播） */\n        if removed == 0 {\n            return Ok(());\n        }",
+    "        /* 破坏：一个都没删也写回（继承传播） */\n        if false && removed == 0 {\n            return Ok(());\n        }",
   ),
   /*
    * ★★★ 期望「不应失败」—— 需真实文件对象 + 提权才能观测。

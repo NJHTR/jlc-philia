@@ -33,7 +33,11 @@ function restore() {
 }
 restore();
 
-const origP = fs.readFileSync(SRCP, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origPRaw = fs.readFileSync(SRCP, 'utf8');
+const origPLen0 = Buffer.byteLength(origPRaw, 'utf8');
+const origPCrlf = (origPRaw.match(/\r\n/g) || []).length > (origPRaw.match(/(?<!\r)\n/g) || []).length;
+const origP = origPRaw.replace(/\r\n/g, '\n');
 const origA = fs.readFileSync(SRCA, 'utf8');
 fs.writeFileSync(BACKUP, origP);
 fs.writeFileSync(BACKUP2, origA);

@@ -14,17 +14,28 @@ if (fs.existsSync(BACKUP)) {
 }
 try { if (fs.existsSync(MARKER)) fs.unlinkSync(MARKER); } catch (e) {}
 
-const orig = fs.readFileSync(SRC, 'utf8');
-const origLen = Buffer.byteLength(orig, 'utf8');
-fs.writeFileSync(BACKUP, orig);
+/*
+ * ★★★★★ 第 98 项：CRLF 归一。
+ *
+ * 〔★★★★ 为什么必须〕多行锚点在 CRLF 源码上**匹配不到** ——
+ * 锚点里的 `{\n` 与源码的 `{\r\n` 不同 -> 场景 1 报 anchor mismatch，
+ * 而单行锚点（场景 2-6）不受影响 -> **只有多行锚点的场景失败**。
+ * 〔★★★ origLen 保持原始字节长度，用于 integrity 校验。〕
+ */
+const origRaw = fs.readFileSync(SRC, 'utf8');
+const origLen = Buffer.byteLength(origRaw, 'utf8');
+const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
+if (usesCrlf) console.log('CRLF mode: true（已归一）');
+fs.writeFileSync(BACKUP, origRaw);
 
 function withFile(content, fn) {
   try {
     fs.writeFileSync(MARKER, SRC, 'utf8');
-    fs.writeFileSync(SRC, content, 'utf8');
+    fs.writeFileSync(SRC, usesCrlf ? content.replace(/\n/g, '\r\n') : content, 'utf8');
     return fn();
   } finally {
-    fs.writeFileSync(SRC, orig, 'utf8');
+    fs.writeFileSync(SRC, origRaw, 'utf8');
     try { fs.unlinkSync(MARKER); } catch (e) {}
   }
 }

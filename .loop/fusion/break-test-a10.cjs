@@ -16,7 +16,11 @@ const { spawnSync } = require('child_process');
  */
 
 const SRC = 'sandbox/src/no_reparse.rs';
-const orig = fs.readFileSync(SRC, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origRaw = fs.readFileSync(SRC, 'utf8');
+const origLen0 = Buffer.byteLength(origRaw, 'utf8');
+const origCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
 
 function runTarget(args) {
   const r = spawnSync('cargo', ['test', ...args], {
@@ -59,9 +63,9 @@ function scenario(label, mutate, expectFail) {
     console.log(`  ✗ [${label}] 替换没生效（锚点不匹配）`);
     return false;
   }
-  fs.writeFileSync(SRC, modified, 'utf8');
+  fs.writeFileSync(SRC, origCrlf ? modified.replace(/\n/g, '\r\n') : modified, 'utf8');
   const r = runAll();
-  fs.writeFileSync(SRC, orig, 'utf8');
+  fs.writeFileSync(SRC, origCrlf ? orig.replace(/\n/g, '\r\n') : orig, 'utf8');
 
   const caught = r.failed > 0;
   const correct = expectFail ? caught : !caught;

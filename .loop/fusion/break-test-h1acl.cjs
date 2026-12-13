@@ -27,7 +27,11 @@ if (fs.existsSync(BACKUP_A8)) {
   console.log('⚠ 检测到上次异常中断，已从 backup 恢复 A8\n');
 }
 
-const origH1 = fs.readFileSync(SRC_H1, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origH1Raw = fs.readFileSync(SRC_H1, 'utf8');
+const origH1Len0 = Buffer.byteLength(origH1Raw, 'utf8');
+const origH1Crlf = (origH1Raw.match(/\r\n/g) || []).length > (origH1Raw.match(/(?<!\r)\n/g) || []).length;
+const origH1 = origH1Raw.replace(/\r\n/g, '\n');
 const origA8 = fs.readFileSync(SRC_A8, 'utf8');
 fs.writeFileSync(BACKUP, origH1);
 fs.writeFileSync(BACKUP_A8, origA8);

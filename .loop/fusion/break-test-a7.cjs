@@ -13,15 +13,27 @@ const { spawnSync } = require('child_process');
 //   ⑦ 原子写（不留 tmp、不写半个文件）
 
 const SRC = 'sandbox/src/deny_read_state.rs';
-const orig = fs.readFileSync(SRC, 'utf8');
-const origLen = Buffer.byteLength(orig, 'utf8');
+/*
+ * ★★★★★ 第 98 项：CRLF 归一（本项目历史教训）。
+ *
+ * 〔★★★★ 源码是 CRLF，锚点是 LF 拼接 -> 多行锚点匹配不到 ->
+ *   部分行可能匹配 -> **部分替换** -> 语法错乱 -> 编译失败。
+ * 〔★★★ 实测证据〕脚本报 delta=-1123，手工 LF 归一后实测 -1041（差 82 字节）。
+ * **-> 必须在替换前归一，写回时恢复。**
+ */
+const origRaw = fs.readFileSync(SRC, 'utf8');
+const origLen = Buffer.byteLength(origRaw, 'utf8');
+const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
+if (usesCrlf) console.log('CRLF mode: true（已归一）');
 
 function withFile(content, fn) {
   try {
-    fs.writeFileSync(SRC, content, 'utf8');
+    /* ★★★★ 写回时恢复原行尾（否则 Rust 文件混行尾可能影响 diff） */
+    fs.writeFileSync(SRC, usesCrlf ? content.replace(/\n/g, '\r\n') : content, 'utf8');
     return fn();
   } finally {
-    fs.writeFileSync(SRC, orig, 'utf8');
+    fs.writeFileSync(SRC, origRaw, 'utf8');
     const now = fs.statSync(SRC).size;
     if (now !== origLen) console.log(`  ⚠ 恢复异常：${now} vs ${origLen}`);
   }
@@ -198,18 +210,52 @@ results.push(scenario(
 // ⑦ 原子写退化成非原子写
 results.push(scenario(
   '⑦ 非原子写（直接写目标文件）',
+  /*
+   * ★★★★★ 第 98 项：锚点已更新。
+   *
+   * 〔★★★★ 原锚点假设写临时文件是 `std::fs::write(&tmp, &bytes)` ——
+   * 但 G3 保护改造后源码改用了 `file.write_all(&bytes)` + `set_len`：
+   *   :620  let mut file = open_state_file_for_write(&tmp)?;
+   *   :633  file.write_all(&bytes)
+   *   :635  file.set_len(bytes.len() as u64)
+   *   :653  std::fs::rename(&tmp, path)
+   * 旧锚点找不到 -> 场景报「锚点不匹配」-> 复核 MISMATCH。
+   * 〔★★★ 这是**脚本过时**，不是测试失效 -> 修正锚点。〕
+   */
   (t) => t.replace(
-    `    std::fs::write(&tmp, &bytes)
-        .map_err(|e| format!("写临时状态文件 {} 失败: {e}", tmp.display()))?;
-
-    /* 重命名（同卷原子） */
-    std::fs::rename(&tmp, path).map_err(|e| {
-        /* 清理临时文件（尽力而为） */
-        let _ = std::fs::remove_file(&tmp);
-        format!("原子重命名 {} → {} 失败: {e}", tmp.display(), path.display())
-    })?;`,
-    `    std::fs::write(path, &bytes)
-        .map_err(|e| format!("写状态文件 {} 失败: {e}", path.display()))?;`,
+    [
+      "    use std::io::Write;",
+      "    file.write_all(&bytes)",
+      "        .map_err(|e| format!(\"写临时状态文件 {} 失败: {e}\", tmp.display()))?;",
+      "    file.set_len(bytes.len() as u64)",
+      "        .map_err(|e| format!(\"设置临时状态文件长度失败: {e}\"))?;",
+      "    drop(file); /* 必须显式关闭，否则 rename 会因句柄未关而失败 */",
+      "",
+      "    /*",
+      "     * ── 差异 B：给临时文件加保护 ACL ──",
+      "     *",
+      "     * 〔★ 为什么在 rename 之前加〕",
+      "     * rename 之后文件已经出现在最终位置，",
+      "     * 中间有一小段时间是「未保护」的 → 先加再 rename 消除这个窗口。",
+      "     */",
+      "    if let Some(sid) = real_user_sid {",
+      "        let sddl = crate::setup_marker::protected_sddl(sid);",
+      "        crate::acl_win::apply_protected_sddl(&tmp, &sddl)",
+      "            .map_err(|e| format!(\"给状态文件加保护 ACL 失败: {e}\"))?;",
+      "    }",
+      "",
+      "    /* ── 原子重命名（同卷） ── */",
+      "    std::fs::rename(&tmp, path).map_err(|e| {",
+      "        /* 清理临时文件（尽力而为） */",
+      "        let _ = std::fs::remove_file(&tmp);",
+      "        format!(\"原子重命名 {} → {} 失败: {e}\", tmp.display(), path.display())",
+      "    })?;",
+    ].join('\n'),
+    /* ★★★★★ 破坏：直接写目标文件（跳过 tmp + ACL + rename） */
+    [
+      '    std::fs::write(path, &bytes)',
+      "        .map_err(|e| format!(\"写状态文件 {} 失败: {e}\", path.display()))?;",
+    ].join('\n'),
   ),
   true,
 ));

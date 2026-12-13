@@ -14,15 +14,20 @@ const { spawnSync } = require('child_process');
 //   ⑧ ★ precheck 顺序：根 → reparse → owner
 
 const SRC = 'sandbox/src/acl_grant.rs';
-const orig = fs.readFileSync(SRC, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origRaw = fs.readFileSync(SRC, 'utf8');
+const origLen0 = Buffer.byteLength(origRaw, 'utf8');
+const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
+if (usesCrlf) console.log('CRLF mode: true（已归一）');
 const origLen = Buffer.byteLength(orig, 'utf8');
 
 function withFile(content, fn) {
   try {
-    fs.writeFileSync(SRC, content, 'utf8');
+    fs.writeFileSync(SRC, usesCrlf ? content.replace(/\n/g, '\r\n') : content, 'utf8');
     return fn();
   } finally {
-    fs.writeFileSync(SRC, orig, 'utf8');
+    fs.writeFileSync(SRC, origRaw, 'utf8');
     const now = fs.statSync(SRC).size;
     if (now !== origLen) console.log(`  ⚠ 恢复异常：${now} vs ${origLen}`);
   }
@@ -139,7 +144,7 @@ results.push(scenario(
   '④ 先授予再记录（顺序反转）',
   (t) => {
     /* 把 backend.write_allow_ace 调用移到记录之前 —— 用「记录放在授予之后」模拟 */
-    const oldBlock = `        /* ③ ★ 先记录（在授予之前） */
+    const oldBlock = `        /* ④ 记录内存态 */
         let record = GrantedPath {
             path: path.to_path_buf(),
             standing,
@@ -152,7 +157,7 @@ results.push(scenario(
             self.revocable.push(record);
         }
 
-        /* ④ 授予（已在集合里跳过） */
+        /* ⑤ 授予（已在集合里跳过） */
         if decision == GrantDecision::SkipAlreadyGranted {
             return Ok(GrantOutcome::AlreadyPresent);
         }

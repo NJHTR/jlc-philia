@@ -11,7 +11,11 @@ const path = require('path');
  */
 
 const STATE = '.loop/fusion/state.json';
-const orig = fs.readFileSync(STATE, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origRaw = fs.readFileSync(STATE, 'utf8');
+const origLen0 = Buffer.byteLength(origRaw, 'utf8');
+const origCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
+const orig = origRaw.replace(/\r\n/g, '\n');
 
 function runVerifier() {
   const { spawnSync } = require('child_process');
@@ -30,7 +34,7 @@ function withState(mutate, label) {
   const msgLines = out.split('\n').filter((l) => l.includes('·') || l.includes('⚠'));
   for (const m of msgLines.slice(0, 3)) console.log('  ' + m.trim());
   console.log('');
-  fs.writeFileSync(STATE, orig, 'utf8');
+  fs.writeFileSync(STATE, origRaw, 'utf8');
   return caught;
 }
 

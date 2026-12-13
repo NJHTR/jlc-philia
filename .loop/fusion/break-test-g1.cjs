@@ -25,7 +25,11 @@ for (const [b, s] of [[BACKUP, SRC_UNINSTALL], [BACKUP2, SRC_GRANT]]) {
   }
 }
 
-const origU = fs.readFileSync(SRC_UNINSTALL, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origURaw = fs.readFileSync(SRC_UNINSTALL, 'utf8');
+const origULen0 = Buffer.byteLength(origURaw, 'utf8');
+const origUCrlf = (origURaw.match(/\r\n/g) || []).length > (origURaw.match(/(?<!\r)\n/g) || []).length;
+const origU = origURaw.replace(/\r\n/g, '\n');
 const origG = fs.readFileSync(SRC_GRANT, 'utf8');
 fs.writeFileSync(BACKUP, origU);
 fs.writeFileSync(BACKUP2, origG);

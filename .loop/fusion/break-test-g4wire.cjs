@@ -18,7 +18,11 @@ for (const [b, s] of [[BACKUP_P, SRC_P], [BACKUP_H, SRC_H]]) {
 }
 try { if (fs.existsSync(MARKER)) fs.unlinkSync(MARKER); } catch (e) {}
 
-const origP = fs.readFileSync(SRC_P, 'utf8');
+/* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
+const origPRaw = fs.readFileSync(SRC_P, 'utf8');
+const origPLen0 = Buffer.byteLength(origPRaw, 'utf8');
+const origPCrlf = (origPRaw.match(/\r\n/g) || []).length > (origPRaw.match(/(?<!\r)\n/g) || []).length;
+const origP = origPRaw.replace(/\r\n/g, '\n');
 const origH = fs.readFileSync(SRC_H, 'utf8');
 fs.writeFileSync(BACKUP_P, origP);
 fs.writeFileSync(BACKUP_H, origH);
