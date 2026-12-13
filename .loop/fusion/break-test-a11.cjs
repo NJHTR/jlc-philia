@@ -21,8 +21,8 @@ const SRC = 'sandbox/src/owner_check.rs';
 const orig = fs.readFileSync(SRC, 'utf8');
 
 function runLib() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'owner_check'], {
-    cwd: 'sandbox',
+  const r = spawnSync('cargo', ['test', '--lib', 'owner_check'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox',
     encoding: 'utf8',
     timeout: 300000,
   });

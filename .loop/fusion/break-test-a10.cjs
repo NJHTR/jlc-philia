@@ -19,8 +19,8 @@ const SRC = 'sandbox/src/no_reparse.rs';
 const orig = fs.readFileSync(SRC, 'utf8');
 
 function runTarget(args) {
-  const r = spawnSync('cargo', ['test', '--release', ...args], {
-    cwd: 'sandbox',
+  const r = spawnSync('cargo', ['test', ...args], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox',
     encoding: 'utf8',
     timeout: 300000,
   });

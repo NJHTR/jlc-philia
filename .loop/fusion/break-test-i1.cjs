@@ -28,8 +28,8 @@ function withFile(content, fn) {
 }
 
 function runTests() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'accounts'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
+  const r = spawnSync('cargo', ['test', '--lib', 'accounts'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   let passed = 0, failed = 0, found = false;

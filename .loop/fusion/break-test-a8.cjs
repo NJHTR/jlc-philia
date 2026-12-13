@@ -29,8 +29,8 @@ function withFile(content, fn) {
 }
 
 function runTestsOnce() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'acl_grant'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
+  const r = spawnSync('cargo', ['test', '--lib', 'acl_grant'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   let passed = 0, failed = 0, found = false;

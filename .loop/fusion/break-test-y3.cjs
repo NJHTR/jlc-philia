@@ -30,8 +30,8 @@ function withFile(content, fn) {
 }
 
 function runTestsOnce() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'network_policy'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL',
+  const r = spawnSync('cargo', ['test', '--lib', 'network_policy'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') {
     return { kind: 'hang', passed: 0, failed: 0, names: [] };

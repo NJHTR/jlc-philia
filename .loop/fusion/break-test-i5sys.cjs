@@ -38,7 +38,7 @@ function withFile(content, fn) {
 }
 
 function runTestsOnce() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'hide_users_win'], {
+  const r = spawnSync('cargo', ['test', '--lib', 'hide_users_win'], {
     /*
    * ★★★ 超时为什么是 180 秒（实测修正）
    *
@@ -113,8 +113,8 @@ console.log('=== 破坏验证：I5 系统调用层（改测试期望值）===\n'
  */
 {
   const t0 = Date.now();
-  spawnSync('cargo', ['build', '--release', '--lib'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+  spawnSync('cargo', ['build', '--lib'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }

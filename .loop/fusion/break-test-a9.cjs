@@ -28,11 +28,11 @@ function withFile(content, fn) {
 }
 
 function runTests() {
-  const lib = spawnSync('cargo', ['test', '--release', '--lib', 'acl_mutex'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
+  const lib = spawnSync('cargo', ['test', '--lib', 'acl_mutex'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
   });
-  const integ = spawnSync('cargo', ['test', '--release', '--test', 'acl_mutex'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
+  const integ = spawnSync('cargo', ['test', '--test', 'acl_mutex'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
   });
   const out = (lib.stdout || '') + (lib.stderr || '') + (integ.stdout || '') + (integ.stderr || '');
 

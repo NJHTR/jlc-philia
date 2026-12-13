@@ -40,8 +40,8 @@ function withFile(content, fn) {
 }
 
 function runTestsOnce() {
-  const r = spawnSync('cargo', ['test', '--release', '--lib', 'setup_error'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 240000, killSignal: 'SIGKILL',
+  const r = spawnSync('cargo', ['test', '--lib', 'setup_error'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 240000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');
@@ -93,8 +93,8 @@ console.log('=== 破坏验证：G8（COMPUTERNAME 脱敏）===\n');
 
 {
   const t0 = Date.now();
-  spawnSync('cargo', ['build', '--release', '--lib'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+  spawnSync('cargo', ['build', '--lib'], {
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }
