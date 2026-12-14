@@ -1295,6 +1295,7 @@ pub fn revoke_persisted_grants(
     Ok(report)
 }
 
+#[cfg(test)]
 mod tests {
     /* ────────────────────────────────────────────────────────────
      * ★★★★★ G6：validate_current（防 TOCTOU）

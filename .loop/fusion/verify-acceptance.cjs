@@ -107,6 +107,38 @@ const misleading = ddoc.includes('| **生产代码** | **' + allLines + ' 行') 
                    ddoc.includes('Rust ' + allLines + ' 行 / ' + srcFiles.length + ' 文件**（生产）');
 report('文档未把总行数写成生产代码', !misleading, misleading ? '仍有误导表述' : '');
 
+/* ── 测试模块守卫 + 生产库纯净（item109）── */
+console.log('\n[9c] 测试模块守卫');
+let noGuard = 0;
+for (const f of srcFiles) {
+  const s = fs.readFileSync(path.join('sandbox', 'src', f), 'utf8').replace(/\r\n/g, '\n');
+  const ls = s.split('\n');
+  for (let i = 0; i < ls.length; i++) {
+    if (/^\s*mod tests\s*\{/.test(ls[i])) {
+      let guard = false;
+      for (let k = i - 1; k >= 0 && k >= i - 5; k--) {
+        if (/^\s*#\[cfg\(test\)\]/.test(ls[k])) { guard = true; break; }
+        if (ls[k].trim() !== '' && !/^\s*(\/\/|\/\*|\*)/.test(ls[k])) break;
+      }
+      if (!guard) { noGuard++; console.log('    no guard: ' + f + ':' + (i + 1)); }
+    }
+  }
+}
+report('所有 mod tests 都有 #[cfg(test)] 守卫', noGuard === 0, noGuard ? noGuard + ' 个缺失' : '');
+
+/* 生产 .rlib 不得含测试类型名 */
+const rlibPath = path.join('sandbox', 'target', 'release', 'libjlc_sandbox.rlib');
+let rlibClean = true;
+if (fs.existsSync(rlibPath)) {
+  const buf = fs.readFileSync(rlibPath);
+  for (const nm of ['MockValidator', 'MockBackend', 'MockSpawner', 'MockPeek']) {
+    if (buf.indexOf(Buffer.from(nm, 'utf8')) >= 0) { rlibClean = false; console.log('    leaked: ' + nm); }
+  }
+  report('生产 .rlib 无测试符号', rlibClean, (buf.length / 1048576).toFixed(1) + ' MB');
+} else {
+  report('生产 .rlib 存在', false, rlibPath);
+}
+
 console.log('\n[10] state.json');
 const st = JSON.parse(fs.readFileSync('.loop/fusion/state.json', 'utf8'));
 const incon = Object.entries(st.gaps).filter(([, v]) => /INCONCLUSIVE/.test(String(v.status)));

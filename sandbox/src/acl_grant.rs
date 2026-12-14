@@ -633,6 +633,8 @@ pub fn combine_precheck(
     }
     PrecheckResult::Ok
 }
+#[cfg(test)]
+mod tests {
     use std::cell::RefCell;
 
     /* ── 常量 ── */
@@ -1011,8 +1013,6 @@ pub fn judge_bin_dir_acl(
     BinAclVerdict::Correct
 }
 
-#[cfg(test)]
-mod tests {
     use super::*;
 
 
