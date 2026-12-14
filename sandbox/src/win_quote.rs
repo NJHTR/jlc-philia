@@ -27,7 +27,7 @@
 /// · 缺第 1 条的 `\n`：会拼成裸换行 -> CRT 按空白切分 -> **参数被拆开**
 /// · 缺第 2 条：`a\"b` 拼成 `"a\"b"` -> 解析成 `a"b` -> **引号进到参数里**
 /// · 缺第 3 条：`a\\` 拼成 `"a\\"` -> 收尾引号被转义 -> **参数不闭合，后续全乱**
-pub fn quote_windows_arg(arg: &str) -> String { /* harmless */
+pub fn quote_windows_arg(arg: &str) -> String {
     let needs_quotes = arg.is_empty()
         || arg
             .chars()
