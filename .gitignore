@@ -33,3 +33,18 @@ experiments/voice-turn-taking/data/*.zip
 
 # Rust 构建产物
 sandbox/target/
+
+# ── 防止误提交（第 112 项实测清理后新增）──
+# 头像原图：代码只用 optimized/*.webp，原图 20 MB 且零引用
+public/assets/avatar/type1/
+# 测试夹具误留在源码树（1 字节，非构建产物）
+sandbox/helper.exe
+# .loop 下的一次性产物
+.loop/*.bak
+.loop/*.bak.*
+.loop/worker-backup.ts
+.loop/tmp-*.cjs
+.loop/*-look.png
+.loop/look3.png
+.loop/rail-align.png
+.loop/focus-compare.png
