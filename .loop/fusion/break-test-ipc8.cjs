@@ -35,7 +35,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'ipc_pipe'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');
@@ -96,8 +96,8 @@ const results = [];
 /* 1 BROKEN_PIPE not recognized (back to generic Send) */
 results.push(scenario(
   '1 BROKEN_PIPE not mapped to ClosedBeforeReady',
-  "                SessionIoError::Peek(ref msg)\n                    if msg.contains(&ERROR_BROKEN_PIPE.to_string())\n                        || msg.to_lowercase().contains(\"broken pipe\") =>\n                {\n                    HandshakeError::ClosedBeforeReady\n                }",
-  "                SessionIoError::Peek(ref _msg)\n                    if false =>\n                {\n                    HandshakeError::ClosedBeforeReady\n                }",
+  "                SessionIoError::Peek(ref e) if e.is_broken_pipe() => {\n                    HandshakeError::ClosedBeforeReady\n                }",
+  "                /* 破坏：不识别 BROKEN_PIPE（一律当 Send） */\n                SessionIoError::Peek(ref e) if false && e.is_broken_pipe() => {\n                    HandshakeError::ClosedBeforeReady\n                }",
   true,
 ));
 

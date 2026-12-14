@@ -44,7 +44,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'wfp_persistent'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');
@@ -101,7 +101,7 @@ console.log('=== 破坏验证：W3 WFP 会话级持久化 ===\n');
 {
   const t0 = Date.now();
   spawnSync('cargo', ['build', '--lib'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }
@@ -190,7 +190,9 @@ results.push(scenario(
 // ⑥ ★★★ 事务性失效（失败不 abort）
 results.push(scenario(
   '⑥ ★★★ 中途失败不 abort（部分生效）',
+  /* item103: 旧锚点漏了内层注释行（源码 :508），导致 0 次匹配。 */
   `    if let Err(e) = step() {
+        /* ★ 中途失败 → 回滚（不提交） */
         backend.abort();
         return Err(e);
     }`,

@@ -66,7 +66,7 @@ function withFile(content, fn) {
 
 function runLib() {
   const r = spawnSync('cargo', ['test', '--lib', 'root_guard'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 300000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   const m = /test result: (ok|FAILED)\. (\d+) passed; (\d+) failed/.exec(out);

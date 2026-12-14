@@ -5205,6 +5205,28 @@ mod tests {
      * ---------------------------------------------------------------- */
 
     #[test]
+    fn error_broken_pipe_constant_is_109() {
+        /*
+         * ★★★★★ item102：补一个**缺失的测试**。
+         *
+         * 〔★★★★ 为什么需要〕破坏验证 ipc8 场景 ⑤ 把
+         * `ERROR_BROKEN_PIPE` 从 109 改成 110 -> **132 个测试全过** ->
+         * 说明没有测试断言这个常量的值 -> **真实的测试缺口**。
+         *
+         * 〔★★★ 为什么必须是 109〕
+         * `ERROR_BROKEN_PIPE` 是 Win32 的既定值（109）->
+         * `PeekNamedPipe` 在对端关闭后返回它；
+         * `is_broken_pipe()` 依赖这个值做类型级判断 ->
+         * **值错了 -> 对端关闭会被误判成环境错误 -> 调用方会错误重试。**
+         */
+        assert_eq!(
+            ERROR_BROKEN_PIPE,
+            109,
+            "★★★★ ERROR_BROKEN_PIPE 必须是 Win32 的 109"
+        );
+    }
+
+    #[test]
     fn session_io_error_peek_and_read_explanations_are_distinct() {
         /*
          * ★★★★★ item101：补一个**缺失的测试**。

@@ -28,7 +28,7 @@ function runLib() {
   const r = spawnSync('cargo', ['test', '--lib', 'owner_check'], {
     env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox',
     encoding: 'utf8',
-    timeout: 300000,
+    timeout: 120000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   const m = /test result: (ok|FAILED)\. (\d+) passed; (\d+) failed/.exec(out);

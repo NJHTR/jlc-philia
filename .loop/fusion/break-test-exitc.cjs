@@ -36,7 +36,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'exit_code'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');

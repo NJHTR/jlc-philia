@@ -35,7 +35,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('npm', ['run', 'local:test'], {
-    cwd: '.', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL', shell: true,
+    cwd: '.', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', shell: true,
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');

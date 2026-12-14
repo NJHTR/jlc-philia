@@ -40,9 +40,12 @@ const injected = norm.replace(
 
 const writeBack = usesCrlf ? injected.replace(/\n/g, '\r\n') : injected;
 
+/* item103: spawn timeout 120000 -> 600000 -- check-temp-leaks.cjs runs the
+ * full cargo test suite; cold build exceeds 2 minutes, which made the
+ * spawned check time out (status=null) and the leak never got detected. */
 function runLeakCheck() {
   const r = spawnSync('node', ['.loop/fusion/check-temp-leaks.cjs'], {
-    encoding: 'utf8', timeout: 900000,
+    encoding: 'utf8', timeout: 600000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   const detected = /TEMP LEAKS DETECTED/.test(out);

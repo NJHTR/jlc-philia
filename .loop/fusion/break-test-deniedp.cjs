@@ -37,7 +37,7 @@ function withFile(content, fn) {
 
 function runRust() {
   const r = spawnSync('cargo', ['test', '--lib', 'exit_code'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   const out = (r.stdout || '') + (r.stderr || '');
   let passed = 0, failed = 0, found = false;

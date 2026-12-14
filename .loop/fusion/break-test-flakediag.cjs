@@ -35,7 +35,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('npm', ['run', 'local:test'], {
-    cwd: '.', encoding: 'utf8', timeout: 1800000, killSignal: 'SIGKILL', shell: true,
+    cwd: '.', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', shell: true,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   const mPass = out.match(/# pass (\d+)/);

@@ -39,8 +39,11 @@ console.log('=== temp-leak regression check ===\n');
 const clearedBefore = clearJlc();
 console.log('[0] cleared ' + clearedBefore + ' pre-existing jlc-* dirs');
 
-const r = spawnSync('cargo', ['test', '--release', '--lib'], {
+/* item103: dev profile (no --release) -- release+LTO is far slower and
+ * made the caller (break-test-leak, 120s spawn timeout) time out. */
+const r = spawnSync('cargo', ['test', '--lib'], {
   cwd: 'sandbox', encoding: 'utf8', timeout: 900000,
+  env: { ...process.env, CARGO_INCREMENTAL: '0' },
 });
 const out = (r.stdout || '') + (r.stderr || '');
 const m = out.match(/test result: (ok|FAILED)\. (\d+) passed; (\d+) failed/);

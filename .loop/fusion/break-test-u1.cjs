@@ -44,7 +44,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'uninstall'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');
@@ -101,7 +101,7 @@ console.log('=== 破坏验证：U1 卸载全流程 ===\n');
 {
   const t0 = Date.now();
   spawnSync('cargo', ['build', '--lib'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }

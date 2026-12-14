@@ -33,9 +33,14 @@ function withFile(content, fn) {
   }
 }
 
+/*
+ * ★★★★★ item102: timeout 900000 -> 60000。
+ * 7 场景 × 900s = 6300s 最坏 -> 超过复核工具 1800s。
+ * hang 场景只需 ~60s 就能区分「慢」与「hang」。
+ */
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'ipc_pipe'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');
@@ -128,17 +133,17 @@ results.push(scenario(
 /* 5 SpawnReady accepted as anything (no check) */
 results.push(scenario(
   '5 first message not checked for SpawnReady',
-  "            Some(crate::ipc_framed::RunnerEvent::SpawnReady { .. }) => Ok(()),",
-  "            Some(_) => Ok(()),",
-  false, /* unobservable: fake helper only sends SpawnReady; other-message path not exercised */
+  "        Some(crate::ipc_framed::RunnerEvent::SpawnReady { .. }) => Ok(()),",
+  "        Some(_) => Ok(()),  /* 破坏：任何消息都当成功 */",
+  true,  /* item102: 覆盖增强（classify_ready_result 抽成独立函数后可观测） */
 ));
 
 /* 6 closed-before-ready collapses into timeout */
 results.push(scenario(
   '6 closed-before-ready collapses',
-  "            None => Err(HandshakeError::ClosedBeforeReady),",
-  "            None => Err(HandshakeError::ReadyTimeout { waited_ms: 0 }),",
-  false, /* unobservable: fake helper never closes before writing ready */
+  "        None => Err(HandshakeError::ClosedBeforeReady),",
+  "        None => Err(HandshakeError::ReadyTimeout { waited_ms: 0 }),  /* 破坏：坍缩成超时 */",
+  true,  /* item102: 覆盖增强（classify_ready_result 抽成独立函数后可观测） */
 ));
 
 /* 7 harmless */

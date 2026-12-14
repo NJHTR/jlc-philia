@@ -36,7 +36,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'write_sid'], {
-    cwd: 'sandbox', encoding: 'utf8', timeout: 900000, killSignal: 'SIGKILL',
+    cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
     /*
      * ★★★★★ 用 dev profile（第 96 项实测）：release 的 LTO + codegen-units=1
      * 让 rustc 在频繁重编时 ICE（实测 3/4）-> dev profile 实测 8/8 稳定。

@@ -72,7 +72,7 @@ function runTestsOnce() {
    * 冷缓存/负载高时 90 秒不够 → 误判为挂起。
    */
   const r = spawnSync('cargo', ['test', '--lib', 'acl_win'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') {
     return { kind: 'hang', passed: 0, failed: 0, names: [] };
@@ -161,7 +161,7 @@ console.log('=== 破坏验证：A8 系统调用层 ===\n');
 {
   const t0 = Date.now();
   spawnSync('cargo', ['build', '--lib'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }

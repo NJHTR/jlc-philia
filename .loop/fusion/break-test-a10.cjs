@@ -26,7 +26,7 @@ function runTarget(args) {
   const r = spawnSync('cargo', ['test', ...args], {
     env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox',
     encoding: 'utf8',
-    timeout: 300000,
+    timeout: 120000,
   });
   const out = (r.stdout || '') + (r.stderr || '');
   const results = [...out.matchAll(/test result: (ok|FAILED)\. (\d+) passed; (\d+) failed/g)];

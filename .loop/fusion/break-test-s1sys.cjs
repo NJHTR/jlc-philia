@@ -47,7 +47,7 @@ function withFile(content, fn) {
 function runTestsOnce() {
   /* ★ 超时 180 秒（I5 那一轮的教训：每轮破坏要重新编译约 20 秒） */
   const r = spawnSync('cargo', ['test', '--lib', 'setup_helper_win'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') {
     return { kind: 'hang', passed: 0, failed: 0, names: [] };
@@ -113,7 +113,7 @@ console.log('=== 破坏验证：S1 系统调用层 ===\n');
 {
   const t0 = Date.now();
   spawnSync('cargo', ['build', '--lib'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }

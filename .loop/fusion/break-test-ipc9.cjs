@@ -33,9 +33,16 @@ function withFile(content, fn) {
   }
 }
 
+/*
+ * ★★★★★ item102: timeout 600000 -> 60000。
+ *
+ * 实测：6 个场景 × 600s = 3600s 最坏 -> 超过复核工具 1800s -> 必然超时。
+ * （与 g10/g10w 同类，第 99 项已修。）
+ * hang 场景只需 ~60s 就能区分「慢」与「hang」。
+ */
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'ipc_pipe'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'hang', passed: 0, failed: 0, names: [] };
   const out = (r.stdout || '') + (r.stderr || '');

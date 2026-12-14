@@ -42,7 +42,7 @@ function withFile(content, fn) {
 
 function runTestsOnce() {
   const r = spawnSync('cargo', ['test', '--lib', 'wfp'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL',
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL',
   });
   if (r.error && r.error.code === 'ETIMEDOUT') {
     return { kind: 'hang', passed: 0, failed: 0, names: [] };
@@ -101,7 +101,7 @@ console.log('=== 破坏验证：W1 WFP ===\n');
 {
   const t0 = Date.now();
   spawnSync('cargo', ['build', '--lib'], {
-    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 600000,
+    env: { ...process.env, CARGO_INCREMENTAL: '0' }, cwd: 'sandbox', encoding: 'utf8', timeout: 120000,
   });
   console.log(`[预热] 编译耗时 ${Date.now() - t0} ms\n`);
 }
@@ -116,14 +116,19 @@ const results = [];
 // ① DenyAll 只返回 v4（IPv6 逃逸）
 results.push(scenario(
   '① ★★★ DenyAll 只返回 v4（IPv6 逃逸）',
+  /*
+   * item103: FilterSpec 新增了 `key` 字段 -> 旧锚点（6 行）找不到。
+   * 〔★★★★ 源码 :279-286 是 8 行（含 `key: BLOCK_ALL_V6_KEY,`）。〕
+   */
   `            FilterSpec {
                 name: "jlc_wfp_block_all_v6".to_string(),
                 description: "JLC: block all outbound IPv6 for sandbox account"
                     .to_string(),
                 layer: FilterLayer::AleAuthConnectV6,
                 conditions: vec![ConditionSpec::User],
+                key: BLOCK_ALL_V6_KEY,
             },`,
-  '',
+  '',  /* 破坏：删掉 v6 filter -> IPv6 逃逸 */
   true,
 ));
 
