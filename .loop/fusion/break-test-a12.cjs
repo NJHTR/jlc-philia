@@ -21,11 +21,10 @@ const SRC = 'sandbox/src/root_guard.rs';
 /* ── 读取基线并校验干净 ── */
 /* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
 const origRaw = fs.readFileSync(SRC, 'utf8');
-const origLen0 = Buffer.byteLength(origRaw, 'utf8');
 const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
 const orig = origRaw.replace(/\r\n/g, '\n');
 if (usesCrlf) console.log('CRLF mode: true（已归一）');
-const origLen = Buffer.byteLength(orig, 'utf8'); /* ★ 用字节数而非字符数 */
+const origLen = Buffer.byteLength(origRaw, 'utf8'); /* ★ 用字节数而非字符数 */
 
 const POLLUTION = [
   'if true { let _ = path',

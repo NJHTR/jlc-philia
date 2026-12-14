@@ -21,11 +21,10 @@ const { spawnSync } = require('child_process');
 const SRC = 'sandbox/src/setup_helper.rs';
 /* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
 const origRaw = fs.readFileSync(SRC, 'utf8');
-const origLen0 = Buffer.byteLength(origRaw, 'utf8');
 const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
 const orig = origRaw.replace(/\r\n/g, '\n');
 if (usesCrlf) console.log('CRLF mode: true（已归一）');
-const origLen = Buffer.byteLength(orig, 'utf8');
+const origLen = Buffer.byteLength(origRaw, 'utf8');
 
 function withFile(content, fn) {
   try {

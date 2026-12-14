@@ -32,11 +32,10 @@ if (fs.existsSync(BACKUP)) {
 
 /* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
 const origRaw = fs.readFileSync(SRC, 'utf8');
-const origLen0 = Buffer.byteLength(origRaw, 'utf8');
 const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
 const orig = origRaw.replace(/\r\n/g, '\n');
 if (usesCrlf) console.log('CRLF mode: true（已归一）');
-const origLen = Buffer.byteLength(orig, 'utf8');
+const origLen = Buffer.byteLength(origRaw, 'utf8');
 
 /* 写 checkpoint：把原始内容持久化（进程被杀也能恢复） */
 try { fs.writeFileSync(BACKUP, orig, 'utf8'); } catch (e) { console.log('  ⚠ 无法写 backup:', e.message); }

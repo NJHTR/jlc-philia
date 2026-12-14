@@ -27,11 +27,27 @@ const BACKUP = '.loop/fusion/.bt-backup-denyace';
 
 /* ★★★★★ 第 98 项：CRLF 归一（多行锚点在 CRLF 源码上匹配不到）。 */
 const origRaw = fs.readFileSync(SRC, 'utf8');
-const origLen0 = Buffer.byteLength(origRaw, 'utf8');
 const usesCrlf = (origRaw.match(/\r\n/g) || []).length > (origRaw.match(/(?<!\r)\n/g) || []).length;
 const orig = origRaw.replace(/\r\n/g, '\n');
+
+/*
+ * ★★★★★ 第 100 项：按行号取源码切片（带 marker 自检）。
+ *
+ * 〔★★★★ 为什么需要〕字符串锚点在源码插入注释后会**漏行** -> 匹配不到。
+ * 按行号切片能整段取到（含注释），不受注释数量影响。
+ *
+ * 〔★★★ marker 自检〕若切片首行不含 marker -> 说明行号漂移 ->
+ * 返回空串 -> scenario 会报「锚点不匹配」（而不是静默替换错位置）。
+ */
+function sliceLines(from, to, marker) {
+  const srcLines = orig.split('\n');
+  const slice = srcLines.slice(from - 1, to);
+  if (marker && !slice.join('\n').includes(marker)) return '';
+  return slice.join('\n');
+}
+
 if (usesCrlf) console.log('CRLF mode: true（已归一）');
-const origLen = Buffer.byteLength(orig, 'utf8');
+const origLen = Buffer.byteLength(origRaw, 'utf8');
 fs.writeFileSync(BACKUP, orig);
 
 function withFile(content, fn) {
@@ -174,8 +190,36 @@ results.push(scenario(
 // ⑦ ★★ 先写 DACL 再写日志（失败方向变危险）
 results.push(scenario(
   '⑦ ★★ 先写 DACL 再写日志（失败方向变危险）',
-  '    /* ── ② ★★★ 先写持久日志（在写 DACL 之前） ── */\n    if let Some(home) = jlc_home {\n        crate::uninstall::GrantedPaths::record_grant(\n            home,\n            path,\n            sid,\n            kind.grant_kind(),\n        )\n        .map_err(|e| format!("写 Deny ACE 持久日志失败: {e}"))?;\n    }\n\n    /* ── ③ 写 DACL（`DENY_ACCESS`） ── */\n    backend.write_deny_ace(path, sid, kind)?;',
-  '    /* 破坏：先写 DACL */\n    backend.write_deny_ace(path, sid, kind)?;\n    if let Some(home) = jlc_home {\n        crate::uninstall::GrantedPaths::record_grant(home, path, sid, kind.grant_kind())\n            .map_err(|e| format!("写日志失败: {e}"))?;\n    }',
+  /*
+   * ★★★★★ 第 100 项：锚点改为**按行号切片**。
+   *
+   * 〔★★★★ 原锚点失效原因〕假设 :356 注释后直接是
+   * `backend.write_deny_ace(path, sid, kind)?;` ——
+   * 但源码 :357-380 新增了 **24 行注释**（解释「用返回值判断」的修复），
+   * 且 :381 变成了 `let added = backend.write_deny_ace(...)?;`（表达式而非语句）。
+   * **-> 字符串锚点漏行 -> 匹配不到（第三次踩这个坑）。**
+   *
+   * 〔★★★★ 修法〕sliceLines(345, 387) 取整段（含那 24 行注释 + 尾部 Ok）->
+   * 替换成「先写 DACL 再写日志 + 单次 Ok」。
+   * 〔★★★ 第 3 参数是 marker 自检：若切片首行不含它 -> 报锚点不匹配（防行号漂移）。〕
+   */
+  sliceLines(345, 387, '先写持久日志'),
+  [
+    '    /* 破坏：先写 DACL —— 若随后写日志失败，ACE 已加但没记录 */',
+    '    let added = backend.write_deny_ace(path, sid, kind)?;',
+    '',
+    '    if let Some(home) = jlc_home {',
+    '        crate::uninstall::GrantedPaths::record_grant(',
+    '            home,',
+    '            path,',
+    '            sid,',
+    '            kind.grant_kind(),',
+    '        )',
+    '        .map_err(|e| format!("写 Deny ACE 持久日志失败: {e}"))?;',
+    '    }',
+    '',
+    '    Ok(if added { DenyOutcome::Added } else { DenyOutcome::AlreadyPresent })',
+  ].join('\n'),
   true,
 ));
 
