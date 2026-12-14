@@ -58,6 +58,21 @@ report('no_reparse', !!m1, m1 ? m1[1] + ' passed' : 'FAIL');
 report('acl_mutex', !!m2, m2 ? m2[1] + ' passed' : 'FAIL');
 
 /* 7. temp 泄漏 */
+/* ── TS 测试（item111：此前完全没检查）── */
+console.log('\n[6b] TS 测试（local）');
+const tst = spawnSync('npm', ['run', 'local:test'], {
+  shell: true, encoding: 'utf8', timeout: 900000,
+});
+const tsto = (tst.stdout || '') + (tst.stderr || '');
+const tsTests = tsto.match(/# tests (\d+)/);
+const tsPass = tsto.match(/# pass (\d+)/);
+const tsFail = tsto.match(/# fail (\d+)/);
+console.log('    tests=' + (tsTests ? tsTests[1] : '?') +
+            ' pass=' + (tsPass ? tsPass[1] : '?') +
+            ' fail=' + (tsFail ? tsFail[1] : '?'));
+report('TS 测试 0 失败', !!tsFail && tsFail[1] === '0', tsFail ? tsFail[1] + ' failed' : 'no output');
+report('TS 通过数 >= 1800', !!tsPass && Number(tsPass[1]) >= 1800, tsPass ? tsPass[1] + ' passed' : '?');
+
 console.log('\n[7] 临时目录');
 const TMP = process.env.TEMP;
 const leaks = fs.readdirSync(TMP).filter((n) => n.startsWith('jlc-'));
