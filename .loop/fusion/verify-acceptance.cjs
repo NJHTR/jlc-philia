@@ -78,6 +78,8 @@ const vts = fs.readdirSync('.loop/fusion').filter((f) => f.startsWith('verify-')
 report('产物检查脚本数', vts.length >= 98, vts.length + ' 个');
 
 /* 10. state */
+const st0 = JSON.parse(fs.readFileSync('.loop/fusion/state.json', 'utf8'));
+
 /* ── 生产/测试行数拆分（item107）── */
 console.log('\n[9b] 生产/测试代码行数口径');
 const srcFiles = fs.readdirSync('sandbox/src').filter((f) => f.endsWith('.rs'));
@@ -138,6 +140,15 @@ if (fs.existsSync(rlibPath)) {
 } else {
   report('生产 .rlib 存在', false, rlibPath);
 }
+
+/* ── 文档 INCONCLUSIVE 与 state 一致（item110）── */
+console.log('\n[9d] INCONCLUSIVE 一致性');
+const docTxt = fs.readFileSync('docs/permission-sandbox-fusion-design.md', 'utf8');
+const inconKeys = Object.entries(st0.gaps).filter(([, v]) => /INCONCLUSIVE/.test(String(v.status))).map(([k]) => k);
+let inconMissing = [];
+for (const k of inconKeys) if (!docTxt.includes(k)) inconMissing.push(k);
+console.log('    state 的 INCONCLUSIVE: ' + inconKeys.length + ' 个');
+report('文档覆盖全部 INCONCLUSIVE 键名', inconMissing.length === 0, inconMissing.join(', '));
 
 console.log('\n[10] state.json');
 const st = JSON.parse(fs.readFileSync('.loop/fusion/state.json', 'utf8'));
