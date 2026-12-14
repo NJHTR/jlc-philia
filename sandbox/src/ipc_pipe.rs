@@ -5205,6 +5205,54 @@ mod tests {
      * ---------------------------------------------------------------- */
 
     #[test]
+    fn session_io_error_peek_and_read_explanations_are_distinct() {
+        /*
+         * ★★★★★ item101：补一个**缺失的测试**。
+         *
+         * 〔★★★★ 为什么需要〕破坏验证 ipc5 场景 ⑥「Peek 与 Read 共享解释」
+         * 破坏后 **131 个测试全过** -> 说明没有测试断言这两者不同 ->
+         * **这是真实的测试缺口**。
+         *
+         * 〔★★★ 语义〕
+         * · `Peek` 失败 = 窥视管道失败（环境问题，带 Win32 码）
+         * · `Read` 失败 = 读帧失败（协议/截断问题）
+         * 两者**处置不同** -> 解释必须可区分。
+         */
+        let peek = SessionIoError::Peek(crate::ipc_framed::PeekError::Other("x".to_string()));
+        let read = SessionIoError::Read("x".to_string());
+
+        /*
+         * ★★★★★ item101：必须是**互斥**断言，不能只比「不同」。
+         *
+         * 〔★★★★ 为什么〕若把 Peek 改成 `format!("读帧失败: {e}")`，
+         * peek.explain() == "读帧失败: 窥视管道失败: x" ->
+         * · assert_ne! 仍成立（文本不同）
+         * · contains("窥视") 仍成立（嵌套文本里含它）
+         * **-> 只有「互斥」能抓到。**
+         */
+        assert!(
+            peek.explain().contains("窥视"),
+            "★★ Peek 应说「窥视」: {}",
+            peek.explain()
+        );
+        assert!(
+            !peek.explain().contains("读帧"),
+            "★★★★ Peek 的解释不该含「读帧」（会与 Read 混淆）: {}",
+            peek.explain()
+        );
+        assert!(
+            read.explain().contains("读帧"),
+            "★★ Read 应说「读帧」: {}",
+            read.explain()
+        );
+        assert!(
+            !read.explain().contains("窥视"),
+            "★★★★ Read 的解释不该含「窥视」: {}",
+            read.explain()
+        );
+    }
+
+    #[test]
     fn handshake_error_explanations_are_distinct() {
         /* 五类握手错误必须能区分。 */
         let errs = [

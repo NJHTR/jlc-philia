@@ -124,8 +124,8 @@ results.push(scenario(
 /* 6 two error kinds share explanation */
 results.push(scenario(
   '6 Peek and Read share explanation',
-  "            Self::Peek(e) => format!(\"窥视管道失败: {e}\"),",
-  "            Self::Peek(e) => format!(\"读帧失败: {e}\"),",
+  "            Self::Peek(e) => e.explain(),",
+  "            Self::Peek(e) => format!(\"读帧失败: {e}\"),  /* 破坏：与 Read 共享解释 */",
   true,
 ));
 
@@ -133,7 +133,7 @@ results.push(scenario(
 results.push(scenario(
   '7 Peek/BadFrame mapping swapped',
   "            R::Peek(s) => Self::Peek(s),\n            R::BadFrame(s) => Self::BadFrame(s),",
-  "            R::Peek(s) => Self::BadFrame(s),\n            R::BadFrame(s) => Self::Peek(s),",
+  "            /* 破坏：两种失败都映射成 Read（类型合法但语义错） */\n            R::Peek(s) => Self::Read(s.to_string()),\n            R::BadFrame(s) => Self::Read(s),",
   true,
 ));
 

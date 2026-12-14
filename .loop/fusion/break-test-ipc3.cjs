@@ -144,8 +144,8 @@ results.push(scenario(
 /* 7 spawn ignores failure (returns Spawned anyway) */
 results.push(scenario(
   '7 spawn failure ignored',
-  "    if spawn_result.is_err() {",
-  "    if false {",
+  "    if let Some(code) = spawn_error {\n        return SpawnOutcome::Failed {\n            win32_code: code,\n            message: format!(\"CreateProcessWithLogonW 失败: Win32 {code}\"),\n        };\n    }",
+  "    /* 破坏：不检查 spawn_error（失败也当成成功） */",
   true,
 ));
 

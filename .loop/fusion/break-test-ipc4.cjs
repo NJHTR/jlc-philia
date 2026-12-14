@@ -140,8 +140,8 @@ results.push(scenario(
 /* 8 session returns wrong pid */
 results.push(scenario(
   '8 session records wrong pid',
-  "        helper_pid,\n    })",
-  "        helper_pid: helper_pid.wrapping_add(1),\n    })",
+  "    Ok(IpcSession {\n        write_pipe,\n        read_pipe,\n        helper_pid,\n        process,\n    })",
+  "    Ok(IpcSession {\n        write_pipe,\n        read_pipe,\n        /* 破坏：记录错误的 pid */\n        helper_pid: helper_pid.wrapping_add(1),\n        process,\n    })",
   true,
 ));
 
