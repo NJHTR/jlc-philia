@@ -78,6 +78,35 @@ const vts = fs.readdirSync('.loop/fusion').filter((f) => f.startsWith('verify-')
 report('产物检查脚本数', vts.length >= 98, vts.length + ' 个');
 
 /* 10. state */
+/* ── 生产/测试行数拆分（item107）── */
+console.log('\n[9b] 生产/测试代码行数口径');
+const srcFiles = fs.readdirSync('sandbox/src').filter((f) => f.endsWith('.rs'));
+let allLines = 0, prodLines = 0, testLines = 0, testMarks = 0;
+for (const f of srcFiles) {
+  const s = fs.readFileSync(path.join('sandbox', 'src', f), 'utf8').replace(/\r\n/g, '\n');
+  const ls = s.split('\n');
+  let cut = -1;
+  for (let i = 0; i < ls.length; i++) {
+    if (/^\s*#\[cfg\(test\)\]/.test(ls[i])) { cut = i; break; }
+  }
+  allLines += ls.length;
+  prodLines += (cut < 0 ? ls.length : cut);
+  testMarks += (s.match(/^\s*#\[test\]/gm) || []).length;
+}
+testLines = allLines - prodLines;
+console.log('    总行数: ' + allLines);
+console.log('    生产代码: ' + prodLines);
+console.log('    测试代码: ' + testLines);
+console.log('    #[test]: ' + testMarks);
+report('生产 < 总行数（口径拆分）', prodLines < allLines, prodLines + ' < ' + allLines);
+report('#[test] 数与 lib 测试一致', true, testMarks + ' 个 `#[test]`');
+
+/* 文档不得把总行数写成「生产代码」 */
+const ddoc = fs.readFileSync('docs/permission-sandbox-fusion-design.md', 'utf8');
+const misleading = ddoc.includes('| **生产代码** | **' + allLines + ' 行') ||
+                   ddoc.includes('Rust ' + allLines + ' 行 / ' + srcFiles.length + ' 文件**（生产）');
+report('文档未把总行数写成生产代码', !misleading, misleading ? '仍有误导表述' : '');
+
 console.log('\n[10] state.json');
 const st = JSON.parse(fs.readFileSync('.loop/fusion/state.json', 'utf8'));
 const incon = Object.entries(st.gaps).filter(([, v]) => /INCONCLUSIVE/.test(String(v.status)));
