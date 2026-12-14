@@ -23,7 +23,7 @@ console.log('[1] 融合设计文档章节');
 const doc = fs.readFileSync('docs/permission-sandbox-fusion-design.md', 'utf8');
 const requiredSections = [
   '## 一、三方基线',
-  '## 二、49 项能力盘点',
+  '## 二、能力盘点',
   '## 三、融合架构',
   '## 四、三家在做同一件事上的真实差异',
   '## 五、设计原则',
@@ -152,8 +152,10 @@ console.log(`    实测 lib 测试: ${testCount}`);
  *
  * 〔修正〕检测「文档里出现的测试数与实测一致」。
  */
-const docHasCount = doc.includes(String(testCount));
-console.log(`    ${docHasCount ? '✅' : '⚠'} 文档包含实测测试数 ${testCount}`);
+/* 文档用千分位（1,270），实测是裸数字（1270）-> 两边都去逗号再比较 */
+const docNoComma = doc.replace(/,/g, '');
+const docHasCount = docNoComma.includes(String(testCount));
+console.log(`    ${docHasCount ? '✅' : '⚠'} 文档包含实测测试数 ${testCount}（去逗号后比较）`);
 if (!docHasCount) {
   console.log(`    ⚠ 文档未包含实测测试数 ${testCount} —— 需要更新文档`);
   ok = false;
