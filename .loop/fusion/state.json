@@ -995,5 +995,152 @@
   },
   "breaktest_reviewed": "82/82",
   "design_doc_lines": 1141,
-  "acceptance": "11/12（唯一未通过=待提交）"
+  "acceptance": "11/12（唯一未通过=待提交）",
+  "replication": {
+    "phase": "design",
+    "round": 1,
+    "sources": {
+      "codex": {
+        "path": "D:/refs/codex",
+        "rs": "6220/2326759",
+        "ts": "832/10629",
+        "systems": 132
+      },
+      "dsh": {
+        "path": "D:/refs/dsh",
+        "rs": "0/0",
+        "ts": "7474/1498618",
+        "systems": 56
+      },
+      "easyCode": {
+        "path": "C:/Users/NJHTR/IdeaProjects/easyCode",
+        "rs": "5352/1952463",
+        "ts": "772/9849",
+        "systems": 119
+      }
+    },
+    "union_systems": 185,
+    "coverage": {
+      "has": 9,
+      "missing": 176,
+      "note": "关键词粗匹配，非逐函数核对"
+    },
+    "key_finding": "easyCode 是 codex 的演进超集（execpolicy: 9 文件/17 公开项 vs 13 文件/70 公开项）→ 复刻策略改为 easyCode 优先",
+    "plan": [
+      {
+        "round": 2,
+        "system": "core",
+        "source": "三家",
+        "why": "内核边界，所有后续前提"
+      },
+      {
+        "round": 3,
+        "system": "api",
+        "source": "三家",
+        "why": "对外契约；我方 44 个 export * 不是契约"
+      },
+      {
+        "round": 4,
+        "system": "mcp",
+        "source": "三家",
+        "why": "三家都有，我方零"
+      },
+      {
+        "round": 5,
+        "system": "execpolicy",
+        "source": "easyCode 优先",
+        "why": "策略语言，权限核心；easyCode 比 codex 多 53 个公开项"
+      },
+      {
+        "round": 6,
+        "system": "guardian-context",
+        "source": "easyCode/codex",
+        "why": "上下文预算与驱逐，我方只抄了 BudgetPriority"
+      },
+      {
+        "round": 7,
+        "system": "worktree",
+        "source": "easyCode/codex",
+        "why": "文件级冲突唯一工程解（文档 §9.8.4）"
+      },
+      {
+        "round": 8,
+        "system": "context-fragments",
+        "source": "codex/easyCode",
+        "why": "上下文片段模型，我方无"
+      },
+      {
+        "round": 9,
+        "system": "agent-loop (turn/runtime/tool-loop/decide)",
+        "source": "三家",
+        "why": "我方有实现，需逐函数对齐"
+      },
+      {
+        "round": 10,
+        "system": "team (agent-roles/agent-graph-store/message-board)",
+        "source": "codex/easyCode",
+        "why": "我方 taskboard+peer-bus 是简化版"
+      },
+      {
+        "round": 11,
+        "system": "session (thread-store/session/session-query)",
+        "source": "三家",
+        "why": "我方 conversation+message 是简化版"
+      },
+      {
+        "round": 12,
+        "system": "memories",
+        "source": "三家",
+        "why": "我方有 6 模块，未对齐"
+      },
+      {
+        "round": 13,
+        "system": "plugin/core-plugins/plugin-host",
+        "source": "codex/easyCode",
+        "why": "codex 50127 行；我方只有 ToolDefinition 雏形"
+      },
+      {
+        "round": 14,
+        "system": "hooks",
+        "source": "codex/easyCode",
+        "why": "codex 17408 行；我方 pre-execute 是简化版"
+      },
+      {
+        "round": 15,
+        "system": "skills",
+        "source": "codex/easyCode",
+        "why": "codex 2465 行"
+      },
+      {
+        "round": 16,
+        "system": "windows-sandbox 逐函数对照",
+        "source": "codex/easyCode",
+        "why": "我方最强，需对照补齐"
+      },
+      {
+        "round": 17,
+        "system": "linux-sandbox/bwrap/sandboxing",
+        "source": "codex",
+        "why": "我方只有 Windows"
+      },
+      {
+        "round": 18,
+        "system": "network-proxy/tcp-tunnel",
+        "source": "codex/easyCode",
+        "why": "我方只有 WFP，缺代理层"
+      }
+    ],
+    "tools": {
+      "extract-signatures.cjs": "抽取子系统全部 pub/export 签名（Rust+TS），输出 JSON。阶段一每轮第②步必用"
+    },
+    "artifacts": [
+      "docs/replication/00-roadmap.md"
+    ],
+    "open_questions": [
+      "easyCode 是否在所有子系统都是 codex 超集？目前只验证了 execpolicy",
+      "185 个子系统里有大量基础设施（ansi-escape/async-utils/arg0/build-info/statsig/otel），哪些值得复刻？第 2 轮 core 时划线",
+      "我方覆盖率 5% 是关键词粗匹配，真实数字待逐系统核对"
+    ],
+    "next_action": "第 2 轮：读三家 core，划「值得复刻的边界」"
+  }
 }

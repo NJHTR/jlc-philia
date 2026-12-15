@@ -49,3 +49,7 @@ sandbox/helper.exe
 .loop/look3.png
 .loop/rail-align.png
 .loop/focus-compare.png
+
+# 复刻阶段：签名抽取的中间产物（可重新生成）
+.loop/fusion/sig-*.json
+.loop/fusion/.deps.json
