@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 10,
+    "round": 11,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,15 +1222,15 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 10,
-      "system": "api + protocol（三家共识，我方零覆盖）",
-      "reference": "codex api 0/protocol 35,327；easyCode protocol 33,083；dsh api 73,625",
-      "why_now": "八簇内核已覆盖 7 个，只剩 K2（最后做）。api/protocol 是三家共识的对外契约面，且我方零覆盖",
+      "round": 11,
+      "system": "mcp（三家共识，我方零覆盖）",
+      "reference": "codex-mcp 70 文件 / 34,775 行 + rmcp-client 125 文件 / 47,513 行 + tools/handlers/mcp.rs 1,030 行；dsh packages/mcp 66 文件 / 15,281 行",
+      "why_now": "第 2 轮测出「三方都有」只有 5 个（api/client/core/feedback/mcp），mcp 是其中一个且我方零覆盖",
       "must_answer": [
-        "codex protocol 35,327 行是什么？事件类型定义？",
-        "dsh api 73,625 行是什么？与 codex protocol 的对应关系？",
-        "我方 index.ts 44 个 export* 与它们差在哪？",
-        "「三方都有 api」具体指什么 API？"
+        "codex-mcp 与 rmcp-client 的关系是什么？",
+        "MCP 的工具如何进入工具注册表（与 A18 管线的衔接）？",
+        "dsh 的 mcp 15,281 行与 codex 的 82,288 行差在哪？",
+        "我方是否真的完全零覆盖（有无任何 MCP 痕迹）？"
       ]
     },
     "rounds_done": [
@@ -1507,6 +1507,34 @@
           "I23 我方 memory-decay 与 codex prune 的算法差异 → 阶段二逐行读",
           "I24 巩固 Agent 的成本（每次巩固一次模型调用）→ 阶段二实测"
         ]
+      },
+      {
+        "round": 10,
+        "system": "api + protocol（SQ/EQ 双向事件协议）",
+        "produced": [
+          "docs/replication/09-api-protocol.md"
+        ],
+        "verified": "verify-replication 全绿：10 文档 / 124 引用 / 0 问题",
+        "findings": [
+          "★★★★★ protocol.rs 不是类型定义，是 SQ/EQ 双向事件协议：//! Uses a SQ (Submission Queue) / EQ (Event Queue) pattern",
+          "★★★★★ Op 有 28 个变体（客户端→Agent），EventMsg 有 84 个变体（Agent→客户端）",
+          "★★★ 每个工具执行都有 Begin/End 或 Begin/Delta 配对事件 —— 协议层强制留痕",
+          "★★★ Compact 是一个 Op（客户端可显式发起压缩），不只自动触发",
+          "★★★ InterAgentCommunication 也在 Op 里 —— Agent 间通信走同一协议",
+          "★★★ protocol.rs 头部措辞「between user and agent」与我方判据 1「人和 Agent 是同一类参与者」是同一件事",
+          "★★ SandboxPolicy 有 4 档，我方只有 3 档：缺 ExternalSandbox（外部已隔离时不再加沙箱）",
+          "★★ AskForApproval 三态（UnlessTrusted/OnRequest/Never）vs 我方 GateResult 四态",
+          "★★ models.rs 用 ts_rs 从 Rust 生成 TS 类型（单一真相源）",
+          "★★ easyCode 的 permissions.rs 4688 行比 codex 2728 行多 72% —— 又一次证明不是超集也不是子集",
+          "★ 我方 12 项契约特征只命中 3 项，且都缺关键部分",
+          "★ 我方 index.ts 的 44 个 export * 不是契约，是模块导出（无版本/无稳定性/无类型生成）"
+        ],
+        "inconclusive": [
+          "I25 easyCode permissions.rs 4688 行的内容 → 阶段二 K5 时读",
+          "I26 dsh packages/api 的真实结构 → 包在清单但 src 目录不存在",
+          "I27 「三方都有 api」是否指同一件事 → codex core-api 只有 165 行，真协议在 protocol/",
+          "I28 我方 GateResult 四态与 AskForApproval 三态是否该合并 → 实测后定"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1675,6 +1703,31 @@
         "id": "A33",
         "what": "记忆产物校验",
         "ref": "codex:codex-rs/memories/write/src/phase2.rs:14"
+      },
+      {
+        "id": "A34",
+        "what": "SQ/EQ 双向协议（操作枚举 + 事件枚举分离）",
+        "ref": "codex:codex-rs/protocol/src/protocol.rs:1"
+      },
+      {
+        "id": "A35",
+        "what": "工具执行 Begin/End 配对事件",
+        "ref": "codex:codex-rs/protocol/src/protocol.rs:1665"
+      },
+      {
+        "id": "A36",
+        "what": "SandboxPolicy 第 4 档 ExternalSandbox",
+        "ref": "codex:codex-rs/protocol/src/protocol.rs:1285"
+      },
+      {
+        "id": "A37",
+        "what": "Compact 作为显式 Op",
+        "ref": "codex:codex-rs/protocol/src/protocol.rs:902"
+      },
+      {
+        "id": "A38",
+        "what": "ts_rs 单一真相源（Rust 定义生成 TS）",
+        "ref": "codex:codex-rs/protocol/src/models.rs:1"
       }
     ],
     "inner_clusters_done": [
