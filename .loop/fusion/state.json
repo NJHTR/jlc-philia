@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 11,
+    "round": 12,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,15 +1222,17 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 11,
-      "system": "mcp（三家共识，我方零覆盖）",
-      "reference": "codex-mcp 70 文件 / 34,775 行 + rmcp-client 125 文件 / 47,513 行 + tools/handlers/mcp.rs 1,030 行；dsh packages/mcp 66 文件 / 15,281 行",
-      "why_now": "第 2 轮测出「三方都有」只有 5 个（api/client/core/feedback/mcp），mcp 是其中一个且我方零覆盖",
+      "round": 12,
+      "system": "K2 配置与环境（最后一个内簇）",
+      "reference": "codex config 目录 39 文件 / 38,601 行（含 edit/ 子目录 + auth_keyring.rs + 多个 *_tests.rs）",
+      "ours": "config 约 119 行 + env-policy",
+      "gap": "约 300 倍",
+      "why_last": "按 LOOP.md 计划，配置依赖全部功能：功能没定，配置 schema 也定不了",
       "must_answer": [
-        "codex-mcp 与 rmcp-client 的关系是什么？",
-        "MCP 的工具如何进入工具注册表（与 A18 管线的衔接）？",
-        "dsh 的 mcp 15,281 行与 codex 的 82,288 行差在哪？",
-        "我方是否真的完全零覆盖（有无任何 MCP 痕迹）？"
+        "config 目录 39 文件各自是什么？",
+        "为什么 38,601 行这么大？是校验？是默认值？是 schema？",
+        "edit/ 子目录是什么（配置编辑器？）",
+        "auth_keyring.rs 是什么（凭据存储）"
       ]
     },
     "rounds_done": [
@@ -1535,6 +1537,37 @@
           "I27 「三方都有 api」是否指同一件事 → codex core-api 只有 165 行，真协议在 protocol/",
           "I28 我方 GateResult 四态与 AskForApproval 三态是否该合并 → 实测后定"
         ]
+      },
+      {
+        "round": 11,
+        "system": "MCP（三层分离的协议客户端）",
+        "produced": [
+          "docs/replication/10-mcp.md"
+        ],
+        "verified": "verify-replication 全绿：11 文档 / 139 引用 / 0 问题",
+        "findings": [
+          "★★★ MCP 三层分离，runtime.rs:1 注释明确写了：transport startup 在 rmcp_client，connection-set 在 connection_manager，runtime 在 runtime.rs",
+          "★★★ 规模：codex-mcp 70 文件 / 34,775 行（非测试 48/18,635）+ rmcp-client 101 文件 / 37,903 行（非测试 67/24,414）= 72,678 行",
+          "★★★ McpBinding 是不可变目录 + 执行句柄：tools() 给清单，prepare_call() 返回 PreparedMcpCall，PreparedMcpCall::profile() 给权限档案 → 进入工具管线",
+          "★★★ 「准备调用」与「执行调用」分开 —— 与第 7 轮 A20 执行三层分离呼应",
+          "★★ catalog.rs:1 一句话两条约束：解析声明但不改身份 + 暴露模式控可见性（后者正好对应判据 5 形状约束）",
+          "★★ trusted_access.rs 329 行走受控 HTTP 客户端做可信校验（不是裸请求）",
+          "★★ elicitation.rs 737 行：MCP 征询，且 Op::ResolveElicitation（protocol.rs:844）说明征询走主协议",
+          "★★ 两种传输：HTTP（http_client_adapter 1411）与 stdio（stdio_server_launcher 1206）",
+          "★★ OAuth 相关 4000+ 行（oauth 2061 + perform_oauth_login 1608 + oauth_http_client 498）",
+          "★★ easyCode MCP 26,908 行比 codex 少 45,770 行，且没有独立 rmcp-client crate —— 第四次证明不是超集",
+          "★★★ 我方零覆盖，且是主动选择：tools.ts:34 原文「MCP / dynamic tool / plugin install——用不上」"
+        ],
+        "key_correction": {
+          "what": "tools.ts:34 写着 MCP「用不上」",
+          "judgement": "这个判断在做 Agent 运行时的语境下站不住：三家都有 MCP，MCP 是能力可插拔最成熟的标准，判据 9「能力不枚举资源才枚举」正是 MCP 的思路",
+          "action": "本条从「用不上」改为「必须做」"
+        },
+        "inconclusive": [
+          "I29 easyCode 是否真的少了 MCP 能力 → 需读两侧 rmcp_client.rs 差异",
+          "I30 dsh packages/mcp 15,281 行是否等价 → 只有 codex 的 21%",
+          "I31 我方该先做 MCP 客户端还是服务端 → 阶段二定"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1728,6 +1761,36 @@
         "id": "A38",
         "what": "ts_rs 单一真相源（Rust 定义生成 TS）",
         "ref": "codex:codex-rs/protocol/src/models.rs:1"
+      },
+      {
+        "id": "A39",
+        "what": "MCP 三层分离（传输/连接集/运行时）",
+        "ref": "codex:codex-rs/codex-mcp/src/runtime.rs:1"
+      },
+      {
+        "id": "A40",
+        "what": "McpBinding 不可变目录 + prepare_call 分两段",
+        "ref": "codex:codex-rs/codex-mcp/src/binding.rs:38"
+      },
+      {
+        "id": "A41",
+        "what": "catalog 解析不改身份 + 暴露模式控可见性",
+        "ref": "codex:codex-rs/codex-mcp/src/catalog.rs:1"
+      },
+      {
+        "id": "A42",
+        "what": "trusted_access 可信访问校验走受控 HTTP 客户端",
+        "ref": "codex:codex-rs/codex-mcp/src/trusted_access.rs:1"
+      },
+      {
+        "id": "A43",
+        "what": "elicitation 征询走主协议 Op::ResolveElicitation",
+        "ref": "codex:codex-rs/protocol/src/protocol.rs:844"
+      },
+      {
+        "id": "A44",
+        "what": "两种传输 HTTP + stdio",
+        "ref": "codex:codex-rs/rmcp-client/src/stdio_server_launcher.rs:1"
       }
     ],
     "inner_clusters_done": [
