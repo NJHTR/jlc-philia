@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 2,
+    "round": 3,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,23 +1222,13 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 2,
-      "system": "core",
-      "reference_size": {
-        "codex": 559096,
-        "easyCode": 463566,
-        "dsh": 54591
-      },
-      "task": "划「值得复刻的边界」，不写实现",
-      "deliverable": "docs/replication/01-core.md 第一节（边界定义表）",
-      "done_when": "边界表完成 + verify-replication 核验每个边界项都有源码依据",
-      "must_answer": [
-        "三家 core 各是什么？名字相同含义可能不同",
-        "哪些是内核必需（三家共有语义）？",
-        "哪些是厂商基础设施（统计/遥测/云/认证/计费）？",
-        "我方 77 个模块哪些该归入 core？",
-        "复刻边界画在哪？"
-      ]
+      "round": 3,
+      "system": "K7 留痕与状态",
+      "reference": "codex 2,558 行 / 15 文件 / 8 模块（rollout, rollout_budget, thread_rollout_truncation, session_rollout_init_error, state, thread_store_builder, observation_clock, current_time）",
+      "task": "逐函数对齐 + 设计文档",
+      "deliverable": "docs/replication/02-rollout-state.md",
+      "why_first": "K7 是所有簇都写它的底座，先做它后续簇才有落笔处",
+      "key_question": "codex 把 observation_clock / current_time 独立成模块——时间可插拔；我方直接把 Date.now() 散在各处"
     },
     "rounds_done": [
       {
@@ -1251,7 +1241,34 @@
         ],
         "verified": "verify-replication 全绿（5 引用 / 0 问题）",
         "finding": "easyCode 是 codex 超集：execpolicy 17 → 70 公开项（4 倍）"
+      },
+      {
+        "round": 2,
+        "system": "core",
+        "task": "划复刻边界（不写实现）",
+        "produced": [
+          "docs/replication/01-core.md",
+          ".loop/fusion/r2-core-inv.cjs",
+          ".loop/fusion/r2-core-classify.cjs"
+        ],
+        "verified": "verify-replication 全绿：24 引用 / 0 问题",
+        "findings": [
+          "codex/core 678 文件 / 296,529 行 / 87 模块；easyCode/core 591 / 254,886 / 83；dsh/core 65 / 15,866（无 barrel）",
+          "★ 三家 core 同名不同义：codex/easyCode 是整个运行时主 crate，dsh 只有 16k 行（功能在 session/api/llm）",
+          "★ 内核占 core 90.2%（177,946 / 197,192 行），不是「混着大量基础设施」——我上轮预判错了",
+          "八簇内核实测：K1 工具执行 64,776 / K2 配置 38,601 / K3 Agent循环 29,664 / K4 上下文 25,777 / K5 权限 12,865 / K6 钩子 3,435 / K7 留痕 2,558 / K8 记忆 270",
+          "★★ easyCode 在 core 上不是超集：多出 agent_message_board，但合并了 thread_input / thread_store_builder",
+          "★ codex core 的模块形态：大模块是「目录+mod.rs」（config/agent/context_manager/guardian），小模块才是单文件",
+          "我方 8 簇里 2 簇更厚（K5 沙箱 24,748 行 vs 12,865；K8 记忆 2,900 vs 270），6 簇薄 4-96 倍"
+        ],
+        "corrections": [
+          "LOOP.md §5.1「easyCode 优先」→ 改为「按簇择基」，因为 core 上 easyCode 既有新增也有合并",
+          "复刻边界改为按 K1-K8 八簇 + P1-P4 四外围画，不按「core 整体」画",
+          "实施顺序改为依赖倒序：K7→K5→K3→K4→K1→K6→K8→K2"
+        ],
+        "self_correction": "我第一版把模块名当文件路径（core/src/config.rs），核验器抓出 8 处「文件不存在」，已改为目录+mod.rs 形式"
       }
-    ]
+    ],
+    "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算"
   }
 }
