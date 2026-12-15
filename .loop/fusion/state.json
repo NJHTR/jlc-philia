@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 9,
+    "round": 10,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,16 +1222,15 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 9,
-      "system": "K8 记忆（对照补齐，非复刻）",
-      "reference": "codex 270 行 / 2 文件（agents_md_manager + memory_usage）",
-      "ours": "约 2,900 行 / 6 模块（ledger/extract/consolidate/decay/sleep/extract-run）",
-      "note": "★ 这是唯一我方比 codex 厚的簇（10 倍）。所以本轮主要看 codex 有什么我方没有的，而不是反过来",
+      "round": 10,
+      "system": "api + protocol（三家共识，我方零覆盖）",
+      "reference": "codex api 0/protocol 35,327；easyCode protocol 33,083；dsh api 73,625",
+      "why_now": "八簇内核已覆盖 7 个，只剩 K2（最后做）。api/protocol 是三家共识的对外契约面，且我方零覆盖",
       "must_answer": [
-        "agents_md_manager 是什么？AGENTS.md 的加载与管理机制",
-        "memory_usage 是什么？用量统计如何服务记忆",
-        "我方 6 个 memory 模块里，哪些是 codex 没有的（我方独有）",
-        "codex 的记忆为什么这么薄（270 行）？是不是放在别处"
+        "codex protocol 35,327 行是什么？事件类型定义？",
+        "dsh api 73,625 行是什么？与 codex protocol 的对应关系？",
+        "我方 index.ts 44 个 export* 与它们差在哪？",
+        "「三方都有 api」具体指什么 API？"
       ]
     },
     "rounds_done": [
@@ -1463,6 +1462,51 @@
           "I20 apply_patch 的 seek_sequence 与我方 patch.ts 的具体差异 → 只确认存在，未逐行读",
           "I21 skills 的完整调用链 → 只读文件清单，未读 invocation/selection"
         ]
+      },
+      {
+        "round": 9,
+        "system": "K8 记忆（修正第 2 轮低估）",
+        "produced": [
+          "docs/replication/08-k8-memory.md"
+        ],
+        "verified": "verify-replication 全绿：9 文档 / 112 引用 / 0 问题",
+        "findings": [
+          "★★★★★ 第 2 轮测出「K8 = 270 行」是严重低估。真实规模 7,435 行（27 倍）",
+          "★★★ 记忆不在 core，在独立 crate memories/（write 24 文件 6212 行 + read 5 文件 297 行）",
+          "★★★ 另有两个被漏掉的模块：core/src/agents_md.rs 656 行 + agents_md_tests.rs 1845 行",
+          "★★★★★ 真实架构是「两阶段管道 + 巩固 Agent」：阶段一从 rollout 读并脱敏生成结构化 StageOneOutput；阶段二启动 SpawnedConsolidationAgent 在独立工作区里巩固",
+          "★★★ agents_md_manager 不是记忆，是指令快照管理（global/thread/repository 三层合成）",
+          "★★★ memory_usage 52 行只是记忆用量指标，不是记忆本体",
+          "★★ memories/read/src/citations.rs 86 行 = 记忆引用/溯源，我方完全没有",
+          "★★ phase1 有 sanitize_response_item_for_memories（脱敏）与 output_schema（结构化输出校验）",
+          "★★ phase2 有 MemoryWorkspaceLock + validate_consolidation_artifacts_for_version（产物校验）+ memory_workspace_diff（可回滚）",
+          "★★ agents_md_manager 有一条工程细节值得抄：the state lock is never held while calling providers（持锁期间不调外部 provider）",
+          "★★ 修正：我方并不比 codex 厚。我方约 2,900 行 vs codex 非测试 3,884 行"
+        ],
+        "correction_of_round2": {
+          "what": "第 2 轮说 K8 = 270 行、我方厚 10 倍",
+          "actual": "codex 记忆真实 7,435 行（含测试）/ 3,884 行（非测试）；我方约 2,900 行",
+          "why_wrong": "第 2 轮只扫了 core/ 目录，没扫独立 crate；且把 agents_md_manager + memory_usage 误当成记忆本体"
+        },
+        "our_unique": [
+          "资历派生 consolidationLevel（判据 7）—— codex 没有",
+          "睡眠机制 shouldSleep / runSleep —— codex 没有独立模块",
+          "记忆账本 append-only ledger 910 行 —— codex 用 rollout 代替"
+        ],
+        "codex_unique": [
+          "两阶段管道（phase1 脱敏生成 + phase2 巩固）",
+          "巩固 Agent（SpawnedConsolidationAgent 在独立工作区干活）",
+          "记忆引用/溯源（citations）",
+          "脱敏（sanitize_response_item_for_memories）",
+          "工作区隔离 + diff + 产物校验",
+          "指令三层快照",
+          "记忆用量指标"
+        ],
+        "inconclusive": [
+          "I22 easyCode 的 memories 非测试行数 → 下一轮补测",
+          "I23 我方 memory-decay 与 codex prune 的算法差异 → 阶段二逐行读",
+          "I24 巩固 Agent 的成本（每次巩固一次模型调用）→ 阶段二实测"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1601,7 +1645,49 @@
         "id": "A27",
         "what": "skills 的 @技能名 提及机制",
         "ref": "codex:codex-rs/skills/src/mentions.rs:1"
+      },
+      {
+        "id": "A28",
+        "what": "两阶段记忆管道（阶段一脱敏结构化 + 阶段二巩固）",
+        "ref": "codex:codex-rs/memories/write/src/phase1.rs:1"
+      },
+      {
+        "id": "A29",
+        "what": "巩固由独立 Agent 在独立工作区干",
+        "ref": "codex:codex-rs/memories/write/src/phase2.rs:1"
+      },
+      {
+        "id": "A30",
+        "what": "记忆引用/溯源 citations",
+        "ref": "codex:codex-rs/memories/read/src/citations.rs:1"
+      },
+      {
+        "id": "A31",
+        "what": "脱敏 sanitize_response_item_for_memories",
+        "ref": "codex:codex-rs/memories/write/src/phase1.rs:8"
+      },
+      {
+        "id": "A32",
+        "what": "指令快照三层 + 刷新串行 + 持锁不调 provider",
+        "ref": "codex:codex-rs/core/src/agents_md_manager.rs:1"
+      },
+      {
+        "id": "A33",
+        "what": "记忆产物校验",
+        "ref": "codex:codex-rs/memories/write/src/phase2.rs:14"
       }
+    ],
+    "inner_clusters_done": [
+      "K7",
+      "K5",
+      "K3",
+      "K4",
+      "K1",
+      "K6",
+      "K8"
+    ],
+    "inner_clusters_left": [
+      "K2 配置与环境（38,601 行，最后做）"
     ]
   }
 }
