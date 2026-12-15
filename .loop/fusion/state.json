@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 18,
+    "round": 19,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 18,
+      "round": 19,
       "phase": "development",
-      "step": 6,
-      "system": "A13/A14 上下文片段类型化 + 指令分层",
-      "reference": "codex:codex-rs/core/src/context/contextual_user_message.rs:1（统一 trait）+ base_instructions.rs:1（指令分层）",
-      "what": "把 assemble.ts 的 9 个固定段改成「片段类型 + 统一接口」；加指令三层 base/developer/user",
+      "step": 7,
+      "system": "A45-A49 配置分层 + 严格校验 + 原子写",
+      "reference": "codex:codex-rs/core/src/config/mod.rs:1（ConfigLayerStack）+ config/src/config_requirements.rs:1（需求层）+ requirements_layers/stack.rs:1（hooks 冲突 fail closed）+ strict_config.rs:1（未知字段报错）+ core/src/config/edit.rs:1（原子写 + 解符号链接）",
+      "what": "config.ts 从单对象改成分层栈；加严格校验；写入原子化",
       "must_answer": [
-        "片段接口的形状：trait 在 TS 里怎么表达（interface + render 方法）？",
-        "9 个现有段如何迁移（是否都变成片段类型）？",
-        "指令三层与现有 identity/summary 段的关系？",
-        "加新片段是否真的不用改枚举（这是 A13 的核心价值）？"
+        "分层的层数：defaults / user / project / requirements 四层？",
+        "需求层与用户层的冲突：需求赢，且要带来源（ConstrainedWithSource）",
+        "严格校验：未知字段报错 —— 我方现有 config 有没有未知字段？",
+        "原子写：我方是否已有 writeFileAtomic（fsx.ts 里有）？"
       ],
-      "note": "A13 是可扩展性的根 —— 加片段 = 加文件，不改枚举。这是「一切皆插拔」的关键一步"
+      "note": "这一步让钩子配置有来源（第 2 步留的缺口），也让 I32（写入是否原子）有答复"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 5,
+    "phase2_step": 6,
     "phase2_done": [
       {
         "step": 1,
@@ -2120,6 +2120,44 @@
           "TurnStarted/TurnComplete 实际发射（需改 worker/turn 接线）",
           "AgentPath（A12）需嵌套 agent 场景，第 10 步做"
         ]
+      },
+      {
+        "step": 6,
+        "round": 18,
+        "adoption": [
+          "A13",
+          "A14"
+        ],
+        "what": "上下文片段类型化（消除枚举耦合）+ 指令三层",
+        "files": [
+          "local/src/fragment.ts（新建 260 行）",
+          "local/src/assemble.ts（Segment 加 order、排序改用 order）",
+          "local/test/fragment.test.ts（24 测试）"
+        ],
+        "verified": {
+          "tests": "1998 → 2022（pass 2021 / fail 0）",
+          "break_test": "9 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "26 项全过"
+        },
+        "key_change": {
+          "before": "assemble 用 KIND_ORDER.indexOf(kind) 排序 → 加片段必须改枚举 → 装配器必须认识所有片段类型",
+          "after": "片段自带 order，装配器只做数值比较，不认识任何具体片段",
+          "acceptance": "加一个新片段不改 KIND_ORDER 也不改 assemble —— 有测试钉住"
+        },
+        "found_defects": [
+          "★ 我在 fragment.ts 里留了自问注释「user: ... // 225? 不对，见下」，且重复写了 INSTRUCTION_ORDER 常量表。已删常量表，只留 instructionOrder 函数（单一真相源）",
+          "★ toSegment 漏传 order 字段 → 装配回落 kind 下标 → A13 完全失效。已修",
+          "★ 测试「order 优先于 kind」初版数值让两种规则结论相同，无法区分。改成 order=-100 vs 默认 0，结论相反才能证明"
+        ],
+        "inconclusive": [
+          "I41 是否彻底去掉 Segment.kind → kind 仍被 UI/调试使用，需先清点消费方",
+          "I42 9 个现有段是否都该改成片段类型 → 有些段由别的模块生成，迁移跨模块"
+        ],
+        "not_done": [
+          "迁移 9 个现有段到新片段契约（现有调用方用 {kind,text} 字面量）",
+          "去掉 Segment.kind（破坏性，待 UI 迁移）",
+          "world_state 结构化快照（I12，待 K1/K6 之后）"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2157,6 +2195,20 @@
         "why": "派生器只答「是什么」不答「允许不允许」",
         "need": "明确与 turn.ts TRANSITIONS 分工",
         "handling": "本轮不拦，注释说明"
+      },
+      {
+        "id": "I41",
+        "what": "是否彻底去掉 Segment.kind",
+        "why": "kind 仍被 UI 分组与调试使用",
+        "need": "先清点 kind 的所有消费方",
+        "handling": "保留，排序已不依赖它"
+      },
+      {
+        "id": "I42",
+        "what": "9 个现有段是否都该改成片段类型",
+        "why": "有些段由别的模块生成，迁移跨模块",
+        "need": "逐个确认生成方",
+        "handling": "逐步迁移，新代码用片段契约"
       }
     ]
   }

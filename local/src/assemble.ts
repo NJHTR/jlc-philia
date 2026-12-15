@@ -115,7 +115,26 @@ export function hookContextsToSegments(
 
 export interface Segment {
   id: string;
+  /**
+   * 旧字段：片段类别。
+   *
+   * 〔为什么保留〕既有的调用方与测试都在用（UI 分组、调试可读）。
+   * 〔为什么不再用它排序〕见 {@link Segment.order}。
+   */
   kind: SegmentKind;
+  /**
+   * ★ 装配顺序（越小越靠前）。
+   *
+   * 〔为什么必须有这个字段〕
+   * 原来排序用 `KIND_ORDER.indexOf(kind)` —— 那是**枚举耦合**：
+   * 加一种片段必须改 `KIND_ORDER`，于是「加一个上下文来源」
+   * 变成「改核心模块」。
+   *
+   * 加了 order 之后，装配器只做数值比较，**不认识任何具体片段**。
+   *
+   * 〔不给 order 时〕回落到 `KIND_ORDER.indexOf(kind)` —— 向后兼容。
+   */
+  order?: number;
   retention: Retention;
   text: string;
   /**
@@ -348,7 +367,20 @@ function compareForEviction(a: Segment, b: Segment): number {
 }
 
 function compareByKindOrder(a: Segment, b: Segment): number {
-  return KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+  /*
+   * ★ A13：排序不再依赖 KIND_ORDER。
+   *
+   * 〔改动前〕KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)
+   *   → 加一种片段必须改 KIND_ORDER → 装配器必须认识所有片段类型。
+   *
+   * 〔改动后〕先用片段自带的 order；没给才回落到旧枚举（向后兼容）。
+   *   → 加一种片段只需给它一个 order，**不改 KIND_ORDER，不改本文件**。
+   *
+   * 这就是「一切皆插拔」在上下文层的落点。
+   */
+  const ao = a.order ?? KIND_ORDER.indexOf(a.kind);
+  const bo = b.order ?? KIND_ORDER.indexOf(b.kind);
+  return ao - bo;
 }
 
 /** 按比例截断 Required，尽量公平，且每条至少留 1 token。 */
