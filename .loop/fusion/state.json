@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 3,
+    "round": 4,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,13 +1222,18 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 3,
-      "system": "K7 留痕与状态",
-      "reference": "codex 2,558 行 / 15 文件 / 8 模块（rollout, rollout_budget, thread_rollout_truncation, session_rollout_init_error, state, thread_store_builder, observation_clock, current_time）",
-      "task": "逐函数对齐 + 设计文档",
-      "deliverable": "docs/replication/02-rollout-state.md",
-      "why_first": "K7 是所有簇都写它的底座，先做它后续簇才有落笔处",
-      "key_question": "codex 把 observation_clock / current_time 独立成模块——时间可插拔；我方直接把 Date.now() 散在各处"
+      "round": 4,
+      "system": "K5 权限与守卫（对照补齐，非从零复刻）",
+      "reference": "codex 12,865 行 / 34 文件（guardian 目录 29 rs + sandboxing + sandbox_tags + windows_sandbox + windows_system_config）",
+      "ours": "sandbox/src 42 文件 / 生产 24,748 行",
+      "task": "对照三分法：①有但无测试 ②逻辑不同不知谁对 ③完全没有",
+      "key_warning": "不能只比行数（我方 24,748 vs 参考 12,865）。行数多不等于覆盖全。",
+      "must_answer": [
+        "guardian 与 guardian_review 的职责划分是什么？我方有对应吗？",
+        "codex sandboxing 的三档策略（read-only/workspace-write/danger-full-access）与我方一致吗？",
+        "windows_sandbox 与我方 windows-sandbox-rs 的关系：同源还是独立实现？",
+        "我方沙箱哪些能力是 codex 没有的（我方更强处）？"
+      ]
     },
     "rounds_done": [
       {
@@ -1267,8 +1272,73 @@
           "实施顺序改为依赖倒序：K7→K5→K3→K4→K1→K6→K8→K2"
         ],
         "self_correction": "我第一版把模块名当文件路径（core/src/config.rs），核验器抓出 8 处「文件不存在」，已改为目录+mod.rs 形式"
+      },
+      {
+        "round": 3,
+        "system": "K7 留痕与状态（时间可插拔 + 单调时钟）",
+        "produced": [
+          "docs/replication/02-rollout-state.md",
+          ".loop/fusion/r3-time.cjs",
+          ".loop/fusion/r3-our-time.cjs"
+        ],
+        "verified": "verify-replication 全绿：3 文档 / 37 引用 / 0 问题",
+        "findings": [
+          "★ K7 八模块真实形态：7 个单文件 + 1 个目录（state/ 7 文件 1432 行），合计 2205 行",
+          "★ rollout 只有 52 行，全是 pub use → 真正实现在独立 crate codex-rollout（本轮规模低估）",
+          "★★ TimeProvider 是 trait，含 current_time(thread_id) + sleep(thread_id, duration)，不只是读时间",
+          "★★ ObservationClock 单调分配器：max(上次分配, 墙上时钟)，42 行，核心一行",
+          "★★★ restore() 从历史恢复时钟水位：重启后找历史最大时间戳做 floor，避免时间倒退",
+          "★ 压缩时把 observation_clock_floor_ms 存进 resume_metadata（与「压缩不是删除」一致）",
+          "★ clock_source: System|External 配置，缺 provider 时报错不降级（fail-closed）",
+          "★★ 三方对照：codex 全有 / easyCode 有 TimeProvider 但删了 ObservationClock / dsh 0 命中",
+          "★ 我方 157 处时间调用散在 37 文件；其中 Instant::now() 59 处本就是单调的，需改的是 Date.now()51 + new Date()17 = 68 处",
+          "★ facade 模式：rollout.rs 52 行全 pub use，我方 index.ts 44 个 export* 是反例"
+        ],
+        "corrections": [
+          "★ easyCode 再次证伪「超集」：它删掉了 ObservationClock",
+          "★ 我方采纳 codex 的 ObservationClock 而非跟随 easyCode 删减，理由：判据 6 需要日志可重放",
+          "★ 本轮自纠：current_time.rs 行号 16/33/46 全偏移，脚本查得真实为 18/28/43"
+        ],
+        "inconclusive": [
+          "I1 dsh 是否有等价时间机制（0 命中不等于没有）→ 第 11 轮 session 时核实",
+          "I2 K7 真实规模（未计入 codex-rollout 独立 crate）→ 下一轮补测",
+          "I3 TimeProvider 带 thread_id 是否意味每会话独立时钟 → 实现时忽略参数，标 INCONCLUSIVE",
+          "I4 我方 68 处 Date.now()/new Date() 哪些该改 → 阶段二逐处判断"
+        ]
       }
     ],
-    "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算"
+    "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
+    "adoption_points": [
+      {
+        "id": "A1",
+        "what": "TimeProvider trait（current_time + sleep，带 thread_id）",
+        "ref": "codex:codex-rs/core/src/current_time.rs:18"
+      },
+      {
+        "id": "A2",
+        "what": "clock_source: System|External + fail-closed",
+        "ref": "codex:codex-rs/core/src/config/mod.rs:1451"
+      },
+      {
+        "id": "A3",
+        "what": "ObservationClock 单调分配器 max(上次, 墙上)",
+        "ref": "codex:codex-rs/core/src/observation_clock.rs:20"
+      },
+      {
+        "id": "A4",
+        "what": "从历史恢复时钟水位 restore()",
+        "ref": "codex:codex-rs/core/src/observation_clock.rs:11"
+      },
+      {
+        "id": "A5",
+        "what": "压缩时存 observation_clock_floor_ms",
+        "ref": "codex:codex-rs/core/src/observation_clock.rs:16"
+      },
+      {
+        "id": "A6",
+        "what": "facade 模块模式（薄 pub use）",
+        "ref": "codex:codex-rs/core/src/rollout.rs:2"
+      }
+    ]
   }
 }
