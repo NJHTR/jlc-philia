@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 19,
+    "round": 20,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 19,
+      "round": 20,
       "phase": "development",
-      "step": 7,
-      "system": "A45-A49 配置分层 + 严格校验 + 原子写",
-      "reference": "codex:codex-rs/core/src/config/mod.rs:1（ConfigLayerStack）+ config/src/config_requirements.rs:1（需求层）+ requirements_layers/stack.rs:1（hooks 冲突 fail closed）+ strict_config.rs:1（未知字段报错）+ core/src/config/edit.rs:1（原子写 + 解符号链接）",
-      "what": "config.ts 从单对象改成分层栈；加严格校验；写入原子化",
+      "step": 8,
+      "system": "A39-A44 MCP",
+      "reference": "codex:codex-rs/codex-mcp/src/runtime.rs:1（三层分离）+ binding.rs:38（McpBinding）+ catalog.rs:1（解析不改身份）+ trusted_access.rs:1 + protocol.rs:844（ResolveElicitation）",
+      "what": "建 mcp 模块：传输（HTTP+stdio）分离、McpBinding 不可变目录 + prepareCall、catalog 解析不改身份、trusted 校验",
       "must_answer": [
-        "分层的层数：defaults / user / project / requirements 四层？",
-        "需求层与用户层的冲突：需求赢，且要带来源（ConstrainedWithSource）",
-        "严格校验：未知字段报错 —— 我方现有 config 有没有未知字段？",
-        "原子写：我方是否已有 writeFileAtomic（fsx.ts 里有）？"
+        "我方先做客户端还是服务端？（I31）",
+        "传输层怎么抽象（两种 transport 的接口）？",
+        "McpBinding 的 tools() 如何进入我方工具注册表（与 A18 管线衔接）？",
+        "trusted_access 的校验依据是什么（证书？域名白名单？）？"
       ],
-      "note": "这一步让钩子配置有来源（第 2 步留的缺口），也让 I32（写入是否原子）有答复"
+      "note": "这是唯一我方零覆盖且曾主动判「用不上」的子系统（第 11 轮已改正判断）"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 6,
+    "phase2_step": 7,
     "phase2_done": [
       {
         "step": 1,
@@ -2158,6 +2158,53 @@
           "去掉 Segment.kind（破坏性，待 UI 迁移）",
           "world_state 结构化快照（I12，待 K1/K6 之后）"
         ]
+      },
+      {
+        "step": 7,
+        "round": 19,
+        "adoption": [
+          "A45",
+          "A46",
+          "A47",
+          "A48",
+          "A49"
+        ],
+        "what": "配置分层（权力表）+ 需求层带来源 + 严格校验 + hooks 冲突 fail closed + 原子写复用",
+        "files": [
+          "local/src/config-layers.ts（新建 300 行）",
+          "local/test/config-layers.test.ts（30 测试）"
+        ],
+        "verified": {
+          "tests": "2022 → 2052（pass 2051 / fail 0）",
+          "break_test": "11 条全抓到（分两批确认），0 漏，0 编译错，0 误报",
+          "artifact_check": "29 项全过"
+        },
+        "key_insight": "层性质决定能不能被覆盖，优先级只决定同性质内谁赢。若只按顺序覆盖：用户层写得够靠后就能盖掉需求，「需求」名不副实",
+        "found_defects": [
+          "★★★ 先按 kind 排序会让 overridden 永远为空 —— requirement 永远先于 preference 处理，「偏好试图覆盖需求」分支永远走不到。修正：不重排，用权力表判断",
+          "★★ 不排序后 default 层能覆盖 preference。修正：权力表用在所有性质上，不只 requirement",
+          "★ 我的测试错误：假设 writeFileAtomic 写不存在目录会抛错 —— 实测它会 mkdir 自动建目录。改成测真正的「不留半截」语义",
+          "★ 我的测试错误：overridden 只测了一种顺序，走不到分支。补反向顺序"
+        ],
+        "answered_inconclusive": [
+          "I32 写入是否原子 → 已答复：fsx.ts:64 已有 writeFileAtomic，自动建父目录 + 临时文件 + rename 重试，复用即可"
+        ],
+        "tool_defect": {
+          "what": "破坏验证脚本被中断时 restore() 不执行，破坏残留污染工作区",
+          "incident": "实测：第二次跑 break-config-layers 被中断，留下 config-layers.ts:136 的注入破坏，导致下一次基线 pass=2047 fail=4",
+          "handling": "手工清理，tsc=0 与 pass=2051 fail=0 已确认",
+          "suggestion": "脚本开头把原始内容写备份文件，启动时先检查备份",
+          "status": "本轮未修（不在本步范围），记待办"
+        },
+        "inconclusive": [
+          "I43 是否去掉 Config 的 [key:string]:unknown 透传 → 与严格校验冲突，需先清点依赖",
+          "I44 loadConfig 何时切到分层栈 → 切会动所有调用方，需迁移评估"
+        ],
+        "not_done": [
+          "让 config.ts 的 loadConfig 用分层栈（I44）",
+          "让钩子注册表从配置读（第 2 步留的缺口）",
+          "破坏验证脚本的备份机制（工具缺陷）"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2209,6 +2256,20 @@
         "why": "有些段由别的模块生成，迁移跨模块",
         "need": "逐个确认生成方",
         "handling": "逐步迁移，新代码用片段契约"
+      },
+      {
+        "id": "I43",
+        "what": "是否去掉 Config 的 [key:string]:unknown 透传",
+        "why": "与严格校验冲突但去掉会破坏既有向前兼容",
+        "need": "先清点依赖透传的地方",
+        "handling": "保留透传，严格校验另有入口 assertStrict 供 CI 用"
+      },
+      {
+        "id": "I44",
+        "what": "loadConfig 何时切到分层栈",
+        "why": "会动所有调用方",
+        "need": "迁移评估",
+        "handling": "本轮只交付新模块"
       }
     ]
   }
