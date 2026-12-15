@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 8,
+    "round": 9,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,18 +1222,17 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 8,
-      "system": "K6 钩子与技能（K1 的依赖）",
-      "reference": "codex hooks 41 文件 / 18,683 行 + skills 18 文件 / 2,858 行",
-      "ours": "pre-execute 约 200 + approval 约 300 + mode-gate + permission-check",
-      "why_now": "本轮发现 registry.rs 的管线重度依赖 hook_runtime（run_pre_tool_use_hooks / run_post_tool_use_hooks），K6 是 K1 的依赖",
+      "round": 9,
+      "system": "K8 记忆（对照补齐，非复刻）",
+      "reference": "codex 270 行 / 2 文件（agents_md_manager + memory_usage）",
+      "ours": "约 2,900 行 / 6 模块（ledger/extract/consolidate/decay/sleep/extract-run）",
+      "note": "★ 这是唯一我方比 codex 厚的簇（10 倍）。所以本轮主要看 codex 有什么我方没有的，而不是反过来",
       "must_answer": [
-        "hook_runtime 的 hook 有几种？触发点在哪？",
-        "hook 能返回什么（allow/deny/cancel/ask）？",
-        "我方 pre-execute.ts 与它的差距？",
-        "skills 18 文件 2,858 行是什么机制？"
-      ],
-      "also_do": "补 I16：读 codex-apply-patch crate 的 seek_sequence.rs"
+        "agents_md_manager 是什么？AGENTS.md 的加载与管理机制",
+        "memory_usage 是什么？用量统计如何服务记忆",
+        "我方 6 个 memory 模块里，哪些是 codex 没有的（我方独有）",
+        "codex 的记忆为什么这么薄（270 行）？是不是放在别处"
+      ]
     },
     "rounds_done": [
       {
@@ -1435,6 +1434,35 @@
           "parallel.rs 并行执行 ~1,200 行",
           "network_approval ~1,500 行（等 guardian 决策 I5）"
         ]
+      },
+      {
+        "round": 8,
+        "system": "K6 钩子与技能（10 种 hook 事件）",
+        "produced": [
+          "docs/replication/07-k6-hooks.md"
+        ],
+        "verified": "verify-replication 全绿：8 文档 / 97 引用 / 0 问题",
+        "findings": [
+          "★★★ codex 有 10 种 hook 事件：PreToolUse 873 / PostToolUse 671 / SessionStart 617 / SessionEnd / Stop 738 / PreCompact+PostCompact 566 / UserPromptSubmit 506 / PermissionRequest 387 / ModelRequest 336 / Interrupt 192",
+          "★★★★★ hooks/src/registry.rs:1 直接 use crate::engine::ClaudeHooksEngine —— codex 复用 Claude Code 的 hook 引擎语义",
+          "★★★ hook 返回不是四态，是三个字段：should_block / block_reason / additional_contexts",
+          "★★★★★ additional_contexts 是最大差异：hook 不只是拦不拦，还能补充信息给模型——把 hook 从门禁变成信息注入点，且不违反判据 5",
+          "★★ PreToolUseRequest 有 13 字段，含我方没有的：subagent / transcript_path（能读全部历史）/ permission_mode / matcher_aliases / tool_use_id",
+          "★★ 两种执行引擎：CommandHookRuntime（外部命令 stdin/stdout）与 HookMcpExecutor（MCP）",
+          "★★ skills 17 文件 2830 行，关键机制是 mentions.rs 的 @技能名 显式调用",
+          "★★ 我方 10 种事件只有 2 种（PreToolUse 与 Stop，后者是巧合），8 项返回语义全缺",
+          "★ 规模：codex hooks+skills+hook_runtime 约 23,318 行 vs 我方约 1,908 行，差 12 倍",
+          "★ I16 部分答复：apply-patch 独立 crate 里 seek_sequence.rs 确实存在（152 行），定位算法是独立关注点"
+        ],
+        "key_finding": "additional_contexts —— hook 可以「不阻止，只补充」。这是我方完全没有的语义，也是让 hook 有用的关键（否则 hook 只能拒绝，不能帮助）",
+        "answered_inconclusive": [
+          "I16 部分答复：seek_sequence.rs 存在（152 行），定位算法独立成文件"
+        ],
+        "inconclusive": [
+          "I19 是否采纳外部命令 hook（CommandHookRuntime）→ 需评估 hook 命令是否应与工具同沙箱",
+          "I20 apply_patch 的 seek_sequence 与我方 patch.ts 的具体差异 → 只确认存在，未逐行读",
+          "I21 skills 的完整调用链 → 只读文件清单，未读 invocation/selection"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1548,6 +1576,31 @@
         "id": "A22",
         "what": "ControlToolCallGuard：控制类工具单独守卫",
         "ref": "codex:codex-rs/core/src/tools/registry.rs:26"
+      },
+      {
+        "id": "A23",
+        "what": "hook 事件分类（先做 5 种：PreToolUse/PostToolUse/SessionStart/UserPromptSubmit/PreCompact）",
+        "ref": "codex:codex-rs/hooks/src/registry.rs:1"
+      },
+      {
+        "id": "A24",
+        "what": "★ additional_contexts：hook 可追加上下文（不阻止，只补充）",
+        "ref": "codex:codex-rs/hooks/src/events/pre_tool_use.rs:43"
+      },
+      {
+        "id": "A25",
+        "what": "PreToolUseRequest 13 字段（transcript_path/permission_mode/subagent）",
+        "ref": "codex:codex-rs/hooks/src/events/pre_tool_use.rs:25"
+      },
+      {
+        "id": "A26",
+        "what": "tool_use_id 配对前后 hook",
+        "ref": "codex:codex-rs/hooks/src/events/pre_tool_use.rs:38"
+      },
+      {
+        "id": "A27",
+        "what": "skills 的 @技能名 提及机制",
+        "ref": "codex:codex-rs/skills/src/mentions.rs:1"
       }
     ]
   }
