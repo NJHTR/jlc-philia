@@ -997,8 +997,8 @@
   "design_doc_lines": 1141,
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
-    "phase": "design-complete",
-    "round": 13,
+    "phase": "development",
+    "round": 14,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,20 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 13,
-      "system": "阶段二第 1 步：A18 工具执行管线",
+      "round": 14,
       "phase": "development",
-      "what": "在 tools.ts 加十段管线：ToolInvocation → pre-hook → ControlToolCallGuard → notify_start → execute → notify_finish → post-hook → DispatchTrace → executed_tool_calls → metric",
-      "reference": "codex:codex-rs/core/src/tools/registry.rs:1",
-      "seven_steps": [
-        "写实现",
-        "写单测",
-        "破坏验证",
-        "产物检查",
-        "log 记录",
-        "state 更新",
-        "提交"
-      ]
+      "step": 2,
+      "system": "A23/A24 hook 五段 + additional_contexts 完整注入",
+      "reference": "codex:codex-rs/hooks/src/registry.rs:1（10 种事件）+ pre_tool_use.rs:43（Outcome 三字段）",
+      "what": "建 hook 注册表与五个触发点（PreToolUse 已由第 1 步覆盖，补 PostToolUse/SessionStart/UserPromptSubmit/PreCompact）",
+      "must_answer": [
+        "hook 配置从哪读？（依赖 A45 分层配置，但那是第 7 步）",
+        "五个触发点各自的 Request 字段是什么？",
+        "additionalContexts 如何进入上下文装配（assemble.ts）？",
+        "hook 执行失败时（超时/抛异常）语义是什么？"
+      ],
+      "note": "本轮可能受限于「配置分层还没做」——若如此，先做内存态的 hook 注册表，配置读取留到第 7 步"
     },
     "rounds_done": [
       {
@@ -1945,6 +1944,40 @@
         "what": "A36 SandboxPolicy 第 4 档",
         "round": 10,
         "why": "小但独立"
+      }
+    ],
+    "phase2_step": 1,
+    "phase2_done": [
+      {
+        "step": 1,
+        "round": 13,
+        "adoption": [
+          "A18",
+          "A24(部分)",
+          "A26"
+        ],
+        "what": "工具执行管线十段",
+        "files": [
+          "local/src/tool-pipeline.ts（新建 430 行）",
+          "local/src/tools.ts（改造 executeTool）",
+          "local/test/tool-pipeline.test.ts（31 测试）"
+        ],
+        "verified": {
+          "tests": "1861 → 1892（pass 1891 / fail 0）",
+          "break_test": "10 条破坏全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "14 项全过"
+        },
+        "found_defects": [
+          "★ 实现缺陷：调用身份计数器每次从 0 开始 → 两次调用 id 相同 → trace 无法区分。已修（计数器移到 ToolPipeline）",
+          "★ 测试缺陷：原「deny 优先于 ask」测试没区分短路/不短路。已补「deny 在前时短路」测试",
+          "★ 脚本缺陷：产物检查只匹配单行 push，漏掉多行写法。已修"
+        ],
+        "not_done": [
+          "④ start 独立段（并入 finish）→ 第 3 步 SQ/EQ 时补",
+          "A19 OrCancelToolExt → 独立一步",
+          "A21 并行执行 → 依赖 A19",
+          "A22 真实限频 → 需要真实 sleep/spawn 工具"
+        ]
       }
     ]
   }

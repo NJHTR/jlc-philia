@@ -65,6 +65,11 @@ import {
   type ViolationSink,
   policyViolation,
 } from './violation.js';
+import {
+  type ToolPipeline,
+  type ToolPhase,
+  ToolUseIdGenerator,
+} from './tool-pipeline.js';
 
 /** 范式 §2.2 的副作用三档。布尔不够：`reversible` 可撤销，`irreversible` 必须事前确认。 */
 export type SideEffect = 'none' | 'reversible' | 'irreversible';
@@ -466,6 +471,25 @@ export interface ExecuteOptions {
    * 〔不给时〕不做一次限制 —— 但那是放弃防试探。
    */
   argv?: readonly string[];
+
+  /**
+   * ★ 十段管线（A18）。
+   *
+   * 〔为什么可选〕不给时行为与加管线之前**完全一致** ——
+   * 这样既有的 1861 个测试不需要改，新功能是纯增量。
+   *
+   * 〔给了之后多出什么〕
+   *   ② 前置 hook（可 deny/ask，也可只补充上下文）
+   *   ③ 控制类工具守卫
+   *   ④⑥ 生命周期通知（start/finish）
+   *   ⑦ 后置 hook
+   *   ⑧ 调度追踪（每次调用一条 trace）
+   *   ⑨ 已执行调用记录
+   *   ⑩ 指标
+   *
+   * 源码依据：codex:codex-rs/core/src/tools/registry.rs:1
+   */
+  pipeline?: ToolPipeline;
 }
 
 export interface ExecuteResult {
@@ -479,6 +503,18 @@ export interface ExecuteResult {
   /** 是否被截断。 */
   truncated: boolean;
   durationMs: number;
+  /**
+   * ★ hook 追加的上下文（A24）。
+   *
+   * 〔为什么可选〕没配管线 / 没配 hook 时就没有追加 —— 那是常态。
+   * 设成必填会让既有的每一处 `ExecuteResult` 字面量都要改，
+   * 而它们与 hook 无关。可选是诚实的表达。
+   *
+   * 〔为什么不拼进 content〕
+   * 拼进去会被截断吃掉，而且调用方可能想把它放进
+   * 上下文装配的另一段（不同优先级）。所以原样给出去。
+   */
+  additionalContexts?: readonly string[];
 }
 
 export const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
@@ -674,20 +710,78 @@ export async function executeTool(
   options: ExecuteOptions = {},
 ): Promise<ExecuteResult> {
   const started = Date.now();
-  const fail = (code: FailureCode, message: string): ExecuteResult => ({
-    ok: false,
-    value: null,
-    content: `${code}: ${message}`,
-    code,
-    truncated: false,
-    durationMs: Date.now() - started,
-  });
+  const pipeline = options.pipeline;
+
+  /*
+   * ★ ① 调用身份（照 codex 的 tool_use_id）
+   *
+   * 〔为什么在函数最开头生成〕前后 hook 与 trace 都要用它配对，
+   * 而失败路径也要留痕 —— 所以必须在任何 return 之前就存在。
+   *
+   * 〔★★★ 为什么由管线持有计数器〕
+   * 最初这里每次 `new ToolUseIdGenerator(agentId)` —— 那是个真实缺陷：
+   * 每次调用都从 0 开始，两次调用会拿到同一个 id，
+   * 于是 trace 无法区分调用，前后 hook 会配错对。
+   * 计数器必须跨调用存在，所以放在管线里。
+   *
+   * 〔不给管线时〕id 是空串 —— 没有 trace 就没有配对需求。
+   */
+  const toolUseId = pipeline === undefined ? '' : pipeline.nextToolUseId(agentId);
+
+  /* ★ ② hook 追加的上下文；失败路径也要带上（「为什么被拒」本身是信息）。 */
+  let hookContexts: readonly string[] = [];
+
+  /*
+   * 〔为什么把 fail 包一层〕
+   * 原来 fail 只有五个字段；现在结果多了 additionalContexts，
+   * 而且要在失败时也把 hook 追加的上下文带出去。
+   * 统一收口在这里，避免十几处 return 各写一遍。
+   */
+  const fail = (code: FailureCode, message: string, blockedBy?: ToolPhase): ExecuteResult => {
+    const durationMs = Date.now() - started;
+    if (pipeline !== undefined) {
+      if (blockedBy !== undefined) {
+        pipeline.trace.push(blockedBy, toolUseId, name, agentId, `blocked: ${code}`);
+      }
+      /* ⑥ finish —— 失败也要通知，否则生命周期不闭环 */
+      pipeline.trace.push('finish', toolUseId, name, agentId, `ok=false code=${code}`);
+      /* ⑧ trace 已在上面的 push 里落；这里补一条汇总 */
+      pipeline.trace.push('trace', toolUseId, name, agentId, `durationMs=${durationMs}`);
+      /* ⑨ 已执行调用记录（失败的调用也算「执行过」） */
+      pipeline.recordExecuted({
+        toolUseId,
+        toolName: name,
+        agentId,
+        startedAtMs: started,
+        finishedAtMs: Date.now(),
+        ok: false,
+        code,
+        blockedBy: blockedBy ?? null,
+      });
+      /* ⑩ 指标 */
+      pipeline.emitMetric({ toolName: name, agentId, ok: false, code, durationMs });
+    }
+    return {
+      ok: false,
+      value: null,
+      content: `${code}: ${message}`,
+      code,
+      truncated: false,
+      durationMs,
+      ...(hookContexts.length > 0 ? { additionalContexts: hookContexts } : {}),
+    };
+  };
+
+  /* ★ ① 构造调用记录 */
+  if (pipeline !== undefined) {
+    pipeline.trace.push('invocation', toolUseId, name, agentId);
+  }
 
   const def = registry.get(name);
-  if (def === undefined) return fail('unknown', `没有这个工具：${name}`);
+  if (def === undefined) return fail('unknown', `没有这个工具：${name}`, 'invocation');
 
   if (!registry.canUse(agentId, name)) {
-    return fail('forbidden', `agent ${agentId} 没有 ${name} 的权限`);
+    return fail('forbidden', `agent ${agentId} 没有 ${name} 的权限`, 'invocation');
   }
 
   /*
@@ -747,6 +841,101 @@ export async function executeTool(
   }
 
   // ③ 闸门
+  /*
+   * ★ A18 ② 前置 hook（在调用方闸门之前）
+   *
+   * 〔为什么在 preExecute 之前〕
+   * preExecute 是**调用方**的闸门（我们自己的代码）；
+   * 前置 hook 是**用户/插件**注入的策略。
+   * 用户的策略必须能拦住我们自己的代码 —— 否则插件就没有权威。
+   *
+   * 〔为什么在模式闸门之后〕
+   * 模式闸门拒掉的是「语义非法的升权」，那不该打扰 hook
+   * （hook 可能很贵：读文件、查库）。先免费拒掉非法的。
+   *
+   * 源码依据：codex:codex-rs/core/src/tools/registry.rs:1
+   *           codex:codex-rs/hooks/src/events/pre_tool_use.rs:43
+   */
+  if (pipeline !== undefined) {
+    const hookOutcome = await pipeline.runHooks('pre', {
+      toolName: name,
+      agentId,
+      toolUseId,
+      args,
+    });
+
+    if (hookOutcome.additionalContexts !== undefined) {
+      hookContexts = hookOutcome.additionalContexts;
+    }
+
+    pipeline.trace.push(
+      'pre-hook',
+      toolUseId,
+      name,
+      agentId,
+      hookOutcome.decision === undefined
+        ? `no-opinion contexts=${hookContexts.length}`
+        : `decision=${hookOutcome.decision} contexts=${hookContexts.length}`,
+    );
+
+    if (hookOutcome.decision === 'deny') {
+      return fail('forbidden', hookOutcome.reason ?? '前置 hook 拒绝', 'pre-hook');
+    }
+    if (hookOutcome.decision === 'ask') {
+      /*
+       * 〔ask 怎么办〕hook 要求审批 —— 复用既有的审批闸门，
+       * 而不是另起一套。这样 hook 与工具声明的 requireApproval
+       * 走同一条路径，行为一致。
+       */
+      if ((options.approvalAvailable ?? false) === false) {
+        return fail(
+          'forbidden',
+          `hook 要求审批但没有审批通道：${hookOutcome.reason ?? ''}`,
+          'pre-hook',
+        );
+      }
+      const gateResult = await runApprovalGate(
+        options,
+        def,
+        args,
+        name,
+        hookOutcome.reason ?? 'hook 要求审批',
+        effectiveMode,
+        options.currentMode,
+      );
+      if (gateResult.kind === 'deny') {
+        return fail('forbidden', gateResult.reason, 'pre-hook');
+      }
+      if (gateResult.kind === 'escalate-to-user') {
+        return fail('forbidden', `需要人工审批：${gateResult.reason}`, 'pre-hook');
+      }
+    }
+  }
+
+  /*
+   * ★ A18 ③ 控制类工具守卫
+   *
+   * 〔为什么单独一段〕
+   * 控制类工具（sleep / spawn / close / interrupt）不改外部世界，
+   * 改的是运行时自己的状态。它们不该走审批（不是外部副作用），
+   * 但也需要独立约束（限频、防刷）。
+   *
+   * 源码依据：codex:codex-rs/core/src/tools/registry.rs:26
+   */
+  if (pipeline !== undefined) {
+    const guardResult = pipeline.checkControl(name, args);
+    pipeline.trace.push(
+      'guard',
+      toolUseId,
+      name,
+      agentId,
+      guardResult.kind === 'allow' ? 'allow' : 'deny',
+    );
+    if (guardResult.kind === 'deny') {
+      return fail('forbidden', guardResult.reason, 'guard');
+    }
+  }
+
   /*
    * ★ 第 28 步：合并两个决策来源。
    *
@@ -900,6 +1089,61 @@ export async function executeTool(
    */
   const content = escalationNote === '' ? body : `${escalationNote}\n${body}`;
 
+  /*
+   * ★ A18 ⑥⑦⑧⑨⑩ —— 成功路径的收尾
+   *
+   * 〔为什么后置 hook 在 finish 之后〕
+   * post hook 要看**执行结果**才能给意见（例如「这次改动影响了 3 个文件」）。
+   * 所以必须在执行完、且有结果之后跑。
+   *
+   * 源码依据：codex:codex-rs/core/src/tools/registry.rs:1
+   */
+  if (pipeline !== undefined) {
+    /* ⑥ finish —— 生命周期闭环 */
+    pipeline.trace.push('finish', toolUseId, name, agentId, 'ok=true');
+
+    /* ⑦ 后置 hook —— 可追加上下文，但**不能再改结论**（已经执行了） */
+    const postOutcome = await pipeline.runHooks('post', {
+      toolName: name,
+      agentId,
+      toolUseId,
+      args,
+      result: { ok: true, code: null },
+    });
+    if (postOutcome.additionalContexts !== undefined) {
+      hookContexts = [...hookContexts, ...postOutcome.additionalContexts];
+    }
+    pipeline.trace.push(
+      'post-hook',
+      toolUseId,
+      name,
+      agentId,
+      postOutcome.decision === undefined
+        ? `no-opinion contexts=${postOutcome.additionalContexts?.length ?? 0}`
+        : `decision=${postOutcome.decision}`,
+    );
+
+    const durationMs = Date.now() - started;
+
+    /* ⑧ 汇总追踪 */
+    pipeline.trace.push('trace', toolUseId, name, agentId, `durationMs=${durationMs}`);
+
+    /* ⑨ 已执行调用记录 */
+    pipeline.recordExecuted({
+      toolUseId,
+      toolName: name,
+      agentId,
+      startedAtMs: started,
+      finishedAtMs: Date.now(),
+      ok: true,
+      code: null,
+      blockedBy: null,
+    });
+
+    /* ⑩ 指标 */
+    pipeline.emitMetric({ toolName: name, agentId, ok: true, code: null, durationMs });
+  }
+
   return {
     ok: true,
     value,
@@ -907,6 +1151,7 @@ export async function executeTool(
     code: null,
     truncated,
     durationMs: Date.now() - started,
+    ...(hookContexts.length > 0 ? { additionalContexts: hookContexts } : {}),
   };
 }
 
