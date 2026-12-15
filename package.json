@@ -23,5 +23,9 @@
     "vite": "^6.4.5",
     "vue-tsc": "^3.3.14"
   },
-  "description": "本地人机协作运行时：人和 Agent 是同一类参与者"
+  "description": "本地人机协作运行时：人和 Agent 是同一类参与者",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NJHTR/jlc-philia.git"
+  }
 }
