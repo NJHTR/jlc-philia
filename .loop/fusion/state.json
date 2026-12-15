@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 4,
+    "round": 5,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,17 +1222,16 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 4,
-      "system": "K5 权限与守卫（对照补齐，非从零复刻）",
-      "reference": "codex 12,865 行 / 34 文件（guardian 目录 29 rs + sandboxing + sandbox_tags + windows_sandbox + windows_system_config）",
-      "ours": "sandbox/src 42 文件 / 生产 24,748 行",
-      "task": "对照三分法：①有但无测试 ②逻辑不同不知谁对 ③完全没有",
-      "key_warning": "不能只比行数（我方 24,748 vs 参考 12,865）。行数多不等于覆盖全。",
+      "round": 5,
+      "system": "K3 Agent 循环（真正的逐函数对齐）",
+      "reference": "codex 29,664 行 / 87 文件（agent 目录 16 rs + 11 个单文件模块）",
+      "ours": "turn 632 + runtime 274 + worker 1250 + worker-factory 396 + tool-loop 391 + decide 174 ≈ 3,117 行",
+      "granularity_note": "codex 的 agent 是目录 16 个 rs；我方 turn.ts 是单文件 632 行 —— 粒度差异说明 codex 拆得更细",
       "must_answer": [
-        "guardian 与 guardian_review 的职责划分是什么？我方有对应吗？",
-        "codex sandboxing 的三档策略（read-only/workspace-write/danger-full-access）与我方一致吗？",
-        "windows_sandbox 与我方 windows-sandbox-rs 的关系：同源还是独立实现？",
-        "我方沙箱哪些能力是 codex 没有的（我方更强处）？"
+        "agent 目录 16 个 rs 各是什么职责？我方有没有对应？",
+        "codex 的 turn 与我方 turn.ts 的动作闭集是否一致？",
+        "agent_communication 与 agent_message_board 是什么？（后者是 easyCode 新增）",
+        "tasks 模块与我方 taskboard 的差异？"
       ]
     },
     "rounds_done": [
@@ -1305,6 +1304,37 @@
           "I3 TimeProvider 带 thread_id 是否意味每会话独立时钟 → 实现时忽略参数，标 INCONCLUSIVE",
           "I4 我方 68 处 Date.now()/new Date() 哪些该改 → 阶段二逐处判断"
         ]
+      },
+      {
+        "round": 4,
+        "system": "K5 权限与守卫（对照补齐）",
+        "produced": [
+          "docs/replication/03-k5-guardian.md",
+          ".loop/fusion/r4-inv.cjs",
+          ".loop/fusion/r4-ours.cjs"
+        ],
+        "verified": "verify-replication 全绿：4 文档 / 51 引用 / 0 问题",
+        "findings": [
+          "★★★ guardian 占 K5 的 91%（11766 / 12865 行）—— K5 的主体不是沙箱，是审查器",
+          "★★★ guardian 是「用模型审查模型」：inference.rs 有 GuardianReviewerInference，reviewer_config.rs 有 resolve_review_model，score_authorization.rs 有 ServingAssessment",
+          "★ guardian 原文：//! Hosts approval decisions and the isolated synchronous reviewer.",
+          "★ sandboxing 分工与我方一致：core 只准备沙箱请求，launcher 接管执行；我方 sandbox-seam 也是只包 argv 不执行",
+          "★★ sandbox_tags 有一句关键约束：Labels never inspect the filesystem and must not be used for authorization",
+          "★ easyCode 把 guardian_review 压到 9 行（codex 116 行），且 guardian 目录少 9 个文件",
+          "★★ 我方 6 项独有能力（codex core K5 内没有）：进程树/退出码/引号三规则/私有桌面/控制台/隐藏账号",
+          "★ 我方完全没有：safe_tags（诊断标签）、guardian（审查器）、coverage、budget、resampling"
+        ],
+        "key_conflict": {
+          "what": "guardian（模型审查模型）与判据 8（幂等）冲突：模型审查非确定性，同一工具调用两次审查可能不同答案",
+          "also": "与判据 5 的关系需要辨析：改判=静默篡改主模型意图（违反）；审查=独立、留痕、可申诉的决策（不违反）",
+          "decision": "暂不采纳，标 INCONCLUSIVE（I5）"
+        },
+        "inconclusive": [
+          "I5 是否采纳 guardian → 需静态规则漏检率实测 + 审查结果缓存方案",
+          "I6 windows_sandbox 公平对比 → codex 真实实现在独立 crate windows-sandbox-rs",
+          "I7 我方 6 项独有能力是否真 codex 没有 → 只查了 core K5，需全仓 132 crate 对比",
+          "I8 easyCode guardian 删了什么 → 不采纳 guardian，本轮不追"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1338,6 +1368,21 @@
         "id": "A6",
         "what": "facade 模块模式（薄 pub use）",
         "ref": "codex:codex-rs/core/src/rollout.rs:2"
+      },
+      {
+        "id": "A7",
+        "what": "「诊断标签不得用于授权」硬约束",
+        "ref": "codex:codex-rs/core/src/sandbox_tags.rs:1"
+      },
+      {
+        "id": "A8",
+        "what": "core 只准备沙箱请求不执行（分工边界）",
+        "ref": "codex:codex-rs/core/src/sandboxing/mod.rs:1"
+      },
+      {
+        "id": "A9",
+        "what": "三档权限语义保持与参考一致",
+        "ref": "codex:codex-rs/core/src/sandboxing/mod.rs:1"
       }
     ]
   }
