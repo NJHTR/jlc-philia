@@ -731,6 +731,19 @@ export async function executeTool(
   /* ★ ② hook 追加的上下文；失败路径也要带上（「为什么被拒」本身是信息）。 */
   let hookContexts: readonly string[] = [];
 
+  /**
+   * 是否已经宣告过「开始」（发过 ToolBegin）。
+   *
+   * 〔为什么需要这个标记〕
+   * 协议要求 Begin/End 成对。参数非法、工具不存在、hook 拒绝这些失败
+   * 都发生在「真正开始执行」之前 —— 那时发 ToolEnd 就是孤儿事件。
+   * 所以「结束」必须依赖「开始过」。
+   *
+   * 这是实测抓到的真实缺陷：最初无条件发 ToolEnd，
+   * 参数校验失败时产生 orphan-end 违规。
+   */
+  let began = false;
+
   /*
    * 〔为什么把 fail 包一层〕
    * 原来 fail 只有五个字段；现在结果多了 additionalContexts，
@@ -743,7 +756,21 @@ export async function executeTool(
       if (blockedBy !== undefined) {
         pipeline.trace.push(blockedBy, toolUseId, name, agentId, `blocked: ${code}`);
       }
-      /* ⑥ finish —— 失败也要通知，否则生命周期不闭环 */
+      /*
+       * ⑥ finish —— 失败也要通知，否则生命周期不闭环
+       *
+       * 〔为什么失败也要发 ToolEnd〕
+       * 只有「开始了就一定有结束」才能让外部观察者相信配对。
+       * 失败路径漏发 = 外部永远等不到结束 = 比不开始更糟。
+       *
+       * 〔★★★ 但必须先确认真的开始过〕
+       * 实测发现：参数校验失败时这里无条件发 ToolEnd，
+       * 而那时并没有发过 ToolBegin —— 于是产生 **orphan-end 违规**。
+       * 所以用 began 标记：没宣告开始，就不能宣告结束。
+       */
+      if (began) {
+        pipeline.protocol?.emit({ kind: 'ToolEnd', toolUseId, ok: false, code });
+      }
       pipeline.trace.push('finish', toolUseId, name, agentId, `ok=false code=${code}`);
       /* ⑧ trace 已在上面的 push 里落；这里补一条汇总 */
       pipeline.trace.push('trace', toolUseId, name, agentId, `durationMs=${durationMs}`);
@@ -1043,6 +1070,32 @@ export async function executeTool(
     return fail('invalid', e instanceof Error ? e.message : String(e));
   }
 
+  /*
+   * ★ A18 ④ start —— 生命周期：开始
+   *
+   * 〔为什么第 1 步漏了这一段〕
+   * 第 1 步把它并入了 finish 的配对语义，导致 trace 里没有独立的 start。
+   * 实测产物检查报「只有 3 段被 push」时才发现 —— 那不是脚本问题，
+   * 是**真的少了一段**。本轮补上。
+   *
+   * 〔为什么在参数校验之后〕
+   * 参数非法 = 根本没开始执行。宣告「开始」会是假账。
+   *
+   * 〔为什么同时发协议事件〕
+   * trace 是内部审计，协议事件是对外契约（A34/A35）。
+   * 两者同一时刻发生，但去向不同 —— 不能只记一个。
+   */
+  if (pipeline !== undefined) {
+    pipeline.trace.push('start', toolUseId, name, agentId, 'lifecycle:start');
+    pipeline.protocol?.emit({
+      kind: 'ToolBegin',
+      toolUseId,
+      toolName: name,
+      agentId,
+    });
+    began = true;
+  }
+
   // ⑤ 执行
   const controller = new AbortController();
   const onAbort = () => controller.abort(ctx.signal.reason);
@@ -1099,7 +1152,19 @@ export async function executeTool(
    * 源码依据：codex:codex-rs/core/src/tools/registry.rs:1
    */
   if (pipeline !== undefined) {
-    /* ⑥ finish —— 生命周期闭环 */
+    /*
+     * ⑥ finish —— 生命周期闭环
+     *
+     * 〔为什么先发协议事件再记 trace〕
+     * 协议是对外承诺：外部观察者在收到 ToolEnd 之前，
+     * 会一直认为这次调用还在进行。所以必须先兑现对外承诺。
+     */
+    pipeline.protocol?.emit({
+      kind: 'ToolEnd',
+      toolUseId,
+      ok: true,
+      code: null,
+    });
     pipeline.trace.push('finish', toolUseId, name, agentId, 'ok=true');
 
     /* ⑦ 后置 hook —— 可追加上下文，但**不能再改结论**（已经执行了） */

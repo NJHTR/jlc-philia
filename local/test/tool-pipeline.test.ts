@@ -316,8 +316,8 @@ test('trace 记录十段中的关键段，且前后用同一个 toolUseId', asyn
   const phases = all.map((e) => e.phase);
   assert.deepEqual(
     phases,
-    ['invocation', 'pre-hook', 'guard', 'finish', 'post-hook', 'trace'],
-    '没配 hook 时 pre-hook/post-hook 段仍在（记录 no-opinion）',
+    ['invocation', 'pre-hook', 'guard', 'start', 'finish', 'post-hook', 'trace'],
+    '第 3 步补了 start 独立段；没配 hook 时 pre-hook/post-hook 段仍在（记录 no-opinion）',
   );
 
   const ids = new Set(all.map((e) => e.toolUseId));

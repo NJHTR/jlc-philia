@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 15,
+    "round": 16,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 15,
+      "round": 16,
       "phase": "development",
-      "step": 3,
-      "system": "A34/A35 SQ/EQ 协议 + Begin/End 配对（含 ④ start 独立段）",
-      "reference": "codex:codex-rs/protocol/src/protocol.rs:1（Op 28 变体 / EventMsg 84 变体）+ :1665（ExecCommandBegin）",
-      "what": "建 protocol 模块：Op 与 EventMsg 两个枚举、Begin/End 配对约束、工具执行产生协议事件",
+      "step": 4,
+      "system": "A1-A6 时间可插拔 + 单调时钟",
+      "reference": "codex:codex-rs/core/src/current_time.rs:18（TimeProvider trait）+ :28（SystemTimeProvider）+ :43（resolve_time_provider）+ config/mod.rs:1451（clock_source）+ observation_clock.rs:20（单调分配器）+ :11（restore）",
+      "what": "建 clock 模块：TimeProvider 接口 + SystemClock + ObservationClock 单调分配器 + restore；把 Date.now()/new Date() 逐步替换",
       "must_answer": [
-        "Op 与 EventMsg 各先做哪些变体？（不全抄 28+84）",
-        "Begin/End 配对如何强制？（编译期做不到，运行时校验？）",
-        "未配对的事件如何留痕？",
-        "与第 1 步的 ToolTrace 如何衔接（trace 是内部，事件是外部）？"
+        "TimeProvider 的 sleep 方法我方需要吗（我方有 setTimeout）？",
+        "ObservationClock 的水位存在哪（消息里？单独文件？）？",
+        "我方 68 处 Date.now()/new Date() 哪些该改（审计用 vs 逻辑用）？",
+        "fail-closed：clock_source=external 但无 provider 时报错，我方配置在哪？"
       ],
-      "note": "这一步顺带补第 1 步未做的 ④ start 独立段"
+      "note": "I4（我方 68 处哪些该改）本轮要答复"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 2,
+    "phase2_step": 3,
     "phase2_done": [
       {
         "step": 1,
@@ -2013,6 +2013,37 @@
           "SessionStart 接线（需改 worker 启动路径）",
           "PreCompact 接线（compaction.ts 无调用方，需先定压缩由谁触发）",
           "钩子配置来源（依赖 A45 分层配置，第 7 步）"
+        ]
+      },
+      {
+        "step": 3,
+        "round": 15,
+        "adoption": [
+          "A34",
+          "A35"
+        ],
+        "what": "SQ/EQ 双向协议 + Begin/End 配对 + 补第 1 步漏的 start 段",
+        "files": [
+          "local/src/protocol.ts（新建 330 行）",
+          "local/src/tool-pipeline.ts（加 protocol 选项）",
+          "local/src/tools.ts（start 段 + began 标记 + Begin/End 发射）",
+          "local/test/protocol.test.ts（26 测试）"
+        ],
+        "verified": {
+          "tests": "1919 → 1945（pass 1944 / fail 0）",
+          "break_test": "14 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "27 项全过"
+        },
+        "found_defects": [
+          "★★ 参数校验失败时无条件发 ToolEnd → 产生 orphan-end 协议违规。已加 began 标记修复",
+          "★ trace 顺序断言过时（补 start 后 6 段变 7 段）。已更新",
+          "★ protocol.ts 里有 4 处简写引用（protocol.rs:698 而非完整格式），产物检查抓到。已改"
+        ],
+        "not_done": [
+          "ToolDelta 实际发射（需流式工具输出）",
+          "TurnStarted/TurnComplete 发射（需改 worker/turn，第 5 步）",
+          "ContextCompacted 发射（compaction.ts 无调用方，I36）",
+          "ApprovalResponse/UserInputAnswer 接线（需审批回路）"
         ]
       }
     ],

@@ -34,6 +34,7 @@ import {
   type HookRunRecord,
   type HookResult,
 } from './hook-registry.js';
+import type { ProtocolEmitter } from './protocol.js';
 
 // ── 十段 ──────────────────────────────────────────
 
@@ -280,6 +281,13 @@ export interface ToolPipelineOptions {
    * 「哪条钩子跑了、结论是什么、哪条被短路」都要能回答。
    */
   hookSink?: (record: HookRunRecord) => void;
+  /**
+   * ★ 协议发射器（A34/A35）。
+   *
+   * 〔为什么放在管线里〕协议事件必须在**执行前后**发出（ToolBegin / ToolEnd），
+   * 而管线正是执行前后的所在地。另起一套会双写。
+   */
+  protocol?: ProtocolEmitter;
 }
 
 /**
@@ -291,6 +299,8 @@ export class ToolPipeline {
   private readonly registry: HookRegistry;
   private readonly hookSink: ((record: HookRunRecord) => void) | undefined;
   private readonly guard: ControlToolGuard;
+  /** 协议发射器；不给则不发协议事件（向后兼容）。 */
+  readonly protocol: ProtocolEmitter | undefined;
   private readonly executedSink: ((call: ExecutedToolCall) => void) | undefined;
   private readonly metricSink: ((metric: ToolMetric) => void) | undefined;
   readonly trace: ToolTrace;
@@ -317,6 +327,7 @@ export class ToolPipeline {
     });
     this.hookSink = options.hookSink;
     this.guard = options.guard ?? DEFAULT_CONTROL_TOOL_GUARD;
+    this.protocol = options.protocol;
     this.trace = new ToolTrace(options.now, options.traceSink);
     this.executedSink = options.executedSink;
     this.metricSink = options.metricSink;
