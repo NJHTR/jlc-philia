@@ -53,3 +53,6 @@ sandbox/helper.exe
 # 复刻阶段：签名抽取的中间产物（可重新生成）
 .loop/fusion/sig-*.json
 .loop/fusion/.deps.json
+
+# 破坏验证的自愈备份（可重新生成）
+.loop/fusion/.break-*.backup

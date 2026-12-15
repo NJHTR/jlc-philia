@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 20,
+    "round": 21,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,20 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 20,
+      "round": 21,
       "phase": "development",
-      "step": 8,
-      "system": "A39-A44 MCP",
-      "reference": "codex:codex-rs/codex-mcp/src/runtime.rs:1（三层分离）+ binding.rs:38（McpBinding）+ catalog.rs:1（解析不改身份）+ trusted_access.rs:1 + protocol.rs:844（ResolveElicitation）",
-      "what": "建 mcp 模块：传输（HTTP+stdio）分离、McpBinding 不可变目录 + prepareCall、catalog 解析不改身份、trusted 校验",
+      "step": 9,
+      "system": "A28-A33 记忆两阶段 + 巩固 Agent",
+      "reference": "codex:codex-rs/memories/write/src/phase1.rs:1（阶段一脱敏+结构化输出）+ phase2.rs:1（巩固 Agent + 工作区锁 + 产物校验）+ read/src/citations.rs:1（引用溯源）",
+      "what": "记忆写入改两阶段：阶段一脱敏生成结构化输出，阶段二由独立 Agent 在独立工作区巩固；加引用溯源",
       "must_answer": [
-        "我方先做客户端还是服务端？（I31）",
-        "传输层怎么抽象（两种 transport 的接口）？",
-        "McpBinding 的 tools() 如何进入我方工具注册表（与 A18 管线衔接）？",
-        "trusted_access 的校验依据是什么（证书？域名白名单？）？"
+        "巩固 Agent 在我方是什么（现有 worker？还是独立的？）",
+        "工作区锁在单进程里怎么实现？",
+        "产物校验：巩固后的记忆要满足什么？",
+        "引用溯源：记忆条目怎么指回原始消息 seq？",
+        "I24 巩固 Agent 的成本（每次一次模型调用）要实测吗？"
       ],
-      "note": "这是唯一我方零覆盖且曾主动判「用不上」的子系统（第 11 轮已改正判断）"
+      "note": "这是我方已有 2900 行的领域 —— 本轮是改造而非从零；要特别注意不破坏既有 6 个 memory 模块"
     },
     "rounds_done": [
       {
@@ -1946,7 +1947,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 7,
+    "phase2_step": 8,
     "phase2_done": [
       {
         "step": 1,
@@ -2205,6 +2206,56 @@
           "让钩子注册表从配置读（第 2 步留的缺口）",
           "破坏验证脚本的备份机制（工具缺陷）"
         ]
+      },
+      {
+        "step": 8,
+        "round": 20,
+        "adoption": [
+          "A39",
+          "A40",
+          "A41",
+          "A42",
+          "A44"
+        ],
+        "what": "MCP 客户端：三层分离 + 不可变目录 + 准备/执行两段 + 可信访问 + 两种传输 + 与 A18 管线衔接",
+        "files": [
+          "local/src/mcp.ts（新建 470 行）",
+          "local/test/mcp.test.ts（48 测试）"
+        ],
+        "verified": {
+          "tests": "2052 → 2100（pass 2099 / fail 0）",
+          "break_test": "25 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "39 项全过"
+        },
+        "key_output": "toToolDefinitions：把 MCP 工具转成我方 ToolDefinition → 自动获得十段管线 + 钩子 + 审批 + 留痕。不另建一套以避免「两套执行路径，其中一套必缺留痕」",
+        "design_conflict": {
+          "what": "我方 JsonSchema 是有限联合（6 种形状），MCP inputSchema 是任意 JSON Schema",
+          "choice": "边界处转换，表达不了就回落到「接受任意对象」",
+          "rejected": "扩宽我方 JsonSchema —— 会削弱所有既有工具的输入校验",
+          "cost": "回落的工具参数不被校验（已明确记录）"
+        },
+        "found_defects": [
+          "★ 夹具丢默认 url → 19 个测试连带失败。教训：夹具造合法对象，边界情况单独造",
+          "★ sanitize 测试断言太弱（只断 /^[a-z]/，而 mcp_ 前缀本身就是字母）→ 断言完整名字",
+          "★ output:{} 的破坏抓不到（运行时行为相同）→ 断言结构 + 破坏改成丢 type"
+        ],
+        "tool_defect_fixed": {
+          "what": "破坏验证被中断时破坏残留污染工作区（第 7 步记录）",
+          "fix": "break-mcp.cjs 加自愈备份：开跑前写备份，启动时若备份不同则恢复，跑完删备份",
+          "gitignore": ".loop/fusion/.break-*.backup",
+          "verified": "产物检查第 39 项 PASS"
+        },
+        "inconclusive": [
+          "I45 A43 的 elicitation 何时接 → 需审批回路双向通信",
+          "I46 stdio 命令白名单怎么做 → 域名白名单不适用进程",
+          "I47 表达不了的 MCP schema 该回落还是拒绝 → 需实测真实 MCP 工具里 oneOf 的占比"
+        ],
+        "not_done": [
+          "真 HTTP/stdio 传输实现（需真连网/起进程）",
+          "initialize 握手 + tools/list 拉取",
+          "A43 elicitation（I45）",
+          "stdio 命令白名单（I46）"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2270,6 +2321,27 @@
         "why": "会动所有调用方",
         "need": "迁移评估",
         "handling": "本轮只交付新模块"
+      },
+      {
+        "id": "I45",
+        "what": "A43 elicitation 何时接",
+        "why": "需 Op::ResolveElicitation 与审批回路打通",
+        "need": "先做审批回路双向通信",
+        "handling": "本轮不做"
+      },
+      {
+        "id": "I46",
+        "what": "stdio 命令白名单怎么做",
+        "why": "域名白名单不适用于进程",
+        "need": "先定「哪些命令可信」的策略",
+        "handling": "stdio 不校验，checkTrust 说明"
+      },
+      {
+        "id": "I47",
+        "what": "表达不了的 MCP schema 回落还是拒绝",
+        "why": "回落=不校验；拒绝=工具不可用",
+        "need": "实测真实 MCP 工具里 oneOf 占比",
+        "handling": "回落 + 明确记录代价"
       }
     ]
   }
