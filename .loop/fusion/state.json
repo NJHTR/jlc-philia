@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 7,
+    "round": 8,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,17 +1222,18 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 7,
-      "system": "K1 工具与执行（复刻主战场）",
-      "reference": "codex 64,776 行 / 164 文件",
-      "ours": "tools 932 + tools-fs + tools-run 259 + tools-write 326 + tools-taskboard 384 + patch 约 2,700 行",
-      "hidden_question": "I15 function_tool.rs 25 行本次一并读",
+      "round": 8,
+      "system": "K6 钩子与技能（K1 的依赖）",
+      "reference": "codex hooks 41 文件 / 18,683 行 + skills 18 文件 / 2,858 行",
+      "ours": "pre-execute 约 200 + approval 约 300 + mode-gate + permission-check",
+      "why_now": "本轮发现 registry.rs 的管线重度依赖 hook_runtime（run_pre_tool_use_hooks / run_post_tool_use_hooks），K6 是 K1 的依赖",
       "must_answer": [
-        "exec 是目录，多大？里面有什么？",
-        "unified_exec 与 spawn 的区别是什么？",
-        "exec_policy 的判定链在哪一层？与我方 execpolicy 对照",
-        "apply_patch 的定位算法（seek_sequence）我方有吗？"
-      ]
+        "hook_runtime 的 hook 有几种？触发点在哪？",
+        "hook 能返回什么（allow/deny/cancel/ask）？",
+        "我方 pre-execute.ts 与它的差距？",
+        "skills 18 文件 2,858 行是什么机制？"
+      ],
+      "also_do": "补 I16：读 codex-apply-patch crate 的 seek_sequence.rs"
     },
     "rounds_done": [
       {
@@ -1398,6 +1399,42 @@
           "I12 是否采纳 world_state 结构化快照 → 依赖完整对象模型，需先做 K1/K6",
           "I15 function_tool.rs 25 行具体做什么 → 第 9 轮 K1 时读"
         ]
+      },
+      {
+        "round": 7,
+        "system": "K1 工具与执行（复刻主战场）",
+        "produced": [
+          "docs/replication/06-k1-tools.md"
+        ],
+        "verified": "verify-replication 全绿：7 文档 / 85 引用 / 0 问题",
+        "findings": [
+          "★★★ tools/ 实测 134 文件 / 53,813 行，占 K1 的 84%",
+          "★★★ tools/ 不是「工具集合」，是「工具运行时框架 + 工具实现」：框架层约 20 文件 15,000 行，工具实现约 40 个 handlers",
+          "★★★ 框架层：registry 1316 / spec_plan 1698 / network_approval 1473 / parallel 1242 / executed_tool_calls 1126 / approvals 1010 / events 876 / context 667 / sandboxing 609 / orchestrator 586 / router 525 / lifecycle 189",
+          "★★★ exec 不是目录，是单文件 1,247 行；unified_exec 才是大目录 16 文件 7,190 行",
+          "★★★ 执行三层分离：handlers/unified_exec/exec_command.rs(428) 入口 → runtimes/unified_exec.rs(897) 机制 → unified_exec/(7190) 底层",
+          "★★ registry.rs 的 import 暴露完整管线十段：ToolInvocation → pre_hook → Guard → notify_start → execute → notify_finish → post_hook → DispatchTrace → executed_tool_calls → metric",
+          "★★ 我方 tools 七个文件合计 2,643 行，差 24 倍；缺 hook/生命周期/追踪/取消/并行",
+          "★★ function_tool.rs 25 行是 FunctionCallError + OrCancelToolExt 两个类型定义（答复 I15）",
+          "★★ apply_patch.rs core 内只有 80 行是薄 facade；真正实现在 tools/handlers(639) + runtimes(283) + 独立 crate",
+          "★ exec_policy.rs 1293 行（core 内，把策略应用到命令）与 codex-execpolicy crate（策略语言解析）是两回事",
+          "★ code_mode/ 共 1,797 行（mod 613 + delegate 500 + execute_handler 256 + wait_handler 253 + telemetry 175）"
+        ],
+        "answered_inconclusive": [
+          "I15 function_tool.rs 25 行做什么 → FunctionCallError + OrCancelToolExt（可取消扩展 trait）"
+        ],
+        "inconclusive": [
+          "I16 apply_patch 的 seek_sequence 我方是否有 → 需读 codex-apply-patch 独立 crate",
+          "I17 是否采纳 code_mode（1,797 行）→ 需判断与我方 run_command 的定位差异",
+          "I18 unified_exec 的交互式部分（stdin 双向）我方是否需要 → 需读 16 文件"
+        ],
+        "tech_debt": [
+          "unified_exec 交互式执行 ~7,000 行（I18）",
+          "code_mode ~1,800 行（I17）",
+          "spec_plan 工具规格组装 ~1,700 行（等 Handler 齐）",
+          "parallel.rs 并行执行 ~1,200 行",
+          "network_approval ~1,500 行（等 guardian 决策 I5）"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1486,6 +1523,31 @@
         "id": "A17",
         "what": "token 按条目估算（不是按总长）",
         "ref": "codex:codex-rs/core/src/context_manager/mod.rs:1"
+      },
+      {
+        "id": "A18",
+        "what": "工具执行管线五段（pre-hook/guard/start/execute/finish/post-hook/trace）",
+        "ref": "codex:codex-rs/core/src/tools/registry.rs:1"
+      },
+      {
+        "id": "A19",
+        "what": "OrCancelToolExt：任意 future 可取消",
+        "ref": "codex:codex-rs/core/src/function_tool.rs:1"
+      },
+      {
+        "id": "A20",
+        "what": "执行三层分离 handler / runtime / 底层",
+        "ref": "codex:codex-rs/core/src/tools/runtimes/unified_exec.rs:1"
+      },
+      {
+        "id": "A21",
+        "what": "并行执行 + 取消令牌",
+        "ref": "codex:codex-rs/core/src/tools/parallel.rs:1"
+      },
+      {
+        "id": "A22",
+        "what": "ControlToolCallGuard：控制类工具单独守卫",
+        "ref": "codex:codex-rs/core/src/tools/registry.rs:26"
       }
     ]
   }
