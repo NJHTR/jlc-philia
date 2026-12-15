@@ -64,11 +64,12 @@ test('Op 有 8 个变体', () => {
   assert.ok(OP_KINDS.includes('InterAgent'));
 });
 
-test('EventMsg 有 9 个变体', () => {
-  assert.equal(EVENT_KINDS.length, 9);
+test('EventMsg 有 10 个变体（第 5 步加了 TurnAborted）', () => {
+  assert.equal(EVENT_KINDS.length, 10);
   assert.ok(EVENT_KINDS.includes('ToolBegin'));
   assert.ok(EVENT_KINDS.includes('ToolEnd'));
   assert.ok(EVENT_KINDS.includes('ToolDelta'));
+  assert.ok(EVENT_KINDS.includes('TurnAborted'), 'AgentStatus 的 Interrupted 依赖它');
 });
 
 test('isPairOpen / isPairClose 认对类别', () => {

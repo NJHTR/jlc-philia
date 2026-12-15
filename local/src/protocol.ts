@@ -76,6 +76,20 @@ export type EventMsg =
   // ── turn 生命周期 ──
   | { kind: 'TurnStarted'; turnId: string }
   | { kind: 'TurnComplete'; turnId: string; lastMessage?: string; error?: string }
+  /**
+   * ★ turn 被中止（对应 `codex:codex-rs/protocol/src/protocol.rs:1601` 附近的 TurnAborted）。
+   *
+   * 〔为什么必须补这个变体〕
+   * AgentStatus 的 `Interrupted` 状态只能从「中止」事件派生。
+   * 我方原来只有 Op 里的 Interrupt（客户端发起），但**没有事件**告诉观察者
+   * 「这次 turn 真的被中止了」—— 于是 Interrupted 永远推不出来。
+   *
+   * 〔reason 的三个值〕
+   *   'user'    —— 人主动中断
+   *   'budget'  —— 预算耗尽（对应 codex 的 BudgetLimited）
+   *   'other'   —— 其他（内部取消等）
+   */
+  | { kind: 'TurnAborted'; turnId: string; reason: 'user' | 'budget' | 'other' }
   // ── 内容 ──
   | { kind: 'AgentMessage'; turnId: string; text: string }
   | { kind: 'TokenCount'; turnId: string; promptTokens: number; completionTokens: number }
@@ -89,7 +103,7 @@ export type EventMsg =
   | { kind: 'Error'; message: string };
 
 export const EVENT_KINDS = [
-  'TurnStarted', 'TurnComplete', 'AgentMessage', 'TokenCount',
+  'TurnStarted', 'TurnComplete', 'TurnAborted', 'AgentMessage', 'TokenCount',
   'ToolBegin', 'ToolDelta', 'ToolEnd', 'ContextCompacted', 'Error',
 ] as const satisfies readonly EventMsg['kind'][];
 

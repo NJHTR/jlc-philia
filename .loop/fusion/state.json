@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 17,
+    "round": 18,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 17,
+      "round": 18,
       "phase": "development",
-      "step": 5,
-      "system": "A10/A11 AgentStatus 从事件派生",
-      "reference": "codex:codex-rs/core/src/agent/status.rs:6（agent_status_from_event 纯函数）+ :24（is_final）",
-      "what": "建 agent-status 模块：AgentStatus 枚举 + statusFromEvent 纯函数 + isFinal；依赖第 3 步的协议事件与第 4 步的时间",
+      "step": 6,
+      "system": "A13/A14 上下文片段类型化 + 指令分层",
+      "reference": "codex:codex-rs/core/src/context/contextual_user_message.rs:1（统一 trait）+ base_instructions.rs:1（指令分层）",
+      "what": "把 assemble.ts 的 9 个固定段改成「片段类型 + 统一接口」；加指令三层 base/developer/user",
       "must_answer": [
-        "我方动作闭集（speak/defer/settle/claim/release/complete/delegate/interrupt）如何映射到 AgentStatus？",
-        "Interrupted 算非终态 —— 我方哪些状态该算可恢复？",
-        "状态从哪来：协议事件（EventMsg）还是内部 trace？",
-        "与既有 turn.ts 的 TurnState 如何共存（两套状态机会不会打架）？"
+        "片段接口的形状：trait 在 TS 里怎么表达（interface + render 方法）？",
+        "9 个现有段如何迁移（是否都变成片段类型）？",
+        "指令三层与现有 identity/summary 段的关系？",
+        "加新片段是否真的不用改枚举（这是 A13 的核心价值）？"
       ],
-      "note": "第 5 步依赖第 3 步（协议事件）与第 4 步（时间），二者已就绪"
+      "note": "A13 是可扩展性的根 —— 加片段 = 加文件，不改枚举。这是「一切皆插拔」的关键一步"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 4,
+    "phase2_step": 5,
     "phase2_done": [
       {
         "step": 1,
@@ -2083,6 +2083,43 @@
           "memory-sleep.ts 的 at:/finishedAt:",
           "agent-chat.ts 的 ts:"
         ]
+      },
+      {
+        "step": 5,
+        "round": 17,
+        "adoption": [
+          "A10",
+          "A11"
+        ],
+        "what": "AgentStatus 从事件派生 + is_final（Interrupted 非终态）",
+        "files": [
+          "local/src/agent-status.ts（新建 200 行）",
+          "local/src/protocol.ts（补 TurnAborted，EventMsg 9 → 10 变体）",
+          "local/test/agent-status.test.ts（26 测试）"
+        ],
+        "verified": {
+          "tests": "1972 → 1998（pass 1997 / fail 0）",
+          "break_test": "12 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "23 项全过"
+        },
+        "key_findings": [
+          "★★★ 实测发现协议缺口：EventMsg 没有 TurnAborted，而 Interrupted 只能从中止事件派生 —— 否则该状态永远推不出来。已补（reason: user/budget/other）",
+          "★★★ 两套状态机正交：TurnState 是 turn 级（DONE 不可重入），AgentStatus 是 agent 级（Completed 可接下一轮）。一个 agent 可有多轮 turn",
+          "★★ statusFromEvent 对「不影响状态」的事件返回 undefined 而非原状态 —— 照 codex Option<AgentStatus>，避免每条工具事件都写「状态未变」的日志"
+        ],
+        "found_defects": [
+          "★ 破坏验证第一轮：2 条是编译错（删 case 导致 switch 不穷尽）—— 按规则不算抓到",
+          "★ 破坏验证第二轮：改成「在 return true 分支加 case」→ MISSED，因为该 case 已被前一个分支捕获，永远走不到",
+          "★ 破坏验证第三轮（成功）：把 case 从一个分支移到另一个分支 —— 编译通过且行为改变。教训：破坏必须真的改变行为且真的能被走到"
+        ],
+        "inconclusive": [
+          "I39 是否加 ShutdownComplete 让 Shutdown 由事件派生 → 需先有优雅关闭流程",
+          "I40 状态派生器要不要拦住非法迁移 → 需明确与 turn.ts TRANSITIONS 的分工"
+        ],
+        "not_done": [
+          "TurnStarted/TurnComplete 实际发射（需改 worker/turn 接线）",
+          "AgentPath（A12）需嵌套 agent 场景，第 10 步做"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2106,6 +2143,20 @@
         "why": "需逐处判断 audit/logic/identity",
         "need": "逐个文件读",
         "handling": "本轮只改消息 ts，其余按需"
+      },
+      {
+        "id": "I39",
+        "what": "是否加 ShutdownComplete 事件",
+        "why": "我方无优雅关闭流程，无法验证事件时机",
+        "need": "先做 Shutdown 流程",
+        "handling": "不派生；调用方可显式构造 Shutdown"
+      },
+      {
+        "id": "I40",
+        "what": "状态派生器是否拦非法迁移",
+        "why": "派生器只答「是什么」不答「允许不允许」",
+        "need": "明确与 turn.ts TRANSITIONS 分工",
+        "handling": "本轮不拦，注释说明"
       }
     ]
   }
