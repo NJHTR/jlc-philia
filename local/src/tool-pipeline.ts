@@ -28,6 +28,12 @@
  */
 
 import type { FailureCode } from './tools.js';
+import {
+  HookRegistry,
+  adaptToolHook,
+  type HookRunRecord,
+  type HookResult,
+} from './hook-registry.js';
 
 // ── 十段 ──────────────────────────────────────────
 
@@ -253,12 +259,27 @@ export interface ToolMetric {
 
 export interface ToolPipelineOptions {
   hooks?: readonly ToolHook[];
+  /**
+   * ★ 统一钩子注册表（五种事件）。
+   *
+   * 〔为什么加它〕工具级钩子只是 codex 十种事件里的两种。
+   * 会话级 / 提示级 / 压缩级的钩子不该各搞一套，应该共用一张表。
+   * 两者都给时以 registry 为准，hooks 会被适配后并入。
+   */
+  registry?: HookRegistry;
   guard?: ControlToolGuard;
   /** 时钟（必须外部给，见 ToolTrace 的理由）。 */
   now: () => number;
   traceSink?: (entry: ToolTraceEntry) => void;
   executedSink?: (call: ExecutedToolCall) => void;
   metricSink?: (metric: ToolMetric) => void;
+  /**
+   * 钩子执行留痕（哪条钩子做了什么决定）。
+   *
+   * 〔为什么要这一路 sink〕判据 6「一切留痕，包括沉默」——
+   * 「哪条钩子跑了、结论是什么、哪条被短路」都要能回答。
+   */
+  hookSink?: (record: HookRunRecord) => void;
 }
 
 /**
@@ -267,7 +288,8 @@ export interface ToolPipelineOptions {
  * 用法（向后兼容）：不给 pipeline 时 `executeTool` 行为与原来完全一致。
  */
 export class ToolPipeline {
-  private readonly hooks: readonly ToolHook[];
+  private readonly registry: HookRegistry;
+  private readonly hookSink: ((record: HookRunRecord) => void) | undefined;
   private readonly guard: ControlToolGuard;
   private readonly executedSink: ((call: ExecutedToolCall) => void) | undefined;
   private readonly metricSink: ((metric: ToolMetric) => void) | undefined;
@@ -283,11 +305,26 @@ export class ToolPipeline {
   private readonly idGenerators = new Map<string, ToolUseIdGenerator>();
 
   constructor(options: ToolPipelineOptions) {
-    this.hooks = options.hooks ?? [];
+    /*
+     * 〔为什么注册表优先、hooks 并入〕
+     * 第 13 轮的调用方用 hooks 数组；新代码用 registry。
+     * 两者语义相同（都是工具级钩子），所以并进同一张表，
+     * 由注册表统一做匹配、短路、留痕。
+     */
+    this.registry = options.registry ?? new HookRegistry();
+    (options.hooks ?? []).forEach((h, i) => {
+      this.registry.register(adaptToolHook(h, i));
+    });
+    this.hookSink = options.hookSink;
     this.guard = options.guard ?? DEFAULT_CONTROL_TOOL_GUARD;
     this.trace = new ToolTrace(options.now, options.traceSink);
     this.executedSink = options.executedSink;
     this.metricSink = options.metricSink;
+  }
+
+  /** 暴露注册表，调用方可以挂会话级/提示级钩子。 */
+  get hooks(): HookRegistry {
+    return this.registry;
   }
 
   /** ① 生成调用身份（同一 agent 单调递增）。 */
@@ -307,69 +344,70 @@ export class ToolPipeline {
   }
 
   /**
-   * 跑某一阶段的所有 hook。
+   * 跑某一阶段的所有钩子（委托给注册表）。
    *
-   * 〔合并规则：取更严〕
-   *   deny > ask > allow
-   * 与 `executeTool` 里「工具声明 vs 调用方闸门」一致。
+   * 〔为什么委托而不是自己实现〕
+   * 第 13 轮这里直接遍历 `this.hooks`。那时只有工具级两个事件，
+   * 自实现没问题。但钩子现在有五种事件、要统一匹配/短路/留痕，
+   * 两套实现必然漂移 —— 所以收到注册表里一处实现。
    *
-   * 〔additionalContexts 全部保留〕
-   * 即使某个 hook deny，前面 hook 追加的上下文也不丢 ——
-   * 因为「为什么被拒」本身是信息。但 deny 后不再跑后续 hook（短路）。
+   * 〔返回类型保持不变〕调用方（`executeTool`）不需要改。
    */
   async runHooks(
     event: 'pre' | 'post',
     input: Omit<ToolHookInput, 'phase'>,
   ): Promise<ToolHookOutcome> {
-    let decision: 'ask' | undefined;
-    let reason: string | undefined;
-    const contexts: string[] = [];
+    const result: HookResult = await this.registry.run(
+      event === 'pre' ? 'PreToolUse' : 'PostToolUse',
+      {
+        agentId: input.agentId,
+        toolName: input.toolName,
+        toolUseId: input.toolUseId,
+        args: input.args,
+        ...(input.result !== undefined
+          ? { result: { ok: input.result.ok, code: input.result.code as string | null } }
+          : {}),
+      },
+    );
 
-    for (const hook of this.hooks) {
-      if (hook.event !== event) continue;
-      if (hook.matcher !== undefined && !hook.matcher(input.toolName)) continue;
-
-      let outcome: ToolHookOutcome;
-      try {
-        outcome = await hook.run({ ...input, phase: event });
-      } catch (e) {
-        /*
-         * 〔hook 抛异常怎么办〕
-         * fail closed：当作 deny。理由是 hook 是安全机制，
-         * 「跑挂了」不能等于「放行」。
-         */
-        return {
-          decision: 'deny',
-          reason: `hook 抛异常：${e instanceof Error ? e.message : String(e)}`,
-          additionalContexts: contexts,
-        };
-      }
-
-      if (outcome.additionalContexts !== undefined) {
-        contexts.push(...outcome.additionalContexts);
-      }
-
-      if (outcome.decision !== undefined && outcome.decision !== 'allow') {
-        /* deny 立即短路；ask 继续跑但记住（后面的 hook 可能 deny） */
-        if (outcome.decision === 'deny') {
-          return {
-            decision: 'deny',
-            reason: outcome.reason ?? 'hook 拒绝',
-            additionalContexts: contexts,
-          };
+    /* 留痕：每条钩子的决定都要能回答 */
+    if (this.hookSink !== undefined) {
+      for (const rec of result.records) {
+        try {
+          this.hookSink(rec);
+        } catch {
+          /* 留痕失败不影响业务 */
         }
-        decision = 'ask';
-        reason = outcome.reason ?? 'hook 要求审批';
+      }
+      /*
+       * 〔为什么也记 skipped〕
+       * 「这条钩子没跑」与「跑了但没意见」是两件事（判据 6）。
+       */
+      for (const id of result.skipped) {
+        try {
+          this.hookSink({
+            hookId: id,
+            event: event === 'pre' ? 'PreToolUse' : 'PostToolUse',
+            agentId: input.agentId,
+            decision: undefined,
+            additionalContextCount: 0,
+            threw: false,
+            reason: 'skipped',
+          });
+        } catch {
+          /* 同上 */
+        }
       }
     }
 
     return {
-      ...(decision !== undefined ? { decision } : {}),
-      ...(reason !== undefined ? { reason } : {}),
-      ...(contexts.length > 0 ? { additionalContexts: contexts } : {}),
+      ...(result.decision !== undefined ? { decision: result.decision } : {}),
+      ...(result.reason !== undefined ? { reason: result.reason } : {}),
+      ...(result.additionalContexts.length > 0
+        ? { additionalContexts: result.additionalContexts }
+        : {}),
     };
   }
-
   /** ⑨ 记录已执行调用。 */
   recordExecuted(call: ExecutedToolCall): void {
     if (this.executedSink !== undefined) {

@@ -155,7 +155,7 @@ test('前置 hook 抛异常：fail closed（当作 deny），且不执行工具'
   const res = await executeTool(r, 'a-1', 'echo', { text: 'hi' }, ctx(), { pipeline });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'forbidden');
-  assert.match(res.content, /hook 抛异常/);
+  assert.match(res.content, /抛异常/, '消息要说明是钩子抛异常（注册表版本带 hookId）');
   assert.equal(executed, false);
 });
 

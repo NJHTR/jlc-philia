@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 14,
+    "round": 15,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 14,
+      "round": 15,
       "phase": "development",
-      "step": 2,
-      "system": "A23/A24 hook 五段 + additional_contexts 完整注入",
-      "reference": "codex:codex-rs/hooks/src/registry.rs:1（10 种事件）+ pre_tool_use.rs:43（Outcome 三字段）",
-      "what": "建 hook 注册表与五个触发点（PreToolUse 已由第 1 步覆盖，补 PostToolUse/SessionStart/UserPromptSubmit/PreCompact）",
+      "step": 3,
+      "system": "A34/A35 SQ/EQ 协议 + Begin/End 配对（含 ④ start 独立段）",
+      "reference": "codex:codex-rs/protocol/src/protocol.rs:1（Op 28 变体 / EventMsg 84 变体）+ :1665（ExecCommandBegin）",
+      "what": "建 protocol 模块：Op 与 EventMsg 两个枚举、Begin/End 配对约束、工具执行产生协议事件",
       "must_answer": [
-        "hook 配置从哪读？（依赖 A45 分层配置，但那是第 7 步）",
-        "五个触发点各自的 Request 字段是什么？",
-        "additionalContexts 如何进入上下文装配（assemble.ts）？",
-        "hook 执行失败时（超时/抛异常）语义是什么？"
+        "Op 与 EventMsg 各先做哪些变体？（不全抄 28+84）",
+        "Begin/End 配对如何强制？（编译期做不到，运行时校验？）",
+        "未配对的事件如何留痕？",
+        "与第 1 步的 ToolTrace 如何衔接（trace 是内部，事件是外部）？"
       ],
-      "note": "本轮可能受限于「配置分层还没做」——若如此，先做内存态的 hook 注册表，配置读取留到第 7 步"
+      "note": "这一步顺带补第 1 步未做的 ④ start 独立段"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 1,
+    "phase2_step": 2,
     "phase2_done": [
       {
         "step": 1,
@@ -1978,6 +1978,51 @@
           "A21 并行执行 → 依赖 A19",
           "A22 真实限频 → 需要真实 sleep/spawn 工具"
         ]
+      },
+      {
+        "step": 2,
+        "round": 14,
+        "adoption": [
+          "A23",
+          "A24"
+        ],
+        "what": "钩子注册表五种事件 + hook-context 段注入",
+        "files": [
+          "local/src/hook-registry.ts（新建 340 行）",
+          "local/src/tool-pipeline.ts（改为委托注册表，向后兼容）",
+          "local/src/assemble.ts（KIND_ORDER 加 hook-context + hookContextsToSegments）",
+          "local/test/hook-registry.test.ts（27 测试）"
+        ],
+        "verified": {
+          "tests": "1892 → 1919（pass 1918 / fail 0）",
+          "break_test": "13 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "20 项全过"
+        },
+        "found_defects": [
+          "★ 抛异常文案变化（hook 抛异常 → 钩子 <id> 抛异常）被既有测试拦住；新文案更具体，保留并更新断言",
+          "★ 删 hook-context 是编译错不是行为错，改成「挪到末尾」才是真破坏",
+          "★★ 抛异常时记录里的 decision 没被断言 —— 记录说 allow 而实际 deny 会误导事后追查。已补记录级测试"
+        ],
+        "honest_gap": {
+          "what": "注册表支持五种事件，但只有 PreToolUse/PostToolUse 接了线",
+          "detail": "compaction.ts 没有任何调用方（只在 index.ts 被 export *），是孤立模块 —— PreCompact 无处可挂",
+          "inconclusive": "I36"
+        },
+        "not_done": [
+          "UserPromptSubmit 接线（需改 worker.onMessage）",
+          "SessionStart 接线（需改 worker 启动路径）",
+          "PreCompact 接线（compaction.ts 无调用方，需先定压缩由谁触发）",
+          "钩子配置来源（依赖 A45 分层配置，第 7 步）"
+        ]
+      }
+    ],
+    "inconclusive_log": [
+      {
+        "id": "I36",
+        "what": "PreCompact 的触发点在哪",
+        "why": "compaction.ts 没有任何调用方，只在 index.ts 里被 export *",
+        "need": "先决定压缩由谁触发（worker 心跳？turn 结束时？caller 显式调？）",
+        "handling": "注册表不阻塞；接线留下一轮"
       }
     ]
   }

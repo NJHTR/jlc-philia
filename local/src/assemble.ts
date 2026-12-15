@@ -25,6 +25,17 @@ export const KIND_ORDER = [
   // 比历史消息更当下。排在后面会被当成历史的一部分读过去。
   'presence',
   'trigger',
+  /*
+   * ★ 钩子注入的补充信息（A24）。
+   *
+   * 〔为什么排在 trigger 之后〕两者都是「你为什么会看到这些」的
+   * 反应性说明。钩子注入是「某条钩子对刚才这件事有话说」，
+   * 与 trigger 同属反应性内容，放在一起语义连贯。
+   *
+   * 〔为什么不排在 recent 之后〕排在后面会被当成历史的一部分读过去，
+   * 而钩子的话是**此刻有效**的提醒。
+   */
+  'hook-context',
   'recent',
   'mentioned',
   'pending',
@@ -73,6 +84,34 @@ export type Retention =
    * `priority` 越**靠前**越先被驱逐（与 {@link BUDGET_PRIORITY} 的顺序一致）。
    */
   | { kind: 'Optional'; priority: BudgetPriority };
+
+/**
+ * ★ 把钩子追加的上下文转成装配段（A24）。
+ *
+ * 〔为什么要转成段而不是直接拼字符串〕
+ * 钩子的话有**优先级**：上下文超预算时它可能被驱逐，而被驱逐这件事
+ * 本身要留在 `evicted` 里（判据 6）。拼字符串会让它变成不可追踪的一部分。
+ *
+ * 〔为什么用 Optional/Commentary 而不是 Required〕
+ * Required 不会被驱逐 —— 如果某条钩子每次都说很多话，Required 会挤爆预算。
+ * Commentary 是「旁注」档（第二档被驱逐），合理。
+ * 代价是紧张时会被砍；代价已被 `evicted` 记录覆盖。
+ *
+ * 源码依据：codex:codex-rs/core/src/context/hook_additional_context.rs:1
+ */
+export function hookContextsToSegments(
+  contexts: readonly string[],
+  source: string,
+  age = 0,
+): Segment[] {
+  return contexts.map((text, i) => ({
+    id: `hook:${source}:${i}`,
+    kind: 'hook-context' as const,
+    retention: { kind: 'Optional', priority: 'Commentary' } as const,
+    text,
+    age,
+  }));
+}
 
 export interface Segment {
   id: string;
