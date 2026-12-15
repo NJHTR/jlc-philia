@@ -49,7 +49,7 @@ watch(moduleKey, load);
   <section class="module-view">
     <button class="module-back" type="button" @click="router.push('/workbench')">← 返回工作台</button>
     <div class="module-heading">
-      <span>广建协同　/　业务模块</span>
+      <span>JLC Philia　/　业务模块</span>
       <h1>{{ detail?.title || (loading ? '正在加载…' : '业务模块') }}</h1>
       <p>{{ detail?.description || error || '内部协同业务空间' }}</p>
     </div>

@@ -25,8 +25,8 @@ public class SmtpRegistrationEmailSender implements RegistrationEmailSender {
         SimpleMailMessage message = new SimpleMailMessage();
         message.setFrom(properties.getMailFrom());
         message.setTo(recipient);
-        message.setSubject("广建协同邮箱验证码");
-        message.setText("您好，您的广建协同注册验证码为：" + code + "。验证码将在 "
+        message.setSubject("JLC Philia 邮箱验证码");
+        message.setText("您好，您的 JLC Philia 注册验证码为：" + code + "。验证码将在 "
                 + Math.max(1, validity.toMinutes()) + " 分钟后失效，请勿向他人透露。");
         try {
             mailSender.send(message);

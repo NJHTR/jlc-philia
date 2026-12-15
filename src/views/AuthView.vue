@@ -64,7 +64,7 @@ const genderOptions = [
 
 const currentTitle = computed(() => {
   if (stage.value === stages.code) return '验证您的邮箱'
-  if (stage.value === stages.name) return '创建您的广建协同账号'
+  if (stage.value === stages.name) return '创建您的 JLC Philia 账号'
   if (stage.value === stages.birthday) return '基本信息'
   if (stage.value === stages.complete) return '账号已创建'
   if (stage.value === stages.password) {
@@ -373,8 +373,8 @@ function returnToLoginAfterRegistration() {
           <img class="brand-logo" src="/assets/brand-logo.jpg" alt="广东建设工程监理有限公司">
           <h1 id="auth-title">{{ currentTitle }}</h1>
           <p v-if="stage === stages.identifier" class="auth-description">
-            <template v-if="!isRegistration">使用您的广建协同账号登录，继续处理团队消息与协作事项。</template>
-            <template v-else>创建团队协作账号，加入广建协同工作空间。</template>
+            <template v-if="!isRegistration">使用您的 JLC Philia 账号登录，继续处理团队消息与协作事项。</template>
+            <template v-else>创建团队协作账号，加入 JLC Philia 工作空间。</template>
           </p>
 
           <p v-else-if="stage === stages.code" class="auth-description">
@@ -393,7 +393,7 @@ function returnToLoginAfterRegistration() {
             设置一个至少 10 个字符的密码。
           </p>
           <p v-else class="auth-description">
-            输入密码以继续登录广建协同。
+            输入密码以继续登录 JLC Philia。
           </p>
 
         </div>
@@ -610,7 +610,7 @@ function returnToLoginAfterRegistration() {
               <span class="account-avatar" aria-hidden="true">{{ isRegistration ? accountInitial : (loginProfile?.email || email).charAt(0).toUpperCase() }}</span>
               <span class="selected-identity">
                 <span class="selected-email">{{ isRegistration ? displayName : (loginProfile?.email || email) }}</span>
-                <span class="selected-caption">{{ isRegistration ? email : '广建协同账号' }}</span>
+                <span class="selected-caption">{{ isRegistration ? email : 'JLC Philia 账号' }}</span>
               </span>
             </div>
             <div class="auth-field">
