@@ -14,6 +14,7 @@ import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { copyIntoContentAddressed, exists, withLock } from './fsx.js';
 import { assertSafeId, conversationDir } from './paths.js';
+import { ObservationClock, type TimeProvider } from './clock.js';
 
 export const MESSAGES_FILENAME = 'messages.ndjson';
 export const ATTACHMENT_DIRNAME = 'attachment';
@@ -75,6 +76,33 @@ export interface MessageRecord {
 }
 
 export type MessageDraft = Omit<MessageRecord, 'seq' | 'ts'> & { ts?: string };
+
+/**
+ * ★ 算出消息的 `ts`（A1-A6）。
+ *
+ * 优先级：
+ *   ① 调用方显式给 draft.ts（最高，允许回溯导入）
+ *   ② 单调分配器（可排序，推荐）
+ *   ③ 墙上时钟（向后兼容）
+ *
+ * 〔为什么单调分配器优先于墙上时钟〕
+ * 判据 6：日志要可重放。墙上时钟回拨会让「后写的消息 ts 更早」。
+ */
+function formatTs(options: {
+  clock?: TimeProvider;
+  observationClock?: ObservationClock;
+}): string {
+  const obs = options.observationClock;
+  const clock = options.clock;
+  if (obs !== undefined && clock !== undefined) {
+    return new Date(obs.now(clock)).toISOString();
+  }
+  if (obs !== undefined) {
+    /* 只给分配器：用它观察墙上时钟，仍能保证单调 */
+    return new Date(obs.observe(Date.now())).toISOString();
+  }
+  return new Date().toISOString();
+}
 
 export interface ReadOptions {
   /** 只返回 seq > afterSeq 的消息 */
@@ -213,7 +241,27 @@ export async function appendMessage(
   root: string,
   conversationId: string,
   draft: MessageDraft,
-  options: { durable?: boolean } = {},
+  options: {
+    durable?: boolean;
+    /**
+     * ★ 时间来源（A1-A6）。
+     *
+     * 〔为什么放在这里〕消息的 `ts` 是**留痕的时间基准** ——
+     * 判据 6 要求日志可重放，而重放依赖时间戳单调。
+     * 墙上时钟可能回拨，所以走单调分配器。
+     *
+     * 〔不给时〕沿用 draft.ts ?? new Date() —— 向后兼容。
+     */
+    clock?: TimeProvider;
+    /**
+     * 单调分配器。跨消息共享才有意义 —— 调用方应持有同一个实例。
+     *
+     * 〔为什么不内部建〕每次新建都会从 undefined 开始，
+     * 于是每条消息都用墙上时钟 —— 单调性就没了。
+     * 这与第 13 轮「调用身份计数器」的坑是同一类错误。
+     */
+    observationClock?: ObservationClock;
+  } = {},
 ): Promise<MessageRecord> {
   assertSafeId(conversationId, 'conversationId');
   if (!draft.actorId) throw new Error('actorId 不能为空');
@@ -271,7 +319,7 @@ export async function appendMessage(
     const record: MessageRecord = {
       ...draft,
       seq,
-      ts: draft.ts ?? new Date().toISOString(),
+      ts: draft.ts ?? formatTs(options),
     } satisfies MessageRecord;
 
     const line = `${JSON.stringify(record)}\n`;

@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 16,
+    "round": 17,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 16,
+      "round": 17,
       "phase": "development",
-      "step": 4,
-      "system": "A1-A6 时间可插拔 + 单调时钟",
-      "reference": "codex:codex-rs/core/src/current_time.rs:18（TimeProvider trait）+ :28（SystemTimeProvider）+ :43（resolve_time_provider）+ config/mod.rs:1451（clock_source）+ observation_clock.rs:20（单调分配器）+ :11（restore）",
-      "what": "建 clock 模块：TimeProvider 接口 + SystemClock + ObservationClock 单调分配器 + restore；把 Date.now()/new Date() 逐步替换",
+      "step": 5,
+      "system": "A10/A11 AgentStatus 从事件派生",
+      "reference": "codex:codex-rs/core/src/agent/status.rs:6（agent_status_from_event 纯函数）+ :24（is_final）",
+      "what": "建 agent-status 模块：AgentStatus 枚举 + statusFromEvent 纯函数 + isFinal；依赖第 3 步的协议事件与第 4 步的时间",
       "must_answer": [
-        "TimeProvider 的 sleep 方法我方需要吗（我方有 setTimeout）？",
-        "ObservationClock 的水位存在哪（消息里？单独文件？）？",
-        "我方 68 处 Date.now()/new Date() 哪些该改（审计用 vs 逻辑用）？",
-        "fail-closed：clock_source=external 但无 provider 时报错，我方配置在哪？"
+        "我方动作闭集（speak/defer/settle/claim/release/complete/delegate/interrupt）如何映射到 AgentStatus？",
+        "Interrupted 算非终态 —— 我方哪些状态该算可恢复？",
+        "状态从哪来：协议事件（EventMsg）还是内部 trace？",
+        "与既有 turn.ts 的 TurnState 如何共存（两套状态机会不会打架）？"
       ],
-      "note": "I4（我方 68 处哪些该改）本轮要答复"
+      "note": "第 5 步依赖第 3 步（协议事件）与第 4 步（时间），二者已就绪"
     },
     "rounds_done": [
       {
@@ -1946,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 3,
+    "phase2_step": 4,
     "phase2_done": [
       {
         "step": 1,
@@ -2045,6 +2045,44 @@
           "ContextCompacted 发射（compaction.ts 无调用方，I36）",
           "ApprovalResponse/UserInputAnswer 接线（需审批回路）"
         ]
+      },
+      {
+        "step": 4,
+        "round": 16,
+        "adoption": [
+          "A1",
+          "A2",
+          "A3",
+          "A4"
+        ],
+        "what": "时间可插拔 + 单调时钟（TimeProvider / fail closed / ObservationClock / restore）",
+        "files": [
+          "local/src/clock.ts（新建 200 行）",
+          "local/src/message.ts（appendMessage 加 clock/observationClock，ts 走 formatTs）",
+          "local/test/clock.test.ts（28 测试）"
+        ],
+        "verified": {
+          "tests": "1945 → 1972（pass 1971 / fail 0）",
+          "break_test": "11 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "25 项全过"
+        },
+        "divergences_from_codex": [
+          "不给 TimeProvider 加 sleep（我方 AbortSignal + setTimeout 已覆盖）",
+          "多一个 ClockSource=fixed（测试需要，把测试模式显式化）",
+          "now 保留 agentId 但实现忽略（照 codex thread_id，I37）"
+        ],
+        "answered_inconclusive": [
+          "I4 我方 70 处 Date.now()/new Date() 逐处分类已答复：audit/logic/identity/elapsed 四类；多数模块已有 options.now 注入点"
+        ],
+        "found_defects": [
+          "★ 测试缺陷：原测试只断言「ts 单调」，但退回 new Date() 用系统时间也单调（系统时间永远递增），无法区分两条路。已加「ts 精确来自给定时钟」测试（断言 1970-01-01T00:00:01.000Z）"
+        ],
+        "not_done": [
+          "worker.ts 的 10 处（多为传给已有注入点，风险低）",
+          "tools.ts 的 ts:（审批/违规落盘）",
+          "memory-sleep.ts 的 at:/finishedAt:",
+          "agent-chat.ts 的 ts:"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2054,6 +2092,20 @@
         "why": "compaction.ts 没有任何调用方，只在 index.ts 里被 export *",
         "need": "先决定压缩由谁触发（worker 心跳？turn 结束时？caller 显式调？）",
         "handling": "注册表不阻塞；接线留下一轮"
+      },
+      {
+        "id": "I37",
+        "what": "now(agentId) 是否需要独立每 agent 时间视图",
+        "why": "无重放场景无法验证",
+        "need": "做重放功能时才能定",
+        "handling": "保留签名，实现忽略"
+      },
+      {
+        "id": "I38",
+        "what": "剩余 60 余处时间调用哪些必须改",
+        "why": "需逐处判断 audit/logic/identity",
+        "need": "逐个文件读",
+        "handling": "本轮只改消息 ts，其余按需"
       }
     ]
   }
