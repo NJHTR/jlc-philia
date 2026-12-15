@@ -997,8 +997,8 @@
   "design_doc_lines": 1141,
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
-    "phase": "design",
-    "round": 12,
+    "phase": "design-complete",
+    "round": 13,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,17 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 12,
-      "system": "K2 配置与环境（最后一个内簇）",
-      "reference": "codex config 目录 39 文件 / 38,601 行（含 edit/ 子目录 + auth_keyring.rs + 多个 *_tests.rs）",
-      "ours": "config 约 119 行 + env-policy",
-      "gap": "约 300 倍",
-      "why_last": "按 LOOP.md 计划，配置依赖全部功能：功能没定，配置 schema 也定不了",
-      "must_answer": [
-        "config 目录 39 文件各自是什么？",
-        "为什么 38,601 行这么大？是校验？是默认值？是 schema？",
-        "edit/ 子目录是什么（配置编辑器？）",
-        "auth_keyring.rs 是什么（凭据存储）"
+      "round": 13,
+      "system": "阶段二第 1 步：A18 工具执行管线",
+      "phase": "development",
+      "what": "在 tools.ts 加十段管线：ToolInvocation → pre-hook → ControlToolCallGuard → notify_start → execute → notify_finish → post-hook → DispatchTrace → executed_tool_calls → metric",
+      "reference": "codex:codex-rs/core/src/tools/registry.rs:1",
+      "seven_steps": [
+        "写实现",
+        "写单测",
+        "破坏验证",
+        "产物检查",
+        "log 记录",
+        "state 更新",
+        "提交"
       ]
     },
     "rounds_done": [
@@ -1568,6 +1570,32 @@
           "I30 dsh packages/mcp 15,281 行是否等价 → 只有 codex 的 21%",
           "I31 我方该先做 MCP 客户端还是服务端 → 阶段二定"
         ]
+      },
+      {
+        "round": 12,
+        "system": "K2 配置与环境（阶段一收尾）",
+        "produced": [
+          "docs/replication/11-k2-config.md"
+        ],
+        "verified": "verify-replication 全绿：12 文档 / 154 引用 / 0 问题",
+        "findings": [
+          "★★★ 修正第 2 轮：K2 真实规模 72,851 行（core/src/config 35,750 + codex-config crate 37,057 + config-schema 44），不是 38,601 行",
+          "★★★ core/src/config 的 35 文件里 70% 是测试（25,104 行测试 vs 10,646 实现），config_tests.rs 单文件 14,575 行比 mod.rs 5547 还大 2.6 倍",
+          "★★★★★ 核心不是「配置项」是「分层约束栈」：ConfigLayerStack + ConfigRequirements + ConstrainedWithSource（带来源的约束）",
+          "★★★★★ requirements_layers/stack.rs:1 给出完整合并策略与四条领域特定语义：remote_sandbox_config 每层先求值 / prefix_rules 高优先级追加在前 / hooks 冲突时 fail closed / otel 原子处理",
+          "★★★ config_requirements.rs 5762 行是最大的非测试文件，约束的是 ForcedLoginMethod / ResidencyRequirement / WebSearchMode / AskForApproval —— 管理方强制，不是用户偏好",
+          "★★★ strict_config.rs:1 原文「Strict config validation built on top of serde's ignored-field tracking」—— 未知字段报错，防拼写错误被静默忽略",
+          "★★ edit.rs 两个工程细节：resolve_symlink_write_paths（写前解符号链接）+ write_atomically（原子写）",
+          "★★ mod.rs 的 16 个 pub struct 里 12 个是功能簇配置，与八簇高度对应 —— 配置结构是内核结构的镜像",
+          "★★ runtime_refresh.rs 261 行：配置可热更新不重启",
+          "★ auth_keyring.rs 123 行用系统 keyring 存凭据，我方用明文 secrets.json"
+        ],
+        "inconclusive": [
+          "I32 我方 config.ts 写入是否原子 → 阶段二做 A49 时读",
+          "I33 是否采纳 keyring 存凭据 → Windows Credential Manager 有成本",
+          "I34 easyCode 的 config 真实规模 → 未单测",
+          "I35 config_requirements.rs 5762 行的具体约束项 → 阶段二做 A46 时读"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1791,6 +1819,36 @@
         "id": "A44",
         "what": "两种传输 HTTP + stdio",
         "ref": "codex:codex-rs/rmcp-client/src/stdio_server_launcher.rs:1"
+      },
+      {
+        "id": "A45",
+        "what": "分层配置栈 ConfigLayerStack（低优先级默认、高优先级覆盖）",
+        "ref": "codex:codex-rs/core/src/config/mod.rs:1"
+      },
+      {
+        "id": "A46",
+        "what": "需求层优先于用户偏好且带来源 ConstrainedWithSource",
+        "ref": "codex:codex-rs/config/src/config_requirements.rs:1"
+      },
+      {
+        "id": "A47",
+        "what": "hooks 配置冲突时 fail closed",
+        "ref": "codex:codex-rs/config/src/requirements_layers/stack.rs:1"
+      },
+      {
+        "id": "A48",
+        "what": "严格校验：未知字段报错（防拼写错误静默忽略）",
+        "ref": "codex:codex-rs/config/src/strict_config.rs:1"
+      },
+      {
+        "id": "A49",
+        "what": "配置写入原子 + 解符号链接",
+        "ref": "codex:codex-rs/core/src/config/edit.rs:1"
+      },
+      {
+        "id": "A50",
+        "what": "运行时配置刷新（不重启）",
+        "ref": "codex:codex-rs/core/src/config/runtime_refresh.rs:1"
       }
     ],
     "inner_clusters_done": [
@@ -1804,6 +1862,90 @@
     ],
     "inner_clusters_left": [
       "K2 配置与环境（38,601 行，最后做）"
+    ],
+    "phase1_complete": true,
+    "phase1_summary": {
+      "rounds": 12,
+      "documents": 12,
+      "source_refs": 154,
+      "adoption_points": 50,
+      "inconclusive": 23,
+      "criterion_conflicts": 2,
+      "reverse_findings": 1,
+      "self_corrections": [
+        "第 2 轮：core 90% 是内核（推翻我的预判）",
+        "第 9 轮：K8 是 7,435 行不是 270 行（低估 27 倍）",
+        "第 11 轮：MCP「用不上」改成「必须做」",
+        "第 12 轮：K2 是 72,851 行不是 38,601 行（低估近一倍）"
+      ],
+      "end_conditions": {
+        "覆盖八簇内核": "K7/K5/K3/K4/K1/K6/K8/K2 全 8 个",
+        "覆盖 MCP/api/protocol": "第 10、11 轮",
+        "每份文档每点有可核验出处": "verify-replication 全绿",
+        "核验脚本全绿": "12 文档 / 154 引用 / 0 问题"
+      }
+    },
+    "phase2_plan": [
+      {
+        "step": 1,
+        "what": "A18 工具执行管线（10 段）",
+        "round": 7,
+        "why": "所有工具调用的基础设施"
+      },
+      {
+        "step": 2,
+        "what": "A23/A24 hook 五段 + additional_contexts",
+        "round": 8,
+        "why": "A18 的依赖"
+      },
+      {
+        "step": 3,
+        "what": "A34/A35 SQ/EQ 协议 + Begin/End 配对",
+        "round": 10,
+        "why": "留痕的协议保证"
+      },
+      {
+        "step": 4,
+        "what": "A1-A6 时间可插拔 + 单调时钟",
+        "round": 3,
+        "why": "留痕的时间基础"
+      },
+      {
+        "step": 5,
+        "what": "A10/A11 AgentStatus 从事件派生",
+        "round": 5,
+        "why": "依赖 3、4"
+      },
+      {
+        "step": 6,
+        "what": "A13/A14 上下文片段类型化 + 指令分层",
+        "round": 6,
+        "why": "可扩展性的根"
+      },
+      {
+        "step": 7,
+        "what": "A45-A49 配置分层 + 严格校验 + 原子写",
+        "round": 12,
+        "why": "前面功能都需要配置开关"
+      },
+      {
+        "step": 8,
+        "what": "A39-A44 MCP",
+        "round": 11,
+        "why": "能力可插拔的标准入口"
+      },
+      {
+        "step": 9,
+        "what": "A28-A33 记忆两阶段 + 巩固 Agent",
+        "round": 9,
+        "why": "依赖 5、6"
+      },
+      {
+        "step": 10,
+        "what": "A36 SandboxPolicy 第 4 档",
+        "round": 10,
+        "why": "小但独立"
+      }
     ]
   }
 }
