@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 5,
+    "round": 6,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,16 +1222,16 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 5,
-      "system": "K3 Agent 循环（真正的逐函数对齐）",
-      "reference": "codex 29,664 行 / 87 文件（agent 目录 16 rs + 11 个单文件模块）",
-      "ours": "turn 632 + runtime 274 + worker 1250 + worker-factory 396 + tool-loop 391 + decide 174 ≈ 3,117 行",
-      "granularity_note": "codex 的 agent 是目录 16 个 rs；我方 turn.ts 是单文件 632 行 —— 粒度差异说明 codex 拆得更细",
+      "round": 6,
+      "system": "K4 上下文装配（含 8 个 compact_*）",
+      "reference": "codex 25,777 行 / 117 文件",
+      "ours": "assemble 285 + compaction 271 = 556 行",
+      "gap": "46 倍",
       "must_answer": [
-        "agent 目录 16 个 rs 各是什么职责？我方有没有对应？",
-        "codex 的 turn 与我方 turn.ts 的动作闭集是否一致？",
-        "agent_communication 与 agent_message_board 是什么？（后者是 easyCode 新增）",
-        "tasks 模块与我方 taskboard 的差异？"
+        "8 个 compact_* 模块各是什么策略？我方只有 1 个 compaction.ts",
+        "context_manager 目录 11 个 rs 的边界在哪？",
+        "function_tool 为什么在上下文簇里？",
+        "我方 assemble.ts 的 9 段顺序与 codex 的段模型差异？"
       ]
     },
     "rounds_done": [
@@ -1335,6 +1335,35 @@
           "I7 我方 6 项独有能力是否真 codex 没有 → 只查了 core K5，需全仓 132 crate 对比",
           "I8 easyCode guardian 删了什么 → 不采纳 guardian，本轮不追"
         ]
+      },
+      {
+        "round": 5,
+        "system": "K3 Agent 循环（逐函数对齐）",
+        "produced": [
+          "docs/replication/04-k3-agent-loop.md"
+        ],
+        "verified": "verify-replication 全绿：5 文档 / 60 引用 / 0 问题",
+        "findings": [
+          "★★★ 修正第 2 轮数据：agent/ 目录实际 61 文件 / 18,371 行（不是 87 个模块）",
+          "★★★ K3 真实合计 24,171 行 / 72 文件，我方 5,385 行 / 11 文件，差 4.5 倍",
+          "★★★ agent/ 目录分三层：根 12 文件 + control/ 28 文件 + host/ 12 文件",
+          "★★★ control/ 是 Agent 全生命周期：spawn(1294) / runtime(579) / residency(360) / user_authorization(286) / mailbox / interrupt / watch / resume / handoff / telemetry",
+          "★★ 这不是「一次 turn」，是「Agent 生命周期管理」——我方完全没有这层",
+          "★★ status.rs 32 行是「状态从事件派生」教科书实现：纯函数、None 显式区分「不相关」、5 个状态",
+          "★★ codex 用事件驱动（EventMsg 枚举），我方用动作闭集（TurnAction）——是两种范式，可并存",
+          "★★ role.rs 397 行与我方 §1.3「角色是结果不是输入」正面冲突——被否决的设计",
+          "★ agent_communication 是通信上下文；agent_message_board 是 easyCode 独有（codex 无）",
+          "★ 概念覆盖：19 个概念我方命中 4 个，且 3 个是巧合命中"
+        ],
+        "key_conflict2": {
+          "what": "role.rs（397 行角色体系）与我方设计文档 §1.3「预先给 agent 分配角色是被否决的设计」正面冲突",
+          "decision": "坚持我方 §1.3，不采纳。但记录：若将来实测发现涌现角色站不住，role.rs 是备选"
+        },
+        "inconclusive": [
+          "I9 tasks 模块在 codex core 的真实位置（agent/tasks 不存在）",
+          "I10 codex 的 turn 在哪里实现（不在 agent/，可能在 codex_thread/thread_manager）",
+          "I11 我方「动作→事件」改造的代价（需改 turn.ts 提交路径）"
+        ]
       }
     ],
     "new_constraint": "codex 的 core 里大模块是目录+mod.rs，工作量按目录粒度算，不按模块数算",
@@ -1383,6 +1412,21 @@
         "id": "A9",
         "what": "三档权限语义保持与参考一致",
         "ref": "codex:codex-rs/core/src/sandboxing/mod.rs:1"
+      },
+      {
+        "id": "A10",
+        "what": "AgentStatus 状态机 + 从事件派生（纯函数）",
+        "ref": "codex:codex-rs/core/src/agent/status.rs:6"
+      },
+      {
+        "id": "A11",
+        "what": "is_final：Interrupted 算非终态（可恢复）",
+        "ref": "codex:codex-rs/core/src/agent/status.rs:24"
+      },
+      {
+        "id": "A12",
+        "what": "AgentPath 概念（Agent 可嵌套）",
+        "ref": "codex:codex-rs/core/src/agent/control.rs:30"
       }
     ]
   }
