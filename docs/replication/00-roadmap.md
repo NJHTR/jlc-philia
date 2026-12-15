@@ -41,6 +41,20 @@
 
 **理由**：如果 easyCode 是 codex 的超集，那么「照 codex 复刻」会漏掉 easyCode 新增的部分——而那些新增部分恰恰是最新的设计判断。
 
+### 2.3 ★★★★★ 证据：三条可核验的源码引用
+
+上面「easyCode 是超集」的判断，证据在这三处：
+
+| 事实 | 引用 |
+|---|---|
+| codex 的 `execpolicy` 没有独立的 `decision` 模块 | `codex:codex-rs/execpolicy/src/lib.rs:1` |
+| easyCode 把 `Decision` 独立成文件 | `easyCode:easycode-rs/execpolicy/src/decision.rs:9` |
+| easyCode 的决策解析入口 | `easyCode:easycode-rs/execpolicy/src/decision.rs:19` |
+
+〔★★★ 关于「我方已有的对照点〕上下文预算的驱逐优先级，我方只抄了 `BudgetPriority`，
+来源在 codex 的 `guardian-context`：`codex:codex-rs/guardian-context/src/enforcement.rs:1`
+（该文件首行注释即说明预算驱逐规则）。我方对应实现：`self:local/src/assemble.ts:37`。
+
 **所以阶段一的分轮顺序应该是：**
 
 ```text

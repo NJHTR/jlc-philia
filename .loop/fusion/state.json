@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "design",
-    "round": 1,
+    "round": 2,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1131,7 +1131,10 @@
       }
     ],
     "tools": {
-      "extract-signatures.cjs": "抽取子系统全部 pub/export 签名（Rust+TS），输出 JSON。阶段一每轮第②步必用"
+      "extract-signatures.cjs": "抽取子系统全部 pub/export 签名 → JSON（已验证：codex/execpolicy 17 项，easyCode/execpolicy 70 项）",
+      "verify-replication.cjs": "核验设计文档的 source:path:line 引用是否真实存在且未指向空行（已跑通：5 引用 0 问题）",
+      "deps.cjs": "我方模块依赖图（77 模块 / 1 处循环 / 入出度排行）",
+      "orphans.cjs": "找有测试但无生产引用的模块（实测 9 个）"
     },
     "artifacts": [
       "docs/replication/00-roadmap.md"
@@ -1141,6 +1144,114 @@
       "185 个子系统里有大量基础设施（ansi-escape/async-utils/arg0/build-info/statsig/otel），哪些值得复刻？第 2 轮 core 时划线",
       "我方覆盖率 5% 是关键词粗匹配，真实数字待逐系统核对"
     ],
-    "next_action": "第 2 轮：读三家 core，划「值得复刻的边界」"
+    "next_action": "第 2 轮：读三家 core，划「值得复刻的边界」",
+    "loop_spec": "docs/replication/LOOP.md",
+    "loop_version": "v1.0",
+    "rest_measured": {
+      "systems_hit": 53,
+      "codex_lines": 953972,
+      "easyCode_lines": 770565,
+      "dsh_lines": 406873,
+      "total": 2131414,
+      "top10": [
+        {
+          "sys": "core",
+          "codex": 559096,
+          "easyCode": 463566,
+          "dsh": 54591
+        },
+        {
+          "sys": "api (dsh)",
+          "codex": 0,
+          "easyCode": 0,
+          "dsh": 73625
+        },
+        {
+          "sys": "session (dsh)",
+          "codex": 0,
+          "easyCode": 0,
+          "dsh": 65850
+        },
+        {
+          "sys": "core-plugins",
+          "codex": 53736,
+          "easyCode": 49165,
+          "dsh": 0
+        },
+        {
+          "sys": "rmcp-client",
+          "codex": 47513,
+          "easyCode": 39826,
+          "dsh": 0
+        },
+        {
+          "sys": "llm (dsh)",
+          "codex": 13482,
+          "easyCode": 8393,
+          "dsh": 45955
+        },
+        {
+          "sys": "thread-store",
+          "codex": 43088,
+          "easyCode": 36056,
+          "dsh": 0
+        },
+        {
+          "sys": "subagent (dsh)",
+          "codex": 0,
+          "easyCode": 0,
+          "dsh": 39993
+        },
+        {
+          "sys": "protocol",
+          "codex": 35327,
+          "easyCode": 33083,
+          "dsh": 0
+        },
+        {
+          "sys": "state",
+          "codex": 30871,
+          "easyCode": 28438,
+          "dsh": 0
+        }
+      ]
+    },
+    "extra_constraints": [
+      "easyCode 优先，但每轮必须验证该子系统是否真是超集（不许假设）",
+      "core 必须先划边界再实现：哪些是内核必需、哪些是厂商基础设施",
+      "不准把基础设施当内核：每条边界项必须对应九条判据之一"
+    ],
+    "current_round_plan": {
+      "round": 2,
+      "system": "core",
+      "reference_size": {
+        "codex": 559096,
+        "easyCode": 463566,
+        "dsh": 54591
+      },
+      "task": "划「值得复刻的边界」，不写实现",
+      "deliverable": "docs/replication/01-core.md 第一节（边界定义表）",
+      "done_when": "边界表完成 + verify-replication 核验每个边界项都有源码依据",
+      "must_answer": [
+        "三家 core 各是什么？名字相同含义可能不同",
+        "哪些是内核必需（三家共有语义）？",
+        "哪些是厂商基础设施（统计/遥测/云/认证/计费）？",
+        "我方 77 个模块哪些该归入 core？",
+        "复刻边界画在哪？"
+      ]
+    },
+    "rounds_done": [
+      {
+        "round": 1,
+        "produced": [
+          "docs/replication/00-roadmap.md",
+          "docs/replication/LOOP.md",
+          ".loop/fusion/extract-signatures.cjs",
+          ".loop/fusion/verify-replication.cjs"
+        ],
+        "verified": "verify-replication 全绿（5 引用 / 0 问题）",
+        "finding": "easyCode 是 codex 超集：execpolicy 17 → 70 公开项（4 倍）"
+      }
+    ]
   }
 }
