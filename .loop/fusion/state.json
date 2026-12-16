@@ -998,7 +998,7 @@
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
     "phase": "development",
-    "round": 21,
+    "round": 22,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,20 +1222,19 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 21,
+      "round": 22,
       "phase": "development",
-      "step": 9,
-      "system": "A28-A33 记忆两阶段 + 巩固 Agent",
-      "reference": "codex:codex-rs/memories/write/src/phase1.rs:1（阶段一脱敏+结构化输出）+ phase2.rs:1（巩固 Agent + 工作区锁 + 产物校验）+ read/src/citations.rs:1（引用溯源）",
-      "what": "记忆写入改两阶段：阶段一脱敏生成结构化输出，阶段二由独立 Agent 在独立工作区巩固；加引用溯源",
+      "step": 10,
+      "system": "A36 SandboxPolicy 第 4 档 ExternalSandbox",
+      "reference": "codex:codex-rs/protocol/src/protocol.rs:1285（ExternalSandbox）+ core/src/sandboxing/mod.rs:1",
+      "what": "给沙箱策略加第 4 档「外部已隔离」—— 用户已在外部环境隔离好时，系统不再加自己的沙箱",
       "must_answer": [
-        "巩固 Agent 在我方是什么（现有 worker？还是独立的？）",
-        "工作区锁在单进程里怎么实现？",
-        "产物校验：巩固后的记忆要满足什么？",
-        "引用溯源：记忆条目怎么指回原始消息 seq？",
-        "I24 巩固 Agent 的成本（每次一次模型调用）要实测吗？"
+        "我方 SandboxMode 现在有哪几档？（read-only / workspace-write / danger-full-access）",
+        "ExternalSandbox 在我方语义上意味着什么（不套沙箱？还是只检查不包装？）",
+        "与 fail-closed 契约的关系：ExternalSandbox 会不会绕过检查？",
+        "sandbox-seam.ts 的 confine() 在第 4 档下做什么？"
       ],
-      "note": "这是我方已有 2900 行的领域 —— 本轮是改造而非从零；要特别注意不破坏既有 6 个 memory 模块"
+      "note": "最后一步，小但独立。做完阶段二十步全部完成"
     },
     "rounds_done": [
       {
@@ -1947,7 +1946,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 8,
+    "phase2_step": 9,
     "phase2_done": [
       {
         "step": 1,
@@ -2256,6 +2255,48 @@
           "A43 elicitation（I45）",
           "stdio 命令白名单（I46）"
         ]
+      },
+      {
+        "step": 9,
+        "round": 21,
+        "adoption": [
+          "A28",
+          "A29",
+          "A30",
+          "A31",
+          "A33"
+        ],
+        "what": "记忆两阶段（脱敏 + 巩固锁 + 产物校验）+ 如实说明 A30 溯源已具备",
+        "files": [
+          "local/src/memory-pipeline.ts（新建 280 行）",
+          "local/test/memory-pipeline.test.ts（46 测试）"
+        ],
+        "verified": {
+          "tests": "2100 → 2146（pass 2145 / fail 0）",
+          "break_test": "21 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "34 项全过"
+        },
+        "nature": "改造而非从零 —— 既有 6 个 memory 模块 3112 行未动，新模块只 import type",
+        "honest_statement": "A30 引用溯源已由既有 MemoryProvenance（memory-ledger.ts:59）与 evidence/evidenceKeys/reproductionCount（:82-101）具备 —— 本轮不重做，只在新管道里要求非空",
+        "key_insight": "阶段一保持纯函数不调模型：纯函数可测可重放（判据 8）。模型归类错了无法复现；规则错了可以改规则",
+        "found_defects": [
+          "★ 破坏 #1 无效：不重置 lastIndex 不影响 String.replace（它内部会重置）→ 改成「只替换第一次」",
+          "★ 破坏 #2 被兜底挡住：去掉第一处空检查后后面还有第二处 → 两处都去掉",
+          "★ 破坏 #3 编译错：去掉 finally 让 try 无 catch/finally → 改成「finally 里不调 release」",
+          "★★ 破坏 #4 漏掉：测试里每段文本只有一个同类敏感信息，「只替换第一次」与「替换全部」行为相同。补测试：两个邮箱 + 两个手机号",
+          "★ 产物检查自纠：源码写「本轮**不重写**」带 markdown 粗体，脚本找「本轮不重写」匹配不上"
+        ],
+        "inconclusive": [
+          "I48 stageOne 何时接进 memory-extract 的实际路径 → 需先确认所有调用方",
+          "I49 巩固 Agent 在我方是什么（现有 worker 还是独立）→ 需先定执行者身份",
+          "I24 巩固 Agent 成本（第 9 轮记的）本轮未实测，因没真跑巩固"
+        ],
+        "not_done": [
+          "stageOne 接入 memory-extract 实际路径（I48）",
+          "巩固 Agent 真跑（调模型，I24）",
+          "memory workspace 的 diff/可回滚",
+          "prune 扩展剪枝"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2342,6 +2383,20 @@
         "why": "回落=不校验；拒绝=工具不可用",
         "need": "实测真实 MCP 工具里 oneOf 占比",
         "handling": "回落 + 明确记录代价"
+      },
+      {
+        "id": "I48",
+        "what": "stageOne 何时接进 memory-extract 实际路径",
+        "why": "会改既有抽取流程",
+        "need": "读 memory-extract.ts 的所有调用点",
+        "handling": "本轮只交付模块"
+      },
+      {
+        "id": "I49",
+        "what": "巩固 Agent 在我方是什么",
+        "why": "需先定「巩固用什么身份跑」",
+        "need": "设计决定：复用 worker 还是新建",
+        "handling": "本轮只做锁与校验"
       }
     ]
   }
