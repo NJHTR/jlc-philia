@@ -997,8 +997,8 @@
   "design_doc_lines": 1141,
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
-    "phase": "development",
-    "round": 22,
+    "phase": "development-complete",
+    "round": 23,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,19 +1222,18 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 22,
-      "phase": "development",
-      "step": 10,
-      "system": "A36 SandboxPolicy 第 4 档 ExternalSandbox",
-      "reference": "codex:codex-rs/protocol/src/protocol.rs:1285（ExternalSandbox）+ core/src/sandboxing/mod.rs:1",
-      "what": "给沙箱策略加第 4 档「外部已隔离」—— 用户已在外部环境隔离好时，系统不再加自己的沙箱",
-      "must_answer": [
-        "我方 SandboxMode 现在有哪几档？（read-only / workspace-write / danger-full-access）",
-        "ExternalSandbox 在我方语义上意味着什么（不套沙箱？还是只检查不包装？）",
-        "与 fail-closed 契约的关系：ExternalSandbox 会不会绕过检查？",
-        "sandbox-seam.ts 的 confine() 在第 4 档下做什么？"
+      "round": 23,
+      "phase": "verification",
+      "system": "阶段二收尾验证：全量复跑",
+      "what": "把 10 步的全部验证脚本重跑一遍，确认无回归；核对 state.json 与 git 状态",
+      "checks": [
+        "npm run local:test 全绿",
+        "10 个 break-test 脚本全绿",
+        "10 个 artifact-check 脚本全绿",
+        "docs/replication 的 12 份设计文档核验仍全绿",
+        "git 工作树干净"
       ],
-      "note": "最后一步，小但独立。做完阶段二十步全部完成"
+      "note": "阶段二开发已完成，这一步是收尾验证，不写新代码"
     },
     "rounds_done": [
       {
@@ -1946,7 +1945,7 @@
         "why": "小但独立"
       }
     ],
-    "phase2_step": 9,
+    "phase2_step": 10,
     "phase2_done": [
       {
         "step": 1,
@@ -2297,6 +2296,43 @@
           "memory workspace 的 diff/可回滚",
           "prune 扩展剪枝"
         ]
+      },
+      {
+        "step": 10,
+        "round": 22,
+        "adoption": [
+          "A36"
+        ],
+        "what": "SandboxPolicy 第 4 档 ExternalSandbox（谁隔离 ≠ 检不检查）",
+        "files": [
+          "local/src/external-sandbox.ts（新建 250 行）",
+          "local/test/external-sandbox.test.ts（28 测试）"
+        ],
+        "verified": {
+          "tests": "2146 → 2174（pass 2173 / fail 0）",
+          "break_test": "13 条全抓到，0 漏，0 编译错，0 误报",
+          "artifact_check": "31 项全过"
+        },
+        "key_judgement": "ExternalSandbox 改变的只是「谁来隔离」，不是「检查做不做」。「外部已隔离」极易被当成「不用检查」的借口 —— 那会让 fail-closed 契约形同虚设",
+        "three_defenses": [
+          "mustStillCheck 是字面量 true（类型上不可能当 false 用）",
+          "isolationNote 必填（否则「外部已隔离」只是一句话，事后无法验证）",
+          "makeExternalTrace 校验 checkedPermission（静默返回会让调用方以为「检查过了」），对四档全部生效"
+        ],
+        "design_choice": "用 ExtendedSandboxMode = SandboxMode | \"external\" 叠加，不改既有 SandboxMode（被 12 个模块 import，改它会动每个 switch）",
+        "found_defects": [
+          "★ 引用格式简写：写成 DangerFullAccess(:1271) 而非完整 codex:codex-rs/...:1271。已改四个独立完整引用",
+          "★ 产物检查措辞对不上：源码写「『不可用』与『不约束』是两件事」，脚本找「不是『不可用』」。按「先怀疑脚本」修正"
+        ],
+        "inconclusive": [
+          "I50 第 4 档何时接进 confine() 实际路径 → 会改 sandbox-seam（12 消费方）",
+          "I51 怎么验证「外部真的隔离了」→ 运行时取证问题，需确定目标环境"
+        ],
+        "not_done": [
+          "第 4 档接进 confine() 实际路径（I50）",
+          "第 4 档的 CLI / 配置入口",
+          "外部隔离的运行时验证（I51）"
+        ]
       }
     ],
     "inconclusive_log": [
@@ -2397,7 +2433,123 @@
         "why": "需先定「巩固用什么身份跑」",
         "need": "设计决定：复用 worker 还是新建",
         "handling": "本轮只做锁与校验"
+      },
+      {
+        "id": "I50",
+        "what": "第 4 档何时接进 confine() 实际路径",
+        "why": "会改 sandbox-seam.ts（12 消费方）",
+        "need": "一次迁移评估",
+        "handling": "本轮只交付模块"
+      },
+      {
+        "id": "I51",
+        "what": "怎么验证「外部真的隔离了」",
+        "why": "运行时取证问题，不同系统方法不同",
+        "need": "确定目标环境",
+        "handling": "只强制 isolationNote 必填，不验证真实性"
       }
-    ]
+    ],
+    "phase2_complete": true,
+    "phase2_summary": {
+      "steps": 10,
+      "tests_before": 1861,
+      "tests_after": 2173,
+      "tests_added": 312,
+      "break_tests": "145/145 全部抓到，0 漏，0 编译错，0 误报",
+      "artifact_checks": "268/268 全部通过",
+      "per_step": [
+        {
+          "step": 1,
+          "adoption": [
+            "A18",
+            "A24(部分)",
+            "A26"
+          ],
+          "what": "工具执行管线十段"
+        },
+        {
+          "step": 2,
+          "adoption": [
+            "A23",
+            "A24"
+          ],
+          "what": "钩子注册表五种事件 + hook-context 段注入"
+        },
+        {
+          "step": 3,
+          "adoption": [
+            "A34",
+            "A35"
+          ],
+          "what": "SQ/EQ 双向协议 + Begin/End 配对 + 补第 1 步漏的 sta"
+        },
+        {
+          "step": 4,
+          "adoption": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "what": "时间可插拔 + 单调时钟（TimeProvider / fail closed "
+        },
+        {
+          "step": 5,
+          "adoption": [
+            "A10",
+            "A11"
+          ],
+          "what": "AgentStatus 从事件派生 + is_final（Interrupted"
+        },
+        {
+          "step": 6,
+          "adoption": [
+            "A13",
+            "A14"
+          ],
+          "what": "上下文片段类型化（消除枚举耦合）+ 指令三层"
+        },
+        {
+          "step": 7,
+          "adoption": [
+            "A45",
+            "A46",
+            "A47",
+            "A48",
+            "A49"
+          ],
+          "what": "配置分层（权力表）+ 需求层带来源 + 严格校验 + hooks 冲突 fail"
+        },
+        {
+          "step": 8,
+          "adoption": [
+            "A39",
+            "A40",
+            "A41",
+            "A42",
+            "A44"
+          ],
+          "what": "MCP 客户端：三层分离 + 不可变目录 + 准备/执行两段 + 可信访问 + "
+        },
+        {
+          "step": 9,
+          "adoption": [
+            "A28",
+            "A29",
+            "A30",
+            "A31",
+            "A33"
+          ],
+          "what": "记忆两阶段（脱敏 + 巩固锁 + 产物校验）+ 如实说明 A30 溯源已具备"
+        },
+        {
+          "step": 10,
+          "adoption": [
+            "A36"
+          ],
+          "what": "SandboxPolicy 第 4 档 ExternalSandbox（谁隔离 "
+        }
+      ]
+    }
   }
 }
