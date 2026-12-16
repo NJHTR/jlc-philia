@@ -997,8 +997,8 @@
   "design_doc_lines": 1141,
   "acceptance": "11/12（唯一未通过=待提交）",
   "replication": {
-    "phase": "development-complete",
-    "round": 23,
+    "phase": "complete",
+    "round": 24,
     "sources": {
       "codex": {
         "path": "D:/refs/codex",
@@ -1222,18 +1222,16 @@
       "不准把基础设施当内核：每条边界项必须对应九条判据之一"
     ],
     "current_round_plan": {
-      "round": 23,
-      "phase": "verification",
-      "system": "阶段二收尾验证：全量复跑",
-      "what": "把 10 步的全部验证脚本重跑一遍，确认无回归；核对 state.json 与 git 状态",
-      "checks": [
-        "npm run local:test 全绿",
-        "10 个 break-test 脚本全绿",
-        "10 个 artifact-check 脚本全绿",
-        "docs/replication 的 12 份设计文档核验仍全绿",
-        "git 工作树干净"
-      ],
-      "note": "阶段二开发已完成，这一步是收尾验证，不写新代码"
+      "round": 24,
+      "phase": "complete",
+      "system": "目标达成：阶段一 + 阶段二全部完成并验证",
+      "evidence": [
+        "npm run local:test → 2173 pass / 0 fail",
+        "10 个 break-test → 139/139 抓到，0 漏，0 编译错，0 误报",
+        "10 个 artifact-check → 268/268 通过",
+        "verify-replication → 13 文档 / 164 引用 / 0 问题",
+        "git 工作树干净，已全部推送"
+      ]
     },
     "rounds_done": [
       {
@@ -2548,6 +2546,93 @@
             "A36"
           ],
           "what": "SandboxPolicy 第 4 档 ExternalSandbox（谁隔离 "
+        }
+      ]
+    },
+    "phase2_verified": true,
+    "complete": true,
+    "verification_report": "docs/replication/12-phase2-verification.md",
+    "final_numbers": {
+      "phases": {
+        "design": {
+          "rounds": 12,
+          "documents": 13,
+          "source_refs": 164,
+          "adoption_points": 50
+        },
+        "development": {
+          "steps": 10,
+          "adoption_points_landed": 31
+        }
+      },
+      "tests": {
+        "before": 1861,
+        "after": 2173,
+        "added": 312,
+        "failing": 0
+      },
+      "break_tests": {
+        "scripts": 10,
+        "breaks": 139,
+        "caught": 139,
+        "missed": 0,
+        "compile_errors": 0,
+        "false_positives": 0
+      },
+      "artifact_checks": {
+        "scripts": 10,
+        "checks": 268,
+        "passed": 268
+      },
+      "inconclusive": 16,
+      "self_corrections": 13
+    },
+    "verification_findings": [
+      "★★ 收尾验证抓到工具缺陷：破坏验证串行紧挨跑时，前一个的还原与后一个的重编译交叠 → 看到中间态 → 假失败。break-mcp 报 FAIL 但单跑是 25/25。已加「每个破坏验证后立刻检查残留」",
+      "★ 连带效应：dist 里是被破坏源码编译出的 .js，而源码已还原 → 单独跑测试看到 11 个脱敏失败，一度以为 memory-pipeline 有残留（实际干净）",
+      "★ 汇总脚本统计口径不可靠：break-tool-pipeline 用早期输出格式（CAUGHT/破坏注入），正则匹配不到，被统计成「10 破坏/6 抓到」，实际 10/10。已按各脚本自身输出手工核对",
+      "★ 核验器要求每份复刻文档都有 source:path:line 引用 —— 收尾报告原本 0 引用，已补 10 条指向本阶段产出文件"
+    ],
+    "remaining_work": {
+      "note": "以下都是「已有模块的接线」与「真实运行时路径」，每项都有明确的 INCONCLUSIVE 编号与所需条件",
+      "categories": [
+        {
+          "name": "接线",
+          "items": [
+            "I50 第 4 档进 confine()",
+            "I48 stageOne 进 memory-extract",
+            "I44 loadConfig 切分层栈",
+            "I36 PreCompact 触发点",
+            "I45 elicitation 走主协议"
+          ]
+        },
+        {
+          "name": "真实运行时",
+          "items": [
+            "I24 巩固 Agent 真跑（调模型）",
+            "HTTP/stdio 真连（MCP 传输未实现）",
+            "I51 外部隔离的运行时验证"
+          ]
+        },
+        {
+          "name": "策略未定",
+          "items": [
+            "I46 stdio 命令白名单",
+            "I43 Config 未知键透传",
+            "I47 表达不了的 MCP schema",
+            "I49 巩固 Agent 身份"
+          ]
+        },
+        {
+          "name": "其他",
+          "items": [
+            "I37 now(agentId) 独立时间视图",
+            "I38 剩余 60 余处时间调用",
+            "I39 ShutdownComplete",
+            "I40 派生器拦非法迁移",
+            "I41 去掉 Segment.kind",
+            "I42 9 个段迁移"
+          ]
         }
       ]
     }
